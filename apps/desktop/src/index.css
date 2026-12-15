@@ -1,31 +1,81 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
 
-:root {
-  --bg-canvas: #faf9f5;
-  --bg-chrome: #f6f4ee;
-  --bg-sidebar: #f3f0e8;
-  --bg-card: #ffffff;
-  --bg-subtle: #f2efe7;
-  --bg-hover: #eae5da;
-  --border: #e5dfd3;
-  --border-strong: #d1c9ba;
-  --text-primary: #1b1a18;
-  --text-secondary: #625e55;
-  --text-muted: #938e82;
-  --accent: #c96442;
-  --accent-hover: #b55535;
-  --accent-soft: #f9eae3;
-  --ok: #2d6a4f;
-  --ok-soft: #e9f3ee;
-  --warn: #a86411;
-  --warn-soft: #fbf1df;
-  --danger: #b83b3b;
-  --danger-soft: #fcecec;
-  --font-display: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC",
-    "Hiragino Sans GB", sans-serif;
-  --font-mono: "SF Mono", "Geist Mono", Menlo, ui-monospace, monospace;
+/*
+ * Rossy design tokens. See DESIGN.md.
+ * Paper + ink for everything; colour only for state (collide / wait / done)
+ * and identity (member hues). No brand accent.
+ */
+/* `static` keeps every variable in the output even when only referenced from TS (tokens.ts). */
+@theme static {
+  /* Surfaces */
+  --color-paper: #f4f5f3;
+  --color-surface: #ffffff;
+  --color-sunken: #eceeeb;
+  --color-hover: #e3e6e2;
+  --color-rule: #d8dcd8;
+  --color-rule-strong: #c3c8c4;
+
+  /* Ink */
+  --color-ink: #1e2226;
+  --color-ink-hover: #343a40;
+  --color-ink-2: #565d63;
+  --color-ink-3: #737a7f;
+
+  /* State: only appears when the state exists */
+  --color-collide: #c23b22;
+  --color-collide-soft: #f8e9e5;
+  --color-wait: #9a6100;
+  --color-wait-soft: #f6eedc;
+  --color-done: #2e7a4e;
+  --color-done-soft: #e5f0e9;
+
+  /* Keyboard focus */
+  --color-focus: #3d6fd9;
+
+  /* Identity hues (members and their agents) */
+  --color-id-blue: #3d6fd9;
+  --color-id-teal: #1f9180;
+  --color-id-purple: #8a5cc7;
+  --color-id-orange: #c9711a;
+  --color-id-olive: #5c8a2e;
+  --color-id-rose: #c0457a;
+
+  /* Group swatches: muted, square-only, never used for identity */
+  --color-group-terracotta: #b07a62;
+  --color-group-sage: #6f8f7c;
+  --color-group-ochre: #b8a27a;
+  --color-group-slate: #7a8794;
+  --color-group-plum: #93788a;
+  --color-group-stone: #8f8a82;
+
+  /* Type scale: 12 / 13 / 15 / 18 / 22 */
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-section: 15px;
+  --text-section--line-height: 22px;
+  --text-title: 18px;
+  --text-title--line-height: 26px;
+  --text-display: 22px;
+  --text-display--line-height: 30px;
+
+  /* Radii: 4 tag/input, 6 button, 8 card/panel, 12 modal */
+  --radius-tag: 4px;
+  --radius-btn: 6px;
+  --radius-card: 8px;
+  --radius-modal: 12px;
+
+  /* Elevation: only for things that float */
+  --shadow-pop: 0 6px 20px rgba(30, 34, 38, 0.12);
+  --shadow-modal: 0 20px 56px rgba(30, 34, 38, 0.2);
+  --shadow-drag: 0 10px 28px rgba(30, 34, 38, 0.16);
+
+  /* Fonts */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Helvetica Neue",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
 }
 
 @layer base {
@@ -33,32 +83,40 @@
     box-sizing: border-box;
   }
 
+  html,
   body {
     margin: 0;
     font-family: var(--font-sans);
-    background-color: var(--bg-canvas);
-    color: var(--text-primary);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
     overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-focus) 22%, transparent);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline-offset: 0;
+  }
+
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 }
 
-.font-editorial {
-  font-family: var(--font-display);
-  letter-spacing: -0.015em;
-}
-
-.font-tech {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.paper-card {
-  background-color: var(--bg-card);
-  border: 1px solid var(--border);
-  box-shadow: 0 1px 2px rgba(27, 26, 24, 0.04);
-}
-
-/* Warm, restrained scrollbars */
+/* Quiet scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -67,36 +125,48 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(147, 142, 130, 0.28);
+  background: color-mix(in srgb, var(--color-ink-3) 30%, transparent);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(147, 142, 130, 0.5);
+  background: color-mix(in srgb, var(--color-ink-3) 55%, transparent);
 }
 
-/* React Flow Warm Editorial Studio overrides */
+/* React Flow overrides */
 .react-flow__background {
-  background-color: var(--bg-canvas);
+  background-color: var(--color-paper);
 }
 .react-flow__controls {
-  background: #ffffff !important;
-  border: 1px solid #e5dfd3 !important;
-  border-radius: 10px !important;
-  box-shadow: 0 2px 8px rgba(27, 26, 24, 0.06) !important;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-rule) !important;
+  border-radius: var(--radius-card) !important;
+  box-shadow: none !important;
   overflow: hidden;
 }
 .react-flow__controls-button {
-  background: #ffffff !important;
-  border-bottom: 1px solid #ece7dc !important;
-  fill: #625e55 !important;
+  background: var(--color-surface) !important;
+  border-bottom: 1px solid var(--color-rule) !important;
+  fill: var(--color-ink-2) !important;
 }
 .react-flow__controls-button:hover {
-  background: #f3f0e8 !important;
-  fill: #1b1a18 !important;
+  background: var(--color-sunken) !important;
+  fill: var(--color-ink) !important;
 }
 .react-flow__minimap {
-  background: #f6f4ee !important;
-  border: 1px solid #e5dfd3 !important;
-  border-radius: 10px !important;
-  box-shadow: 0 2px 8px rgba(27, 26, 24, 0.05) !important;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-rule) !important;
+  border-radius: var(--radius-card) !important;
+  box-shadow: none !important;
+}
+.react-flow__node.dragging {
+  box-shadow: var(--shadow-drag);
+  border-radius: var(--radius-card);
+}
+.react-flow__edge-textbg {
+  fill: var(--color-surface);
+}
+.react-flow__edge-text {
+  fill: var(--color-ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
 }

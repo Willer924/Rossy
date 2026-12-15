@@ -14,17 +14,23 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  AlertTriangle,
+  Clock,
   GitFork,
   GripVertical,
-  Hand,
-  Layers,
-  LayoutGrid,
+  HelpCircle,
   Lock,
-  Maximize2,
   Minus,
   Plus,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { rossyApi } from "../api";
 import type {
   AgentInfo,
@@ -48,6 +54,8 @@ import {
   isSharedSubNode,
   isSubNode,
 } from "../utils/workflow";
+import { COLOR } from "../tokens";
+import { Avatar, GroupSwatch } from "./Identity";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 interface RossyFlowNodeData extends Record<string, unknown> {
@@ -67,6 +75,7 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   lodMode: "bird" | "standard" | "closeup";
   owners: Member[];
   agents: AgentInfo[];
+  currentMemberId: string;
   worktree?: WorktreeSnapshot;
   conflictFile?: string;
   microChildren: EnrichedWorkNode[];
@@ -80,6 +89,153 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   onDragHoverTarget: (targetId: string | null) => void;
 }
 
+function statusDotColor(status: EnrichedWorkNode["derivedState"]["status"]): string {
+  switch (status) {
+    case "completed":
+      return "bg-done";
+    case "blocked":
+      return "bg-collide";
+    case "needs_clarification":
+    case "pending_owner_confirm":
+      return "bg-wait";
+    case "active":
+      return "bg-ink-3";
+    default:
+      return "bg-rule-strong";
+  }
+}
+
+function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean, dimLevel: string) {
+  return lensState === "primary"
+    ? "opacity-100"
+    : lensState === "neighbor"
+      ? "opacity-[0.68]"
+      : lensState === "dimmed"
+        ? "opacity-[0.22]"
+        : dimmed
+          ? dimLevel
+          : "opacity-100";
+}
+
+/** Border treatment: selected = 2px ink outline; drop target = dashed ink-2; unowned = dashed rule. */
+function cardFrame({
+  isDropTarget,
+  selected,
+  unowned,
+}: {
+  isDropTarget: boolean;
+  selected: boolean;
+  unowned: boolean;
+}) {
+  if (isDropTarget) return "border-2 border-dashed border-ink-2";
+  const base = unowned ? "border border-dashed border-rule-strong" : "border border-rule";
+  return selected ? `${base} outline-2 -outline-offset-1 outline-ink` : `${base} hover:border-rule-strong`;
+}
+
+function lensStyle(
+  lensState: RossyFlowNodeData["lensState"],
+  activeLensColor?: string,
+  activeLensHalo?: string,
+): CSSProperties {
+  return lensState === "primary" && activeLensColor && activeLensHalo
+    ? { borderColor: activeLensColor, boxShadow: `0 0 0 6px ${activeLensHalo}` }
+    : {};
+}
+
+/** Owner avatars (people filled, agents dashed in their owner's hue) + optional claim. */
+function OwnerCluster({
+  owners,
+  agents,
+  currentMemberId,
+  canQuickClaim,
+  onClaim,
+  showAgents,
+}: {
+  owners: Member[];
+  agents: AgentInfo[];
+  currentMemberId: string;
+  canQuickClaim: boolean;
+  onClaim: () => void;
+  showAgents: boolean;
+}) {
+  const people = owners.slice(0, 3);
+  const bots = showAgents ? agents.slice(0, 2) : [];
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {canQuickClaim && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClaim();
+          }}
+          className="nodrag rounded-tag border border-rule bg-surface px-2 text-caption font-medium text-ink hover:bg-sunken"
+        >
+          认领
+        </button>
+      )}
+      {(people.length > 0 || bots.length > 0) && (
+        <span className="flex items-center [&>*+*]:-ml-1.5">
+          {people.map((o) => (
+            <span key={o.id} className="rounded-full border-2 border-surface">
+              <Avatar
+                memberId={o.id}
+                name={o.displayName}
+                isMe={o.id === currentMemberId}
+                size={18}
+              />
+            </span>
+          ))}
+          {bots.map((a) => (
+            <span key={a.id} className="rounded-full border-2 border-surface">
+              <Avatar
+                memberId={a.ownerMemberId}
+                name={AGENT_SHORT[a.kind] ?? a.name}
+                title={`${a.name}（Agent）`}
+                agent
+                size={18}
+              />
+            </span>
+          ))}
+          {owners.length > people.length && (
+            <span className="pl-2.5 text-caption text-ink-3">+{owners.length - people.length}</span>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function DragGrip({
+  nodeId,
+  onStartAssignDrag,
+  onEndAssignDrag,
+  title,
+}: {
+  nodeId: string;
+  onStartAssignDrag: (id: string) => void;
+  onEndAssignDrag: () => void;
+  title: string;
+}) {
+  return (
+    <span
+      draggable
+      onDragStart={(e) => {
+        e.stopPropagation();
+        e.dataTransfer.setData("text/rossy-node-id", nodeId);
+        e.dataTransfer.effectAllowed = "move";
+        onStartAssignDrag(nodeId);
+      }}
+      onDragEnd={() => onEndAssignDrag()}
+      onClick={(e) => e.stopPropagation()}
+      title={title}
+      className="nodrag inline-flex cursor-grab items-center rounded-tag p-0.5 text-ink-3 opacity-0 hover:bg-sunken hover:text-ink group-hover:opacity-100 active:cursor-grabbing"
+    >
+      <GripVertical className="h-3.5 w-3.5" />
+    </span>
+  );
+}
+
 const AGENT_SHORT: Record<string, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
@@ -89,20 +245,47 @@ const AGENT_SHORT: Record<string, string> = {
   custom: "Agent",
 };
 
-function statusDotColor(status: EnrichedWorkNode["derivedState"]["status"]): string {
-  switch (status) {
-    case "completed":
-      return "bg-[#2D6A4F]";
-    case "blocked":
-      return "bg-[#B83B3B]";
-    case "needs_clarification":
-      return "bg-[#A86411]";
-    case "pending_owner_confirm":
-    case "active":
-      return "bg-[#C96442]";
-    default:
-      return "bg-[#BDB6A8]";
-  }
+function worktreeSignal(worktree: WorktreeSnapshot): { label: string; tone: string } {
+  const pr = worktree.githubPr;
+  if (pr?.mergeable === "CONFLICTING") return { label: "有合并冲突", tone: "text-collide" };
+  if (pr?.ciStatus === "failing") return { label: "CI 失败", tone: "text-collide" };
+  if (pr?.ciStatus === "pending") return { label: "CI 运行中", tone: "text-wait" };
+  if (pr?.state === "MERGED") return { label: "已合并", tone: "text-done" };
+  if (pr?.ciStatus === "passing") return { label: "CI 通过", tone: "text-done" };
+  if (worktree.testStatus === "passing") return { label: "测试通过", tone: "text-done" };
+  if (worktree.testStatus === "failing") return { label: "测试失败", tone: "text-collide" };
+  return { label: `${worktree.changedFiles.length} 个文件`, tone: "text-ink-3" };
+}
+
+function GroupMeta({
+  groups,
+  onSelectGroup,
+}: {
+  groups: ProjectGroup[];
+  onSelectGroup: (groupId: string | null) => void;
+}) {
+  return (
+    <>
+      {groups.map((g) => {
+        const gt = GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta;
+        return (
+          <button
+            key={g.id}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectGroup(g.id);
+            }}
+            title={`只看「${g.name}」小组`}
+            className="nodrag inline-flex items-center gap-1 rounded-tag hover:text-ink"
+          >
+            <GroupSwatch color={gt.spine} />
+            {g.name}
+          </button>
+        );
+      })}
+    </>
+  );
 }
 
 function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
@@ -118,6 +301,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     lodMode,
     owners,
     agents,
+    currentMemberId,
     worktree,
     conflictFile,
     microChildren,
@@ -132,23 +316,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
   } = data;
   const { derivedState } = workNode;
 
-  const primaryGroup = nodeGroups[0];
-  const primaryGroupTokens = primaryGroup
-    ? GROUP_COLOR_TOKENS[primaryGroup.color] ?? GROUP_COLOR_TOKENS.terracotta
-    : null;
-  const opacityClass =
-    lensState === "primary"
-      ? "opacity-100"
-      : lensState === "neighbor"
-        ? "opacity-[0.68]"
-        : lensState === "dimmed"
-          ? "opacity-[0.22]"
-          : dimmed
-            ? "opacity-[0.30]"
-            : "opacity-100";
-
-  const ownerText = owners.length > 0 ? owners.map((o) => o.displayName).join("、") : "待认领";
-  const agentText = agents[0] ? AGENT_SHORT[agents[0].kind] ?? agents[0].kind : "";
+  const opacityClass = lensOpacity(lensState, dimmed, "opacity-[0.30]");
   const isStale = isNodeStale48h(workNode);
   const canQuickClaim =
     !isMine &&
@@ -157,6 +325,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       owners.length === 0);
   const showMicroList = lodMode === "closeup" || selected;
   const completedMicro = microChildren.filter((c) => c.derivedState.status === "completed").length;
+  const bird = lodMode === "bird";
 
   return (
     <div
@@ -171,33 +340,15 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         onDragHoverTarget(null);
         onDropMountSubNode(workNode.id);
       }}
-      style={{
-        ...(primaryGroupTokens
-          ? { borderLeftWidth: "3.5px", borderLeftColor: primaryGroupTokens.spine }
-          : {}),
-        ...(lensState === "primary" && activeLensColor && activeLensHalo
-          ? {
-              borderColor: activeLensColor,
-              boxShadow: `0 0 0 3px ${activeLensHalo}, 0 8px 22px rgba(27,26,24,0.08)`,
-            }
-          : {}),
-      }}
-      className={`group w-[278px] rounded-[13px] bg-white transition-all duration-200 ${
-        lodMode === "bird" ? "p-3.5" : "p-4"
-      } ${
-        isDropTarget
-          ? "border-2 border-dashed border-[#C96442] bg-[#FFFBF8] shadow-[0_0_0_3px_rgba(201,100,66,0.16)]"
-          : selected
-            ? "border-[1.8px] border-[#C96442] shadow-[0_0_0_3px_rgba(201,100,66,0.16),0_10px_28px_rgba(27,26,24,0.08)]"
-            : isMine
-              ? "border-[1.4px] border-[#C96442]/65 shadow-[0_0_0_2px_rgba(201,100,66,0.10),0_3px_12px_rgba(27,26,24,0.05)]"
-              : "border border-[#E5DFD3] shadow-[0_1px_2px_rgba(27,26,24,0.04)] hover:border-[#D1C9BA]"
-      } ${opacityClass}`}
+      style={lensStyle(lensState, activeLensColor, activeLensHalo)}
+      className={`group w-[278px] rounded-card bg-surface ${bird ? "p-3.5" : "px-3.5 py-3"} ${cardFrame(
+        { isDropTarget, selected, unowned: owners.length === 0 },
+      )} ${opacityClass}`}
     >
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2 !w-2 !border-[1.5px] !border-white !bg-[#B5AFA3]"
+        className="!h-2 !w-2 !border-[1.5px] !border-surface !bg-rule-strong"
       />
       <Handle
         type="target"
@@ -206,148 +357,127 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         className="!h-1.5 !w-1.5 !border-0 !bg-transparent"
       />
 
-      {/* Top Row: Priority + Track + Status + Drag-to-Assign Grip */}
-      <div className="mb-2 flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <PriorityBadge priority={workNode.priority} />
-          {lodMode !== "bird" && <TrackBadge track={workNode.track} />}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <InferredStatusBadge
-            status={derivedState.status}
-            isManualOverride={derivedState.isManualOverride}
+      {/* Top row: state (left) + owners (right) */}
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <InferredStatusBadge
+          status={derivedState.status}
+          isManualOverride={derivedState.isManualOverride}
+        />
+        <div className="flex items-center gap-1">
+          <OwnerCluster
+            owners={owners}
+            agents={agents}
+            currentMemberId={currentMemberId}
+            canQuickClaim={canQuickClaim}
+            onClaim={() => onClaimNode(workNode.id)}
+            showAgents={!bird}
           />
-          <span
-            draggable
-            onDragStart={(e) => {
-              e.stopPropagation();
-              e.dataTransfer.setData("text/rossy-node-id", workNode.id);
-              e.dataTransfer.effectAllowed = "move";
-              onStartAssignDrag(workNode.id);
-            }}
-            onDragEnd={() => onEndAssignDrag()}
-            onClick={(e) => e.stopPropagation()}
-            title="拖拽到左侧成员可直接指派（触发智能建议），或拖到其他节点下共享挂载"
-            className="nodrag inline-flex cursor-grab items-center rounded border border-transparent px-0.5 py-0.5 text-[#938E82] transition hover:border-[#E5DFD3] hover:bg-[#F3F0E8] hover:text-[#C96442] active:cursor-grabbing"
-          >
-            <GripVertical className="h-3.5 w-3.5" />
-          </span>
+          <DragGrip
+            nodeId={workNode.id}
+            onStartAssignDrag={onStartAssignDrag}
+            onEndAssignDrag={onEndAssignDrag}
+            title="拖到左侧成员上可以指派，拖到另一个节点上可以挂在它下面"
+          />
         </div>
       </div>
 
-      {/* Editorial Serif Title */}
+      {/* Title */}
       <div
-        className={`font-editorial font-semibold leading-snug text-[#1B1A18] ${
-          lodMode === "bird" ? "mb-2 text-[17px]" : "mb-1.5 text-[15.5px]"
+        className={`font-semibold text-ink ${
+          bird ? "mb-2 text-section" : "line-clamp-2 text-body"
         }`}
       >
         {workNode.title}
       </div>
 
-      {/* Bird's-Eye Mode: Clean Progress Bar only */}
-      {lodMode === "bird" ? (
-        <div className="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#EFECE3]">
-          <div
-            className={`h-full rounded-full transition-all ${
-              derivedState.status === "completed" ? "bg-[#2D6A4F]" : "bg-[#C96442]"
-            }`}
-            style={{ width: `${derivedState.completionPercent}%` }}
-          />
+      {bird ? (
+        <div className="mt-1 flex items-center gap-2">
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-sunken">
+            <div
+              className={`h-full rounded-full ${
+                derivedState.status === "completed" ? "bg-done" : "bg-ink-2"
+              }`}
+              style={{ width: `${derivedState.completionPercent}%` }}
+            />
+          </div>
+          <span className="font-mono text-caption text-ink-2">{derivedState.completionPercent}%</span>
         </div>
       ) : (
         <>
-          {/* Concise Derivation Reason / Description */}
-          <div className="mb-2.5 line-clamp-2 text-[11.5px] leading-relaxed text-[#625E55]">
-            {derivedState.reasons[0] || workNode.description}
-          </div>
+          {/* Why it is in this state */}
+          {(derivedState.reasons[0] || workNode.description) && (
+            <div className="mt-1 line-clamp-2 text-caption text-ink-2">
+              {derivedState.reasons[0] || workNode.description}
+            </div>
+          )}
 
-          {/* Engineering: Warm Mono Worktree + GitHub PR Box */}
+          {/* Engineering: branch + PR signal */}
           {workNode.track === "engineering" && worktree && (
-            <div className="font-tech mb-2 flex items-center justify-between gap-2 rounded-[7px] bg-[#F2EFE7] px-2.5 py-1.5 text-[10.5px] text-[#625E55]">
-              <span className="truncate">
-                {worktree.githubPr ? `PR #${worktree.githubPr.number} · ` : ""}
-                {worktree.branch}
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-tag bg-sunken px-2 py-1 text-caption">
+              <span className="flex min-w-0 items-center gap-1.5 text-ink-2">
+                {worktree.githubPr && (
+                  <span className="shrink-0 font-mono text-ink">#{worktree.githubPr.number}</span>
+                )}
+                <span className="truncate font-mono">{worktree.branch}</span>
               </span>
-              <span
-                className={`shrink-0 ${
-                  worktree.githubPr?.ciStatus === "failing" ||
-                  worktree.githubPr?.mergeable === "CONFLICTING" ||
-                  worktree.testStatus === "failing"
-                    ? "text-[#B83B3B]"
-                    : worktree.githubPr?.ciStatus === "pending"
-                      ? "text-[#A86411]"
-                      : worktree.githubPr?.ciStatus === "passing" ||
-                          worktree.testStatus === "passing"
-                        ? "text-[#2D6A4F]"
-                        : "text-[#938E82]"
-                }`}
-              >
-                {worktree.githubPr?.mergeable === "CONFLICTING"
-                  ? "PR conflict"
-                  : worktree.githubPr?.ciStatus === "failing"
-                    ? "CI fail"
-                    : worktree.githubPr?.ciStatus === "pending"
-                      ? "CI running"
-                      : worktree.githubPr?.state === "MERGED"
-                        ? "PR merged"
-                        : worktree.githubPr?.ciStatus === "passing"
-                          ? "CI pass"
-                          : worktree.testStatus === "passing"
-                            ? "tests pass"
-                            : worktree.testStatus === "failing"
-                              ? "tests fail"
-                              : `${worktree.changedFiles.length} files`}
+              <span className={`shrink-0 font-medium ${worktreeSignal(worktree).tone}`}>
+                {worktreeSignal(worktree).label}
               </span>
             </div>
           )}
 
-          {/* General: Warm Mono Deliverable Box */}
+          {/* General: deliverable */}
           {workNode.track === "general" && workNode.artifactRefs.length > 0 && (
-            <div className="font-tech mb-2 flex items-center justify-between rounded-[7px] bg-[#F2EFE7] px-2.5 py-1.5 text-[10.5px] text-[#625E55]">
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-tag bg-sunken px-2 py-1 text-caption text-ink-2">
               <span className="truncate">{workNode.artifactRefs[0]?.title}</span>
-              <span className="shrink-0 pl-2 text-[#2D6A4F]">L3 自动</span>
+              <span className="shrink-0 text-ink-3">L3 自动</span>
             </div>
           )}
 
-          {/* Restrained Inline Callout (max 1) */}
+          {/* One state line at most */}
           {conflictFile ? (
-            <div className="mb-2 rounded-[7px] bg-[#FCECEC] px-2.5 py-1.5 text-[11px] font-medium text-[#B83B3B]">
-              热点冲突：共改 {conflictFile.split("/").slice(-1)[0]}
+            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                和别人同时改 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
+              </span>
             </div>
           ) : derivedState.openElicitationIds.length > 0 ? (
-            <div className="mb-2 rounded-[7px] bg-[#FBF1DF] px-2.5 py-1.5 text-[11px] font-medium text-[#A86411]">
-              统一澄清卡 ×{derivedState.openElicitationIds.length} · 建议确认归属
+            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
+              <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+              {derivedState.openElicitationIds.length} 个问题等人回答，先确认谁来做
             </div>
           ) : isStale ? (
-            <div className="mb-2 rounded-[7px] bg-[#FBF1DF]/75 px-2.5 py-1 text-[10.5px] font-medium text-[#A86411]">
-              卡滞预警 · 超过 48 小时未更新
+            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              超过 48 小时没有更新
             </div>
           ) : null}
         </>
       )}
 
-      {/* Always-Visible Micro-Track Strip for Same-Owner Internal Steps */}
+      {/* Same-owner internal steps */}
       {microChildren.length > 0 && (
-        <div className="mb-2 rounded-[8px] border border-[#ECE7DC] bg-[#FAF8F3] px-2.5 py-1.5">
-          <div className="flex items-center justify-between text-[10.5px] text-[#625E55]">
+        <div className="mt-2 border-t border-rule pt-2">
+          <div className="flex items-center justify-between text-caption text-ink-2">
             <span className="inline-flex items-center gap-1.5">
-              <span className="font-medium">内部微步骤</span>
+              内部步骤
               <span className="inline-flex items-center gap-1">
                 {microChildren.map((mc) => (
                   <span
                     key={mc.id}
-                    title={`${mc.title} (${mc.derivedState.completionPercent}%)`}
-                    className={`h-2 w-2 rounded-full ${statusDotColor(mc.derivedState.status)}`}
+                    title={`${mc.title}（${mc.derivedState.completionPercent}%）`}
+                    className={`h-1.5 w-1.5 rounded-full ${statusDotColor(mc.derivedState.status)}`}
                   />
                 ))}
               </span>
             </span>
-            <span className="font-tech text-[10px] text-[#938E82]">
+            <span className="font-mono text-ink-3">
               {completedMicro}/{microChildren.length}
             </span>
           </div>
           {showMicroList && (
-            <div className="mt-1.5 space-y-1 border-t border-[#ECE7DC] pt-1.5">
+            <div className="mt-1 space-y-0.5">
               {microChildren.map((mc) => (
                 <button
                   key={mc.id}
@@ -356,9 +486,9 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                     e.stopPropagation();
                     onSelectSubNode(mc.id);
                   }}
-                  className="nodrag flex w-full items-center justify-between rounded px-1.5 py-0.5 text-left text-[10.5px] text-[#625E55] transition hover:bg-white hover:text-[#1B1A18]"
+                  className="nodrag flex w-full items-center justify-between rounded-tag px-1 py-0.5 text-left text-caption text-ink-2 hover:bg-sunken hover:text-ink"
                 >
-                  <span className="flex items-center gap-1.5 truncate">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
                         mc.derivedState.status,
@@ -366,7 +496,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                     />
                     <span className="truncate">{mc.title}</span>
                   </span>
-                  <span className="font-tech shrink-0 pl-1 text-[9.5px] text-[#938E82]">
+                  <span className="shrink-0 pl-1 font-mono text-ink-3">
                     {mc.derivedState.completionPercent}%
                   </span>
                 </button>
@@ -376,82 +506,26 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         </div>
       )}
 
-      {/* Node-Level Peer Group Chips (Group belongs to WorkNode, clickable to open Group Lens) */}
-      {(nodeGroups.length > 0 || workNode.groupVisibility === "group_only") && lodMode !== "bird" && (
-        <div className="mb-2 flex flex-wrap items-center gap-1">
-          {nodeGroups.map((g) => {
-            const gt = GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta;
-            return (
-              <button
-                key={g.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectGroup(g.id);
-                }}
-                style={{
-                  backgroundColor: gt.bg,
-                  borderColor: gt.border,
-                  color: gt.text,
-                }}
-                title={`点击开启「#${g.name}」小组透镜`}
-                className="nodrag inline-flex items-center gap-1 rounded-full border px-1.5 py-[1px] text-[9.5px] font-medium transition hover:brightness-95"
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: gt.spine }}
-                />
-                #{g.name}
-              </button>
-            );
-          })}
+      {/* Meta row: neutral 12px */}
+      {!bird && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-2">
+          <PriorityBadge priority={workNode.priority} />
+          <TrackBadge track={workNode.track} />
+          <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
           {workNode.groupVisibility === "group_only" && (
-            <span
-              title="仅小组同伴与管理员可见"
-              className="inline-flex items-center gap-0.5 rounded-full bg-[#EFECE4] px-1.5 py-[1px] text-[9.5px] font-medium text-[#625E55]"
-            >
-              <Lock className="h-2.5 w-2.5" />
+            <span title="只有小组成员和管理员能看到" className="inline-flex items-center gap-1">
+              <Lock className="h-3.5 w-3.5" />
               组内可见
             </span>
           )}
+          <span className="ml-auto font-mono text-ink-2">{derivedState.completionPercent}%</span>
         </div>
       )}
-
-      {/* Footer: Human + Agent + Mine/Claim Pill + Completion % */}
-      <div className="flex items-center justify-between gap-1.5 border-t border-[#ECE7DC] pt-2 text-[11px] text-[#938E82]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate">
-            {ownerText}
-            {agentText && lodMode !== "bird" ? ` · ${agentText}` : ""}
-          </span>
-          {isMine && (
-            <span className="shrink-0 rounded-full bg-[#F9EAE3] px-1.5 py-[1px] text-[9.5px] font-semibold text-[#C96442]">
-              指派给我
-            </span>
-          )}
-          {canQuickClaim && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClaimNode(workNode.id);
-              }}
-              className="nodrag inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#C96442]/45 bg-[#F9EAE3]/70 px-1.5 py-[1px] text-[9.5px] font-semibold text-[#C96442] hover:bg-[#C96442] hover:text-white"
-            >
-              <Hand className="h-2.5 w-2.5" />
-              认领
-            </button>
-          )}
-        </div>
-        <span className="font-tech shrink-0 font-medium text-[#625E55]">
-          {derivedState.completionPercent}%
-        </span>
-      </div>
 
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2 !w-2 !border-[1.5px] !border-white !bg-[#C96442]"
+        className="!h-2 !w-2 !border-[1.5px] !border-surface !bg-ink-2"
       />
       <Handle
         type="source"
@@ -476,6 +550,8 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     activeLensHalo,
     nodeGroups,
     owners,
+    agents,
+    currentMemberId,
     isDropTarget,
     onSelectGroup,
     onClaimNode,
@@ -485,21 +561,7 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     onDragHoverTarget,
   } = data;
   const { derivedState } = workNode;
-  const primaryGroup = nodeGroups[0];
-  const primaryGroupTokens = primaryGroup
-    ? GROUP_COLOR_TOKENS[primaryGroup.color] ?? GROUP_COLOR_TOKENS.terracotta
-    : null;
-  const opacityClass =
-    lensState === "primary"
-      ? "opacity-100"
-      : lensState === "neighbor"
-        ? "opacity-[0.68]"
-        : lensState === "dimmed"
-          ? "opacity-[0.22]"
-          : dimmed
-            ? "opacity-[0.28]"
-            : "opacity-100";
-  const ownerText = owners.length > 0 ? owners.map((o) => o.displayName).join("、") : "待认领";
+  const opacityClass = lensOpacity(lensState, dimmed, "opacity-[0.28]");
   const canQuickClaim =
     !isMine &&
     (derivedState.status === "unassigned" ||
@@ -519,140 +581,76 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         onDragHoverTarget(null);
         onDropMountSubNode(workNode.id);
       }}
-      style={{
-        ...(primaryGroupTokens
-          ? { borderLeftWidth: "3px", borderLeftColor: primaryGroupTokens.spine }
-          : {}),
-        ...(lensState === "primary" && activeLensColor && activeLensHalo
-          ? {
-              borderColor: activeLensColor,
-              boxShadow: `0 0 0 2.5px ${activeLensHalo}, 0 6px 16px rgba(27,26,24,0.07)`,
-            }
-          : {}),
-      }}
-      className={`w-[220px] rounded-[11px] bg-[#FFFDFA] px-3 py-2.5 transition-all duration-200 ${
-        isDropTarget
-          ? "border-2 border-dashed border-[#C96442]"
-          : selected
-            ? "border-[1.6px] border-[#C96442] shadow-[0_0_0_2.5px_rgba(201,100,66,0.16),0_8px_20px_rgba(27,26,24,0.08)]"
-            : isMine
-              ? "border border-[#C96442]/65 border-l-[3px] border-l-[#C96442] shadow-[0_2px_8px_rgba(27,26,24,0.05)]"
-              : isShared
-                ? "border border-[#E5DFD3] border-l-[3px] border-l-[#A86411] shadow-[0_1px_3px_rgba(27,26,24,0.04)]"
-                : "border border-dashed border-[#D1C9BA] shadow-[0_1px_2px_rgba(27,26,24,0.03)] hover:border-[#B5AFA3]"
-      } ${opacityClass}`}
+      style={lensStyle(lensState, activeLensColor, activeLensHalo)}
+      className={`group w-[220px] rounded-card bg-surface px-3 py-2.5 ${cardFrame({
+        isDropTarget,
+        selected,
+        unowned: owners.length === 0,
+      })} ${opacityClass}`}
     >
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-1.5 !w-1.5 !border !border-white !bg-[#A86411]"
+        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
       />
       <Handle
         type="target"
         id="sub-top"
         position={Position.Top}
-        className="!h-1.5 !w-1.5 !border !border-white !bg-[#A86411]"
+        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
       />
 
-      <div className="mb-1 flex items-center justify-between gap-1">
-        <div className="flex items-center gap-1">
-          <PriorityBadge priority={workNode.priority} />
-          {isShared ? (
-            <span className="font-tech inline-flex items-center gap-0.5 rounded bg-[#FBF1DF] px-1.5 py-[1px] text-[9.5px] font-semibold text-[#A86411]">
-              <GitFork className="h-2.5 w-2.5" />
-              共享 ×{parentCount}
-            </span>
-          ) : (
-            <span className="font-tech rounded bg-[#F2EFE7] px-1.5 py-[1px] text-[9.5px] text-[#625E55]">
-              子项
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1">
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${statusDotColor(derivedState.status)}`}
-            title={derivedState.reasons[0]}
+      <div className="mb-1 flex items-center justify-between gap-1.5">
+        <span title={derivedState.reasons[0]}>
+          <InferredStatusBadge
+            status={derivedState.status}
+            isManualOverride={derivedState.isManualOverride}
           />
-          <span
-            draggable
-            onDragStart={(e) => {
-              e.stopPropagation();
-              e.dataTransfer.setData("text/rossy-node-id", workNode.id);
-              e.dataTransfer.effectAllowed = "move";
-              onStartAssignDrag(workNode.id);
-            }}
-            onDragEnd={() => onEndAssignDrag()}
-            onClick={(e) => e.stopPropagation()}
-            title="拖拽指派给成员，或拖到另一节点下共享挂载"
-            className="nodrag cursor-grab text-[#938E82] hover:text-[#C96442]"
-          >
-            <GripVertical className="h-3 w-3" />
-          </span>
-        </div>
-      </div>
-
-      <div className="mb-1.5 line-clamp-2 text-[12.5px] font-semibold leading-snug text-[#1B1A18]">
-        {workNode.title}
-      </div>
-
-      {nodeGroups.length > 0 && (
-        <div className="mb-1.5 flex flex-wrap gap-1">
-          {nodeGroups.map((g) => {
-            const gt = GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta;
-            return (
-              <button
-                key={g.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectGroup(g.id);
-                }}
-                style={{ backgroundColor: gt.bg, color: gt.text }}
-                className="nodrag rounded-full px-1.5 py-[0.5px] text-[9px] font-medium"
-              >
-                #{g.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="flex items-center justify-between gap-1 border-t border-[#EFECE3] pt-1.5 text-[10.5px] text-[#938E82]">
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="truncate">{ownerText}</span>
-          {isMine && (
-            <span className="shrink-0 rounded-full bg-[#F9EAE3] px-1.5 text-[9px] font-semibold text-[#C96442]">
-              我的
-            </span>
-          )}
-          {canQuickClaim && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClaimNode(workNode.id);
-              }}
-              className="nodrag shrink-0 rounded-full border border-[#C96442]/45 bg-[#F9EAE3]/70 px-1.5 text-[9px] font-semibold text-[#C96442] hover:bg-[#C96442] hover:text-white"
-            >
-              认领
-            </button>
-          )}
-        </div>
-        <span className="font-tech shrink-0 text-[#625E55]">
-          {derivedState.completionPercent}%
         </span>
+        <div className="flex items-center gap-1">
+          <OwnerCluster
+            owners={owners}
+            agents={agents}
+            currentMemberId={currentMemberId}
+            canQuickClaim={canQuickClaim}
+            onClaim={() => onClaimNode(workNode.id)}
+            showAgents={false}
+          />
+          <DragGrip
+            nodeId={workNode.id}
+            onStartAssignDrag={onStartAssignDrag}
+            onEndAssignDrag={onEndAssignDrag}
+            title="拖给成员可以指派，拖到另一个节点上可以同时挂在它下面"
+          />
+        </div>
+      </div>
+
+      <div className="line-clamp-2 text-body font-semibold text-ink">{workNode.title}</div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-2">
+        <PriorityBadge priority={workNode.priority} />
+        {isShared ? (
+          <span className="inline-flex items-center gap-1">
+            <GitFork className="h-3.5 w-3.5" />
+            挂在 {parentCount} 处
+          </span>
+        ) : (
+          <span>子项</span>
+        )}
+        <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
+        <span className="ml-auto font-mono">{derivedState.completionPercent}%</span>
       </div>
 
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-1.5 !w-1.5 !border !border-white !bg-[#C96442]"
+        className="!h-1.5 !w-1.5 !border !border-surface !bg-ink-2"
       />
       <Handle
         type="source"
         id="sub-bottom"
         position={Position.Bottom}
-        className="!h-1.5 !w-1.5 !border !border-white !bg-[#A86411]"
+        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
       />
     </div>
   );
@@ -721,6 +719,14 @@ function SpatialWorkflowCanvas({
 
   const prevFocusedRef = useRef<string | null>(null);
   const prevGroupRef = useRef<string | null>(null);
+  // F9: positions the user dragged locally that the snapshot hasn't caught up with yet,
+  // plus the pre-drag position so a failed save can be reverted.
+  const localPositionsRef = useRef<
+    Map<string, { x: number; y: number; savedWithSnapshot?: ProjectSnapshot }>
+  >(new Map());
+  const dragOriginRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const latestSnapshotRef = useRef(snapshot);
+  latestSnapshotRef.current = snapshot;
 
   const activeGroup = useMemo(
     () => (activeGroupId ? snapshot.groups.find((g) => g.id === activeGroupId) ?? null : null),
@@ -751,7 +757,7 @@ function SpatialWorkflowCanvas({
           mode: "claim",
         });
         const nodeTitle = snapshot.nodes.find((n) => n.id === nodeId)?.title ?? "";
-        onToast(`已主动认领「${nodeTitle}」`);
+        onToast(`已认领「${nodeTitle}」`);
         onRefresh();
       } catch (err) {
         onToast(err instanceof Error ? err.message : String(err));
@@ -771,7 +777,7 @@ function SpatialWorkflowCanvas({
         });
         const srcTitle = snapshot.nodes.find((n) => n.id === draggingNodeId)?.title ?? "";
         const dstTitle = snapshot.nodes.find((n) => n.id === targetParentId)?.title ?? "";
-        onToast(`已以单实体共享挂载将「${srcTitle}」关联至「${dstTitle}」下`);
+        onToast(`「${srcTitle}」现在也挂在「${dstTitle}」下`);
         onEndAssignDrag();
         onRefresh();
       } catch (err) {
@@ -894,6 +900,7 @@ function SpatialWorkflowCanvas({
           lodMode,
           owners,
           agents,
+          currentMemberId,
           worktree,
           ...(conflict ? { conflictFile: conflict.filePath } : {}),
           microChildren,
@@ -929,10 +936,10 @@ function SpatialWorkflowCanvas({
           bothInGroup && activeGroupTokens
             ? activeGroupTokens.spine
             : isDone
-              ? "#2D6A4F"
+              ? COLOR.done
               : isPending
-                ? "#C96442"
-                : "#CFC8B9";
+                ? COLOR.ink2
+                : COLOR.ruleStrong;
         const inCtxEdge = selectedNodeId
           ? contextIds.has(depId) && contextIds.has(wn.id)
           : activeGroupId
@@ -971,7 +978,7 @@ function SpatialWorkflowCanvas({
             : activeGroupId
               ? touchesGroup
               : true;
-          const stroke = shared ? "#A86411" : "#B5AFA3";
+          const stroke = shared ? COLOR.ink3 : COLOR.ruleStrong;
           flowEdges.push({
             id: `sub_${pid}->${wn.id}`,
             source: pid,
@@ -986,10 +993,10 @@ function SpatialWorkflowCanvas({
             },
             label: shared ? "共享" : undefined,
             labelStyle: shared
-              ? { fill: "#A86411", fontSize: 10, fontFamily: "var(--font-mono)" }
+              ? { fill: COLOR.ink2, fontSize: 12, fontFamily: "var(--font-sans)" }
               : undefined,
             labelBgStyle: shared
-              ? { fill: "#FBF1DF", fillOpacity: 0.95 }
+              ? { fill: COLOR.surface, fillOpacity: 0.95 }
               : undefined,
           });
         }
@@ -998,16 +1005,35 @@ function SpatialWorkflowCanvas({
 
     setNodes((prevNodes) => {
       const prevById = new Map(prevNodes.map((n) => [n.id, n]));
+      const localPositions = localPositionsRef.current;
       return flowNodes.map((next) => {
         const prev = prevById.get(next.id);
-        return prev
-          ? {
-              ...prev,
-              type: next.type,
-              position: next.position,
-              data: next.data,
-            }
-          : next;
+        if (!prev) return next;
+        // F9: never yank a node out from under the cursor, and keep a just-dropped
+        // position until the snapshot reflects it.
+        let position = next.position;
+        const local = localPositions.get(next.id);
+        if (prev.dragging) {
+          position = prev.position;
+        } else if (local) {
+          const matches =
+            Math.abs(local.x - next.position.x) < 0.5 &&
+            Math.abs(local.y - next.position.y) < 0.5;
+          // Once the save succeeded, any *newer* snapshot is authoritative again.
+          const superseded =
+            local.savedWithSnapshot !== undefined && local.savedWithSnapshot !== snapshot;
+          if (matches || superseded) {
+            localPositions.delete(next.id);
+          } else {
+            position = { x: local.x, y: local.y };
+          }
+        }
+        return {
+          ...prev,
+          type: next.type,
+          position,
+          data: next.data,
+        };
       });
     });
     setEdges(flowEdges);
@@ -1129,7 +1155,7 @@ function SpatialWorkflowCanvas({
     setLayoutBusy(true);
     try {
       await rossyApi.autoLayoutProject(snapshot.project.id);
-      onToast("已按拓扑层级重新排布主节点与卫星子项");
+      onToast("已按依赖关系重新排布");
       onRefresh();
       setTimeout(() => {
         void reactFlow.fitView({ padding: 0.15, duration: 380 });
@@ -1167,7 +1193,7 @@ function SpatialWorkflowCanvas({
       setNewGroupVis("project");
       setNewPriority("P2");
       onCloseNewNodeModal();
-      onToast(newParentId ? "已创建子 Request 节点" : "已创建 Workflow 节点");
+      onToast(newParentId ? "已创建子项" : "已创建节点");
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -1189,7 +1215,7 @@ function SpatialWorkflowCanvas({
     snapshot.members.find((m) => m.id === currentMemberId)?.displayName ?? "";
 
   return (
-    <div className="relative h-full w-full bg-[#FAF9F5]">
+    <div className="relative h-full w-full bg-paper">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1200,8 +1226,39 @@ function SpatialWorkflowCanvas({
         onPaneClick={() => {
           if (selectedNodeId) onSelectNode(null);
         }}
+        onNodeDragStart={(_e, node) => {
+          if (!dragOriginRef.current.has(node.id)) {
+            dragOriginRef.current.set(node.id, { ...node.position });
+          }
+        }}
         onNodeDragStop={(_e, node) => {
-          void rossyApi.updateNodePosition(node.id, node.position.x, node.position.y);
+          const nodeId = node.id;
+          const position: { x: number; y: number; savedWithSnapshot?: ProjectSnapshot } = {
+            x: node.position.x,
+            y: node.position.y,
+          };
+          const origin = dragOriginRef.current.get(nodeId);
+          dragOriginRef.current.delete(nodeId);
+          localPositionsRef.current.set(nodeId, position);
+          rossyApi
+            .updateNodePosition(nodeId, position.x, position.y)
+            .then(() => {
+              position.savedWithSnapshot = latestSnapshotRef.current;
+            })
+            .catch((err: unknown) => {
+              // F9: surface the failure and put the node back where the server thinks it is.
+              if (localPositionsRef.current.get(nodeId) === position) {
+                localPositionsRef.current.delete(nodeId);
+                if (origin) {
+                  setNodes((prev) =>
+                    prev.map((n) => (n.id === nodeId ? { ...n, position: origin } : n)),
+                  );
+                }
+              }
+              onToast(
+                `节点位置没保存上，已放回原处：${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
         }}
         onMove={(_ev, viewport) => setZoom(viewport.zoom)}
         zoomOnScroll
@@ -1213,54 +1270,44 @@ function SpatialWorkflowCanvas({
         fitView
         fitViewOptions={{ padding: 0.14, maxZoom: 0.96 }}
       >
-        <Background color="#DCD5C7" gap={22} size={1.15} />
+        <Background color={COLOR.ruleStrong} gap={22} size={1.15} />
         <MiniMap
           pannable
           zoomable
           nodeColor={(n) => {
             const d = n.data as RossyFlowNodeData | undefined;
-            if (!d) return "#BDB6A8";
-            if (d.selected) return "#C96442";
+            if (!d) return COLOR.ruleStrong;
+            if (d.selected) return COLOR.ink;
             if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
-            if (d.lensState === "dimmed") return "#E5DFD3";
-            if (d.workNode.derivedState.status === "blocked") return "#B83B3B";
-            if (d.workNode.derivedState.status === "needs_clarification") return "#A86411";
-            if (d.workNode.derivedState.status === "completed") return "#2D6A4F";
-            if (d.isMine) return "#D47D5E";
-            return "#BDB6A8";
+            if (d.lensState === "dimmed") return COLOR.rule;
+            if (d.workNode.derivedState.status === "blocked") return COLOR.collide;
+            if (d.workNode.derivedState.status === "needs_clarification") return COLOR.wait;
+            if (d.workNode.derivedState.status === "completed") return COLOR.done;
+            if (d.isMine) return COLOR.ink3;
+            return COLOR.ruleStrong;
           }}
-          maskColor="rgba(250, 249, 245, 0.72)"
+          maskColor="color-mix(in srgb, var(--color-paper) 72%, transparent)"
           style={{ width: 204, height: 124 }}
         />
       </ReactFlow>
 
-      {/* Top-Left Floating Context Pill (Node Focus / Group Lens / Overview) */}
+      {/* Top-left: what the canvas is showing */}
       <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-2">
-        <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[#E5DFD3] bg-white/95 px-3 py-1.5 text-[11px] text-[#625E55] shadow-[0_2px_10px_rgba(27,26,24,0.05)] backdrop-blur-xs">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{
-              backgroundColor: selectedWorkNode
-                ? "#C96442"
-                : activeGroupTokens
-                  ? activeGroupTokens.spine
-                  : "#2D6A4F",
-            }}
-          />
+        <div className="pointer-events-auto inline-flex items-center gap-2 rounded-btn border border-rule bg-surface px-3 py-1 text-caption text-ink-2">
           {selectedWorkNode ? (
             <span>
-              上下文聚焦：<strong className="text-[#1B1A18]">{selectedWorkNode.title}</strong>
-              （已放大邻域）
+              正在看 <span className="font-medium text-ink">{selectedWorkNode.title}</span> 和它的上下游
             </span>
-          ) : activeGroup ? (
-            <span>
-              小组透镜：<strong className="text-[#1B1A18]">#{activeGroup.name}</strong>
-              （本组 {groupLens.primaryIds.size} 节点 · 保留 65% 跨组上下游依赖）
+          ) : activeGroup && activeGroupTokens ? (
+            <span className="inline-flex items-center gap-1.5">
+              <GroupSwatch color={activeGroupTokens.spine} />
+              <span className="font-medium text-ink">{activeGroup.name}</span>
+              <span>
+                {groupLens.primaryIds.size} 个节点，其他组的上下游以淡色显示
+              </span>
             </span>
           ) : (
-            <span>
-              全景地图 · 已高亮「<strong className="text-[#1B1A18]">{currentMemberName}</strong>」的节点 · 点击节点或小组聚焦
-            </span>
+            <span>全部节点。点一个节点或小组可以聚焦，按 Esc 返回</span>
           )}
         </div>
         {(selectedWorkNode || activeGroup) && (
@@ -1270,113 +1317,103 @@ function SpatialWorkflowCanvas({
               onSelectNode(null);
               onSelectGroup(null);
             }}
-            className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#1B1A18] shadow-xs hover:bg-[#F3F0E8]"
+            className="pointer-events-auto rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
           >
-            <Maximize2 className="h-3 w-3 text-[#C96442]" />
-            {selectedWorkNode ? "回到全景" : "退出透镜"}
+            {selectedWorkNode ? "看全部" : "退出小组视图"}
           </button>
         )}
       </div>
 
       {/* Bottom-Left Spatial Controls: Zoom + LOD + Tiered Sub-Node Expand + Auto-Layout */}
       <div className="absolute bottom-4 left-4 z-10 flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center gap-1 rounded-[10px] border border-[#E5DFD3] bg-white px-1.5 py-1 shadow-[0_2px_8px_rgba(27,26,24,0.06)]">
+        <div className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-1 py-0.5">
           <button
             type="button"
             onClick={() => void reactFlow.zoomOut({ duration: 200 })}
-            title="缩小画布"
-            className="rounded-md p-1 text-[#625E55] hover:bg-[#F3F0E8] hover:text-[#1B1A18]"
+            title="缩小"
+            aria-label="缩小"
+            className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="font-tech w-10 text-center text-[11px] font-medium text-[#1B1A18]">
+          <span className="w-10 text-center font-mono text-caption text-ink">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => void reactFlow.zoomIn({ duration: 200 })}
-            title="放大画布"
-            className="rounded-md p-1 text-[#625E55] hover:bg-[#F3F0E8] hover:text-[#1B1A18]"
+            title="放大"
+            aria-label="放大"
+            className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
-          <span className="mx-0.5 h-3.5 w-[1px] bg-[#E5DFD3]" />
-          <span className="px-1.5 text-[10.5px] text-[#938E82]">
-            {lodMode === "bird"
-              ? "鸟瞰态"
-              : lodMode === "closeup"
-                ? "近景展开"
-                : "标准态"}
+          <span className="mx-0.5 h-3.5 w-px bg-rule" />
+          <span className="px-1.5 text-caption text-ink-3">
+            {lodMode === "bird" ? "概览" : lodMode === "closeup" ? "细节" : "标准"}
           </span>
         </div>
 
         <button
           type="button"
           onClick={onToggleExpandAllSubNodes}
-          className={`inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-[11px] font-medium shadow-[0_2px_8px_rgba(27,26,24,0.05)] transition ${
-            expandAllSubNodes
-              ? "border-[#C96442] bg-[#F9EAE3] text-[#C96442]"
-              : "border-[#E5DFD3] bg-white text-[#625E55] hover:bg-[#F3F0E8] hover:text-[#1B1A18]"
-          }`}
-          title="默认将跨人/共享/P0/阻塞子项外显为卫星节点，同人微步骤留在父卡微轨条；开启后全部子项平铺到画布"
+          aria-pressed={expandAllSubNodes}
+          className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+          title="默认只把跨人、共享、P0 或阻塞的子项画在画布上，同一个人的内部步骤收在父节点里"
         >
-          <Layers className="h-3.5 w-3.5" />
           {expandAllSubNodes
-            ? "已展开全部子项"
-            : `展开全部子项${microSubCount > 0 ? ` (+${microSubCount})` : ""}`}
+            ? "收起内部步骤"
+            : `显示全部子项${microSubCount > 0 ? `（还有 ${microSubCount} 个）` : ""}`}
         </button>
 
         <button
           type="button"
           disabled={layoutBusy}
           onClick={() => void handleAutoLayout()}
-          className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#E5DFD3] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#625E55] shadow-[0_2px_8px_rgba(27,26,24,0.05)] hover:bg-[#F3F0E8] hover:text-[#1B1A18] disabled:opacity-50"
-          title="按依赖层级自动整图排布"
+          className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+          title="按依赖关系重新排布整张图"
         >
-          <LayoutGrid className="h-3.5 w-3.5" />
-          一键整图
+          {layoutBusy ? "正在排布…" : "自动排布"}
         </button>
       </div>
 
       {/* New Dual-Track Node / Sub-Node Modal */}
       {showNewNodeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B1A18]/35 p-4 backdrop-blur-[2px]">
-          <div className="w-full max-w-md rounded-2xl border border-[#E5DFD3] bg-white p-6 shadow-[0_24px_60px_rgba(27,26,24,0.16)]">
-            <h3 className="font-editorial mb-4 text-lg font-semibold text-[#1B1A18]">
-              新建双轨 Workflow 节点
-            </h3>
-            <div className="space-y-3.5 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4">
+          <div className="w-full max-w-md rounded-modal border border-rule bg-surface p-6 shadow-modal">
+            <h3 className="mb-4 text-title font-semibold text-ink">新建节点</h3>
+            <div className="space-y-3.5 text-caption">
               <div>
-                <label className="mb-1.5 block font-medium text-[#625E55]">节点轨道</label>
+                <label className="mb-1.5 block font-medium text-ink-2">类型</label>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setNewTrack("engineering")}
-                    className={`rounded-xl border p-3 text-left transition ${
+                    aria-pressed={newTrack === "engineering"}
+                    className={`rounded-card border p-3 text-left ${
                       newTrack === "engineering"
-                        ? "border-[#C96442] bg-[#F9EAE3]/60 text-[#1B1A18]"
-                        : "border-[#E5DFD3] bg-[#FAF9F5] text-[#625E55] hover:border-[#D1C9BA]"
+                        ? "border-ink outline-1 outline-ink"
+                        : "border-rule hover:border-rule-strong"
                     }`}
                   >
-                    <div className="font-tech text-[10px] text-[#C96442]">ENGINEERING</div>
-                    <div className="mt-0.5 font-semibold">研发 · Worktree</div>
-                    <div className="mt-1 text-[10.5px] text-[#625E55]">
-                      分支遥测与冲突预警，完工先经本人确认(L2)
+                    <div className="text-body font-semibold text-ink">研发</div>
+                    <div className="mt-0.5 text-caption text-ink-2">
+                      关联分支，检测文件冲突。完成后先等负责人确认（L2）
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => setNewTrack("general")}
-                    className={`rounded-xl border p-3 text-left transition ${
+                    aria-pressed={newTrack === "general"}
+                    className={`rounded-card border p-3 text-left ${
                       newTrack === "general"
-                        ? "border-[#2D6A4F] bg-[#E9F3EE]/70 text-[#1B1A18]"
-                        : "border-[#E5DFD3] bg-[#FAF9F5] text-[#625E55] hover:border-[#D1C9BA]"
+                        ? "border-ink outline-1 outline-ink"
+                        : "border-rule hover:border-rule-strong"
                     }`}
                   >
-                    <div className="font-tech text-[10px] text-[#2D6A4F]">GENERAL · L3</div>
-                    <div className="mt-0.5 font-semibold">非研发 · 高自主</div>
-                    <div className="mt-1 text-[10.5px] text-[#625E55]">
-                      文档/通用交付物，高置信直接自动推进
+                    <div className="text-body font-semibold text-ink">非研发</div>
+                    <div className="mt-0.5 text-caption text-ink-2">
+                      文档等交付物。Agent 把握高时直接推进（L3）
                     </div>
                   </button>
                 </div>
@@ -1384,66 +1421,66 @@ function SpatialWorkflowCanvas({
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className="mb-1 block font-medium text-[#625E55]">节点标题</label>
+                  <label className="mb-1 block font-medium text-ink-2">标题</label>
                   <input
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="例如：编写灰度发布方案 / 实现支付回调"
-                    className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-3 py-2 text-[#1B1A18] outline-none focus:border-[#C96442] focus:bg-white"
+                    placeholder="例如：写灰度发布方案"
+                    className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-[#625E55]">重要程度</label>
+                  <label className="mb-1 block font-medium text-ink-2">优先级</label>
                   <select
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value as PriorityLevel)}
-                    className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-2 text-[#1B1A18] outline-none focus:border-[#C96442]"
+                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                   >
-                    <option value="P0">P0 · 阻塞/最高</option>
-                    <option value="P1">P1 · 高优重点</option>
-                    <option value="P2">P2 · 常规推进</option>
-                    <option value="P3">P3 · 低优备选</option>
+                    <option value="P0">P0 最高</option>
+                    <option value="P1">P1 高</option>
+                    <option value="P2">P2 常规</option>
+                    <option value="P3">P3 低</option>
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block font-medium text-[#625E55]">目标与验收说明</label>
+                <label className="mb-1 block font-medium text-ink-2">目标和验收标准</label>
                 <textarea
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
                   rows={2}
-                  placeholder="简述目标或验收重点..."
-                  className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-3 py-2 text-[#1B1A18] outline-none focus:border-[#C96442] focus:bg-white"
+                  placeholder="做完是什么样子"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="mb-1 block font-medium text-[#625E55]">挂载父节点（可选）</label>
+                  <label className="mb-1 block font-medium text-ink-2">放在哪个节点下（可选）</label>
                   <select
                     value={newParentId}
                     onChange={(e) => setNewParentId(e.target.value)}
-                    className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-2 text-[#1B1A18] outline-none focus:border-[#C96442]"
+                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                   >
-                    <option value="">作为独立主节点</option>
+                    <option value="">不放，作为主节点</option>
                     {snapshot.nodes
                       .filter((n) => !isSubNode(n))
                       .map((n) => (
                         <option key={n.id} value={n.id}>
-                          挂到「{n.title}」下
+                          放在「{n.title}」下
                         </option>
                       ))}
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-[#625E55]">前置依赖</label>
+                  <label className="mb-1 block font-medium text-ink-2">要等哪个节点完成</label>
                   <select
                     value={newDepId}
                     onChange={(e) => setNewDepId(e.target.value)}
-                    className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-2 text-[#1B1A18] outline-none focus:border-[#C96442]"
+                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                   >
-                    <option value="">无前置依赖</option>
+                    <option value="">不用等</option>
                     {snapshot.nodes
                       .filter((n) => !isSubNode(n))
                       .map((n) => (
@@ -1456,13 +1493,13 @@ function SpatialWorkflowCanvas({
               </div>
 
               <div>
-                <label className="mb-1 block font-medium text-[#625E55]">初始负责人</label>
+                <label className="mb-1 block font-medium text-ink-2">负责人</label>
                 <select
                   value={newOwnerId}
                   onChange={(e) => setNewOwnerId(e.target.value)}
-                  className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-2 text-[#1B1A18] outline-none focus:border-[#C96442]"
+                  className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                 >
-                  <option value="">留空（交由全队 Agent 自动研判认领）</option>
+                  <option value="">先不指定，让 Agent 判断谁合适</option>
                   {snapshot.members.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.displayName}
@@ -1472,21 +1509,19 @@ function SpatialWorkflowCanvas({
               </div>
 
               {snapshot.groups.filter((g) => !g.archivedAt).length > 0 && (
-                <div className="space-y-2 rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-3">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <label className="font-medium text-[#625E55]">
-                      所属协作小组（可选 · 节点级归属）
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1 text-[10.5px] text-[#625E55]">
+                    <label className="font-medium text-ink-2">小组（可选）</label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-caption text-ink-2">
                       <input
                         type="checkbox"
                         checked={newGroupVis === "group_only"}
                         onChange={(e) =>
                           setNewGroupVis(e.target.checked ? "group_only" : "project")
                         }
-                        className="accent-[#C96442]"
+                        className="accent-ink"
                       />
-                      仅小组与管理员可见
+                      只让小组成员和管理员看到
                     </label>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -1506,26 +1541,15 @@ function SpatialWorkflowCanvas({
                                   : [...prev, g.id],
                               )
                             }
-                            style={
+                            aria-pressed={checked}
+                            className={`inline-flex items-center gap-1.5 rounded-tag border px-2 py-0.5 text-caption font-medium ${
                               checked
-                                ? {
-                                    backgroundColor: gt.bg,
-                                    borderColor: gt.spine,
-                                    color: gt.text,
-                                  }
-                                : undefined
-                            }
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                              checked
-                                ? ""
-                                : "border-[#E5DFD3] bg-white text-[#625E55] hover:border-[#D1C9BA]"
+                                ? "border-ink text-ink"
+                                : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
                             }`}
                           >
-                            <span
-                              className="h-1.5 w-1.5 rounded-full"
-                              style={{ backgroundColor: gt.spine }}
-                            />
-                            #{g.name}
+                            <GroupSwatch color={gt.spine} />
+                            {g.name}
                           </button>
                         );
                       })}
@@ -1538,7 +1562,7 @@ function SpatialWorkflowCanvas({
               <button
                 type="button"
                 onClick={onCloseNewNodeModal}
-                className="rounded-lg border border-[#E5DFD3] bg-white px-3.5 py-1.5 text-xs font-medium text-[#625E55] hover:bg-[#F3F0E8]"
+                className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
               >
                 取消
               </button>
@@ -1546,9 +1570,9 @@ function SpatialWorkflowCanvas({
                 type="button"
                 disabled={creating || !newTitle.trim()}
                 onClick={() => void handleCreateNode()}
-                className="rounded-lg bg-[#C96442] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#B55535] disabled:opacity-50"
+                className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
               >
-                {creating ? "创建中..." : "创建节点"}
+                {creating ? "正在创建…" : "创建"}
               </button>
             </div>
           </div>

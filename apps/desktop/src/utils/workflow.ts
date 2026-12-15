@@ -1,6 +1,5 @@
 import type {
   EnrichedWorkNode,
-  GroupColor,
   MemberAssignRecommendation,
   PriorityLevel,
   ProjectSnapshot,
@@ -8,66 +7,7 @@ import type {
   WorkflowFilterState,
 } from "../types";
 
-export const GROUP_COLOR_TOKENS: Record<
-  GroupColor,
-  {
-    label: string;
-    spine: string;
-    bg: string;
-    border: string;
-    text: string;
-    halo: string;
-  }
-> = {
-  terracotta: {
-    label: "赤陶",
-    spine: "#C96442",
-    bg: "#F9EAE3",
-    border: "#E6BEB0",
-    text: "#9C4629",
-    halo: "rgba(201, 100, 66, 0.14)",
-  },
-  sage: {
-    label: "鼠尾草",
-    spine: "#2D6A4F",
-    bg: "#E9F3EE",
-    border: "#B7D9C8",
-    text: "#23533E",
-    halo: "rgba(45, 106, 79, 0.14)",
-  },
-  ochre: {
-    label: "赭石",
-    spine: "#A86411",
-    bg: "#FBF1DF",
-    border: "#E8CCA0",
-    text: "#844E0D",
-    halo: "rgba(168, 100, 17, 0.14)",
-  },
-  slate: {
-    label: "暮蓝",
-    spine: "#3D5A80",
-    bg: "#EBF0F6",
-    border: "#C0CFE0",
-    text: "#2D4563",
-    halo: "rgba(61, 90, 128, 0.14)",
-  },
-  plum: {
-    label: "梅紫",
-    spine: "#7A4D6D",
-    bg: "#F4ECF1",
-    border: "#D8BFD0",
-    text: "#5F3954",
-    halo: "rgba(122, 77, 109, 0.14)",
-  },
-  stone: {
-    label: "岩灰",
-    spine: "#6B655B",
-    bg: "#EFECE4",
-    border: "#D4CEC2",
-    text: "#4E4942",
-    halo: "rgba(107, 101, 91, 0.14)",
-  },
-};
+export { GROUP_COLOR_TOKENS } from "../tokens";
 
 export function getGroupLensSets(
   nodes: EnrichedWorkNode[],

@@ -59,8 +59,29 @@ export class SlidingWindowRateLimiter {
     this.windowMs = options.windowMs ?? 5 * 60 * 1000;
   }
 
+  /** Number of tracked keys (exposed for tests / diagnostics). */
+  get size(): number {
+    return this.hits.size;
+  }
+
+  /** S19: drop keys whose timestamps have all fallen out of the window so the map cannot grow forever. */
+  prune(now: number = Date.now()): void {
+    const cutoff = now - this.windowMs;
+    for (const [key, stamps] of this.hits) {
+      const live = stamps.filter((ts) => ts >= cutoff);
+      if (live.length === 0) this.hits.delete(key);
+      else if (live.length !== stamps.length) this.hits.set(key, live);
+    }
+    this.lastPruneAt = now;
+  }
+
+  private lastPruneAt = Date.now();
+
   checkAndRecord(key: string): void {
     const now = Date.now();
+    if (now - this.lastPruneAt >= this.windowMs || this.hits.size > 10_000) {
+      this.prune(now);
+    }
     const cutoff = now - this.windowMs;
     const prev = (this.hits.get(key) ?? []).filter((ts) => ts >= cutoff);
     if (prev.length >= this.maxAttempts) {

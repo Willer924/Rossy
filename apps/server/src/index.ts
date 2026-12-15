@@ -25,6 +25,30 @@ const realtime = new RealtimeHub();
 const service = new RossyService(store, realtime, { authMode });
 const server = createRossyHttpServer(service);
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost", "[::1]"]);
+if (authMode === "demo" && !LOOPBACK_HOSTS.has(host.trim().toLowerCase())) {
+  // S26: demo mode trusts spoofable X-Rossy-Member-Id headers and falls back to the first
+  // member (usually the admin) for unauthenticated requests. Never expose it to a network.
+  const bar = "!".repeat(78);
+  console.warn(
+    [
+      "",
+      bar,
+      "!! [Rossy Sync Server] SECURITY WARNING: ROSSY_AUTH_MODE=demo on a non-loopback host",
+      `!! HOST=${host} -> anyone who can reach this port can act as ANY member (incl. admin)`,
+      "!! without logging in. Use ROSSY_AUTH_MODE=strict for shared / cloud deployments,",
+      "!! or bind demo mode to HOST=127.0.0.1.",
+      bar,
+      "",
+    ].join("\n"),
+  );
+}
+if (authMode === "strict" && !process.env.ROSSY_GITHUB_WEBHOOK_SECRET) {
+  console.log(
+    "[Rossy Sync Server] GitHub webhook disabled (503) until ROSSY_GITHUB_WEBHOOK_SECRET is set.",
+  );
+}
+
 server.listen(port, host, () => {
   console.log(`[Rossy Sync Server] listening on http://${host}:${port}`);
   console.log(`[Rossy Sync Server] Auth mode: ${authMode} (seedDemo=${shouldSeedDemo})`);

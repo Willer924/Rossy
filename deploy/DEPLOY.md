@@ -56,7 +56,7 @@ Rossy Sync Server 采用 **Node 24+ 原生 `node:sqlite`（WAL 模式）**，同
 适合拥有注册满 180 天 GitHub 账号、不想绑定信用卡的个人或小团队免费试跑（每月 5 美元免费额度，跑 Rossy 容器每月消耗不到 2 美元）。
 
 ### 1. 自动构建并推送镜像到 GHCR
-仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送代码到 `main` 分支后，GitHub Actions 会自动运行全部 21 项测试并将生产镜像推送至：
+仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送代码到 `main` 分支后，GitHub Actions 会自动运行全部 41 项测试与 UI Token 校验，并将生产镜像推送至：
 ```text
 ghcr.io/<你的GitHub小写用户名>/rossy:latest
 ```
@@ -74,7 +74,7 @@ ghcr.io/<你的GitHub小写用户名>/rossy:latest
 | **Deployment Mode / Replicas** | **固定 `1` 副本** | **重要！SQLite 为单文件数据库，切勿开多副本** |
 | **CPU / Memory** | `0.5 Core` / `512 MB`（或 `1024 MB`） | 足够 20+ 人流畅协作，且远低于每月 5 美元免费额度 |
 | **Network → Container Port** | `4310` | 开启 **Public Access**，协议选 `HTTP`（平台自动套 HTTPS） |
-| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_BOOTSTRAP_TOKEN=<随机32位密钥>` | 可选补充 `ROSSY_GITHUB_WEBHOOK_SECRET` |
+| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_TRUST_PROXY=1`<br>`ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0`<br>`ROSSY_BOOTSTRAP_TOKEN=<随机32位密钥>` | 位于平台反代后务必设 `ROSSY_TRUST_PROXY=1` 以防限流共享同一出口 IP；如需接入 GitHub Webhook 必须同时配置 `ROSSY_GITHUB_WEBHOOK_SECRET`（严格模式未配时返回 503） |
 | **Local Storage（持久化卷，必配！）** | Mount Path: **`/data`**，Capacity: **`1 Gi`** | **必须挂载！** 否则容器重启会清空 SQLite 数据库 |
 
 ### 3. 点击 Deploy 并初始化工作空间

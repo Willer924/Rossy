@@ -1,16 +1,4 @@
-import {
-  Archive,
-  Check,
-  Copy,
-  GitBranch,
-  KeyRound,
-  RotateCcw,
-  Shield,
-  Ticket,
-  User,
-  Users,
-  X,
-} from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { updateProfileMemberMetadata } from "../authStorage";
@@ -24,6 +12,7 @@ import type {
   WorkspaceRole,
 } from "../types";
 import { GROUP_COLOR_TOKENS } from "../utils/workflow";
+import { Avatar, GroupSwatch } from "./Identity";
 
 type AdminTab = "members" | "invites" | "profile";
 
@@ -91,7 +80,7 @@ export function WorkspaceAdminModal({
       const nextRole: WorkspaceRole = target.workspaceRole === "admin" ? "member" : "admin";
       await rossyApi.updateMemberRole(target.id, nextRole);
       onToast(
-        `已将 ${target.displayName} 调整为${nextRole === "admin" ? "工作空间管理员" : "正式成员"}`,
+        `${target.displayName} 现在是${nextRole === "admin" ? "工作空间管理员" : "成员"}`,
       );
       await loadWorkspace();
       onRefresh();
@@ -112,7 +101,7 @@ export function WorkspaceAdminModal({
       await rossyApi.updateProjectGovernance(snapshot.project.id, {
         adminMemberIds: nextAdmins,
       });
-      onToast("已更新当前项目的管理员配置");
+      onToast("已更新项目管理员");
       onRefresh();
       await loadWorkspace();
     } catch (err) {
@@ -158,10 +147,19 @@ export function WorkspaceAdminModal({
     const payload = asLink
       ? `rossy://join?server=${encodeURIComponent(serverUrl)}&code=${encodeURIComponent(code)}`
       : code;
-    void navigator.clipboard.writeText(payload);
-    setCopiedCode(`${code}_${asLink ? "link" : "code"}`);
-    onToast(asLink ? "已复制一键加入链接（同事粘贴到 Rossy 即可入驻）" : `已复制邀请码 ${code}`);
-    setTimeout(() => setCopiedCode(null), 2000);
+    // F13: clipboard access can be denied (permissions / insecure context).
+    navigator.clipboard
+      .writeText(payload)
+      .then(() => {
+        setCopiedCode(`${code}_${asLink ? "link" : "code"}`);
+        onToast(
+          asLink ? "已复制加入链接。同事把它粘贴到 Rossy 就能加入。" : `已复制邀请码 ${code}`,
+        );
+        setTimeout(() => setCopiedCode(null), 2000);
+      })
+      .catch(() => {
+        onToast(`没能复制，请手动复制：${payload}`);
+      });
   }
 
   async function handleDetectLocalGitHub() {
@@ -169,15 +167,15 @@ export function WorkspaceAdminModal({
     try {
       const gh = await nativeBridge.detectGitHubCli();
       if (!gh) {
-        onToast("浏览器 Web 端不支持读取本机 gh CLI，请直接手填 GitHub 用户名");
+        onToast("浏览器里读不到本机 gh CLI，请直接填写 GitHub 用户名");
         return;
       }
       if (!gh.installed || !gh.authenticated || !gh.account) {
-        onToast(gh.note || "本机 gh CLI 尚未登录");
+        onToast(gh.note || "本机 gh CLI 还没登录。先在终端运行 gh auth login。");
         return;
       }
       setMyGithub(gh.account);
-      onToast(`已读取本机 GitHub 账号 @${gh.account}，点击保存即可绑定`);
+      onToast(`读到本机 GitHub 账号 @${gh.account}，点「保存」后生效`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -208,7 +206,7 @@ export function WorkspaceAdminModal({
       onProfileUpdated();
       onRefresh();
       await loadWorkspace();
-      onToast("个人资料与 GitHub 绑定已更新");
+      onToast("已保存");
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -220,7 +218,7 @@ export function WorkspaceAdminModal({
     setBusy(true);
     try {
       await rossyApi.archiveGroup(groupId, !archived);
-      onToast(archived ? "已恢复该协作小组" : "已归档该协作小组（历史节点保留不受影响）");
+      onToast(archived ? "已恢复小组" : "已归档小组，节点不受影响");
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -229,87 +227,71 @@ export function WorkspaceAdminModal({
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B1A18]/40 p-4 backdrop-blur-[2px]">
-      <div className="flex max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-[#E5DFD3] bg-[#FAF9F5] shadow-[0_24px_64px_rgba(27,26,24,0.18)]">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#E5DFD3] bg-[#F3F0E8] px-6 py-4">
-          <div>
-            <h3 className="font-editorial text-[19px] font-semibold text-[#1B1A18]">
-              {snapshot.workspace?.name ?? "工作空间"} · 成员、邀请与治理
-            </h3>
-            <p className="mt-0.5 text-[11.5px] text-[#625E55]">
-              两层结构（工作空间 → 项目）· 仅 admin / member 两角色 · 成员平等自建协作小组
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-[#E5DFD3] bg-white p-1.5 text-[#625E55] hover:text-[#1B1A18]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+  const activeInviteCount = invites.filter((i) => !i.revokedAt).length;
+  const tabs: Array<{ id: AdminTab; label: string }> = [
+    { id: "members", label: `成员和小组（${members.length}）` },
+    {
+      id: "invites",
+      label: isWsAdmin && activeInviteCount > 0 ? `邀请（${activeInviteCount}）` : "邀请",
+    },
+    { id: "profile", label: "我的资料" },
+  ];
 
-        {/* Segmented Tabs */}
-        <div className="flex items-center gap-1.5 border-b border-[#E5DFD3] bg-[#F6F4EE] px-6 py-2.5 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => setTab("members")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-              tab === "members"
-                ? "border border-[#E5DFD3] bg-white text-[#1B1A18] shadow-xs"
-                : "text-[#625E55] hover:bg-[#EAE5DA]"
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            成员与小组统管 ({members.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("invites")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-              tab === "invites"
-                ? "border border-[#E5DFD3] bg-white text-[#1B1A18] shadow-xs"
-                : "text-[#625E55] hover:bg-[#EAE5DA]"
-            }`}
-          >
-            <Ticket className="h-3.5 w-3.5" />
-            邀请新成员
-            {isWsAdmin && invites.filter((i) => !i.revokedAt).length > 0 && (
-              <span className="font-tech rounded-full bg-[#F9EAE3] px-1.5 py-0.2 text-[10px] text-[#C96442]">
-                {invites.filter((i) => !i.revokedAt).length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("profile")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-              tab === "profile"
-                ? "border border-[#E5DFD3] bg-white text-[#1B1A18] shadow-xs"
-                : "text-[#625E55] hover:bg-[#EAE5DA]"
-            }`}
-          >
-            <User className="h-3.5 w-3.5" />
-            我的资料与 GitHub 绑定
-          </button>
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
+      <div className="flex max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-modal border border-rule bg-paper shadow-modal">
+        {/* Header */}
+        <div className="border-b border-rule px-6 pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-title font-semibold text-ink">
+                {snapshot.workspace?.name ?? "工作空间"}
+              </h3>
+              <p className="mt-0.5 text-caption text-ink-2">
+                只有管理员和成员两种角色。成员可以自己建小组。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭"
+              className="rounded-btn p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div role="tablist" className="mt-3 flex gap-5 text-body">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className={`-mb-px border-b-2 pb-2.5 ${
+                  tab === t.id
+                    ? "border-ink font-medium text-ink"
+                    : "border-transparent text-ink-2 hover:text-ink"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-6 text-body">
           {tab === "members" && (
-            <div className="space-y-6">
-              <div>
-                <div className="mb-2.5 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#1B1A18]">
-                    工作空间成员与多管理员配置（当前项目：{snapshot.project.name}）
-                  </span>
-                  <span className="text-[11px] text-[#938E82]">
-                    空间管理员天然拥有所有项目的兜底管理权
+            <div className="space-y-8">
+              <section>
+                <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                  <h4 className="text-section font-semibold text-ink">成员</h4>
+                  <span className="text-caption text-ink-3">
+                    当前项目：{snapshot.project.name}。空间管理员可以管理所有项目。
                   </span>
                 </div>
-                <div className="space-y-2">
+                <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
                   {members.map((m) => {
                     const isMemberWsAdmin = m.workspaceRole === "admin";
                     const isMemberProjAdmin = Boolean(
@@ -318,48 +300,39 @@ export function WorkspaceAdminModal({
                     const memberGroups = snapshot.groups.filter(
                       (g) => !g.archivedAt && g.memberIds.includes(m.id),
                     );
+                    const isSelf = m.id === activeProfile.memberId;
                     return (
                       <div
                         key={m.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5DFD3] bg-white px-4 py-3"
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                       >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-semibold text-[#1B1A18]">
-                              {m.displayName}
-                            </span>
-                            {m.id === activeProfile.memberId && (
-                              <span className="rounded-full bg-[#F9EAE3] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#C96442]">
-                                当前本人
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <Avatar memberId={m.id} name={m.displayName} isMe={isSelf} />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                              <span className="font-medium text-ink">{m.displayName}</span>
+                              {isSelf && <span className="text-caption text-ink-3">你</span>}
+                              <span className="text-caption text-ink-2">
+                                {isMemberWsAdmin ? "空间管理员" : "成员"}
                               </span>
-                            )}
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                isMemberWsAdmin
-                                  ? "bg-[#E9F3EE] text-[#2D6A4F]"
-                                  : "bg-[#F3F0E8] text-[#625E55]"
-                              }`}
-                            >
-                              {isMemberWsAdmin ? "空间管理员" : "成员"}
-                            </span>
-                            {isMemberProjAdmin && (
-                              <span className="rounded-full bg-[#FBF1DF] px-2 py-0.5 text-[10px] font-medium text-[#A86411]">
-                                项目管理员
-                              </span>
-                            )}
-                            {m.githubLogin && (
-                              <span className="font-tech inline-flex items-center gap-1 rounded-full bg-[#F2EFE7] px-2 py-0.5 text-[10px] text-[#625E55]">
-                                <GitBranch className="h-2.5 w-2.5" />@{m.githubLogin}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#938E82]">
-                            <span className="font-tech">{m.email ?? m.id}</span>
-                            {memberGroups.length > 0 && (
-                              <span>
-                                · 参与小组：{memberGroups.map((g) => `#${g.name}`).join("、")}
-                              </span>
-                            )}
+                              {isMemberProjAdmin && (
+                                <span className="text-caption text-ink-2">项目管理员</span>
+                              )}
+                              {m.githubLogin && (
+                                <span className="font-mono text-caption text-ink-3">@{m.githubLogin}</span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-ink-3">
+                              <span>{m.email ?? m.id}</span>
+                              {memberGroups.map((g) => (
+                                <span key={g.id} className="inline-flex items-center gap-1">
+                                  <GroupSwatch
+                                    color={(GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta).spine}
+                                  />
+                                  {g.name}
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         </div>
 
@@ -369,11 +342,7 @@ export function WorkspaceAdminModal({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleToggleProjectAdmin(m.id)}
-                              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                                isMemberProjAdmin
-                                  ? "border-[#E8CCA0] bg-[#FBF1DF] text-[#844E0D] hover:bg-[#F5E4C3]"
-                                  : "border-[#E5DFD3] bg-[#FAF9F5] text-[#625E55] hover:bg-[#F3F0E8]"
-                              }`}
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
                             >
                               {isMemberProjAdmin ? "取消项目管理员" : "设为项目管理员"}
                             </button>
@@ -383,10 +352,9 @@ export function WorkspaceAdminModal({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleToggleWorkspaceRole(m)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-white px-2.5 py-1 text-[11px] font-medium text-[#625E55] hover:border-[#C96442] hover:text-[#1B1A18]"
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
                             >
-                              <Shield className="h-3 w-3" />
-                              {isMemberWsAdmin ? "降为成员" : "升为空间管理员"}
+                              {isMemberWsAdmin ? "降为成员" : "设为空间管理员"}
                             </button>
                           )}
                         </div>
@@ -394,54 +362,40 @@ export function WorkspaceAdminModal({
                     );
                   })}
                 </div>
-              </div>
+              </section>
 
-              {/* Admin Oversight of All Project Peer Groups */}
-              <div>
-                <div className="mb-2.5 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#1B1A18]">
-                    本项目协作小组总览（{snapshot.groups.length} 个 · 成员平等自建，管理员统一治理）
-                  </span>
-                </div>
+              <section className="border-t border-rule pt-6">
+                <h4 className="mb-2.5 text-section font-semibold text-ink">
+                  小组（{snapshot.groups.length}）
+                </h4>
                 {snapshot.groups.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[#DDD6C8] bg-white p-4 text-center text-xs text-[#938E82]">
-                    当前项目暂无协作小组，任何成员均可在主视图左侧随时发起。
-                  </div>
+                  <p className="text-body text-ink-2">
+                    这个项目还没有小组。任何成员都可以在左侧栏建一个。
+                  </p>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
                     {snapshot.groups.map((g) => {
                       const palette = GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta;
                       const archived = Boolean(g.archivedAt);
                       return (
                         <div
                           key={g.id}
-                          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 ${
-                            archived
-                              ? "border-[#E5DFD3] bg-[#F3F0E8]/60 opacity-75"
-                              : "border-[#E5DFD3] bg-white"
+                          className={`flex items-center justify-between gap-3 px-4 py-2.5 ${
+                            archived ? "text-ink-3" : ""
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <span
-                              className="h-3 w-3 shrink-0 rounded-full"
-                              style={{ backgroundColor: palette.spine }}
-                            />
+                            <GroupSwatch color={palette.spine} />
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B1A18]">
-                                <span>#{g.name}</span>
-                                <span className="font-tech text-[10px] font-normal text-[#938E82]">
-                                  {g.memberIds.length} 人平等协作
+                              <div className="flex items-center gap-3">
+                                <span className={`font-medium ${archived ? "text-ink-3" : "text-ink"}`}>
+                                  {g.name}
                                 </span>
-                                {archived && (
-                                  <span className="rounded-full bg-[#EAE5DA] px-1.5 py-0.5 text-[9.5px] text-[#625E55]">
-                                    已归档
-                                  </span>
-                                )}
+                                <span className="text-caption text-ink-3">{g.memberIds.length} 人</span>
+                                {archived && <span className="text-caption text-ink-3">已归档</span>}
                               </div>
                               {g.description && (
-                                <div className="truncate text-[11px] text-[#625E55]">
-                                  {g.description}
-                                </div>
+                                <div className="truncate text-caption text-ink-2">{g.description}</div>
                               )}
                             </div>
                           </div>
@@ -450,17 +404,9 @@ export function WorkspaceAdminModal({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleToggleArchiveGroup(g.id, archived)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1 text-[11px] font-medium text-[#625E55] hover:bg-white hover:text-[#1B1A18]"
+                              className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
                             >
-                              {archived ? (
-                                <>
-                                  <RotateCcw className="h-3 w-3" /> 恢复
-                                </>
-                              ) : (
-                                <>
-                                  <Archive className="h-3 w-3" /> 归档
-                                </>
-                              )}
+                              {archived ? "恢复" : "归档"}
                             </button>
                           )}
                         </div>
@@ -468,51 +414,49 @@ export function WorkspaceAdminModal({
                     })}
                   </div>
                 )}
-              </div>
+              </section>
             </div>
           )}
 
           {tab === "invites" && (
-            <div className="space-y-5">
+            <div className="space-y-6">
               {!isWsAdmin ? (
-                <div className="rounded-xl border border-[#E5DFD3] bg-white p-6 text-center text-xs text-[#625E55]">
-                  仅工作空间管理员可生成或作废成员邀请码。请联系空间管理员获取加入链接。
-                </div>
+                <p className="py-6 text-center text-body text-ink-2">
+                  只有空间管理员能生成邀请码。请找空间管理员要加入链接。
+                </p>
               ) : (
                 <>
-                  <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
-                    <div className="mb-3 text-xs font-semibold text-[#1B1A18]">
-                      生成新的团队邀请码 / 一键加入链接
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+                  <section>
+                    <h4 className="mb-3 text-section font-semibold text-ink">新邀请</h4>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#625E55]">加入角色</label>
+                        <label className="mb-1 block text-caption text-ink-2">加入后的角色</label>
                         <select
                           value={inviteRole}
                           onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
-                          className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1.5 text-xs outline-none focus:border-[#C96442]"
+                          className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                         >
-                          <option value="member">正式成员 (member)</option>
-                          <option value="admin">工作空间管理员 (admin)</option>
+                          <option value="member">成员</option>
+                          <option value="admin">空间管理员</option>
                         </select>
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#625E55]">最多使用人数</label>
+                        <label className="mb-1 block text-caption text-ink-2">最多几人使用</label>
                         <input
                           type="number"
                           min={1}
                           max={200}
                           value={inviteMaxUses}
                           onChange={(e) => setInviteMaxUses(Number(e.target.value) || 1)}
-                          className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1.5 text-xs outline-none focus:border-[#C96442]"
+                          className="w-full tabular-nums rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#625E55]">有效期</label>
+                        <label className="mb-1 block text-caption text-ink-2">有效期</label>
                         <select
                           value={inviteHours}
                           onChange={(e) => setInviteHours(Number(e.target.value))}
-                          className="w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1.5 text-xs outline-none focus:border-[#C96442]"
+                          className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                         >
                           <option value={24}>24 小时</option>
                           <option value={168}>7 天（推荐）</option>
@@ -520,172 +464,178 @@ export function WorkspaceAdminModal({
                         </select>
                       </div>
                     </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <span className="text-[11px] text-[#938E82]">
-                        同事打开桌面端或浏览器 Web 端粘贴链接即可直接注册并进入（共 {projects.length} 个可见项目）
+                    <div className="mt-3 flex items-center justify-between gap-3">
+                      <span className="text-caption text-ink-3">
+                        同事在桌面端或浏览器粘贴链接就能注册并加入。工作空间里共有 {projects.length} 个项目。
                       </span>
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => void handleCreateInvite()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#C96442] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#B55535] disabled:opacity-50"
+                        className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
                       >
-                        <KeyRound className="h-3.5 w-3.5" />
                         生成邀请码
                       </button>
                     </div>
-                  </div>
+                  </section>
 
-                  <div className="space-y-2">
-                    {invites.map((inv) => {
-                      const expired = Date.parse(inv.expiresAt) <= Date.now();
-                      const inactive = Boolean(inv.revokedAt) || expired || inv.usedCount >= inv.maxUses;
-                      return (
-                        <div
-                          key={inv.code}
-                          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
-                            inactive
-                              ? "border-[#E5DFD3] bg-[#F3F0E8]/60 opacity-70"
-                              : "border-[#E5DFD3] bg-white"
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-tech text-xs font-semibold text-[#1B1A18]">
-                                {inv.code}
-                              </span>
-                              <span className="rounded-full bg-[#F3F0E8] px-2 py-0.5 text-[10px] text-[#625E55]">
-                                {inv.role === "admin" ? "管理员" : "成员"}
-                              </span>
-                              <span className="font-tech text-[10.5px] text-[#938E82]">
-                                已用 {inv.usedCount}/{inv.maxUses}
-                              </span>
-                              {inv.revokedAt && (
-                                <span className="rounded-full bg-[#FCECEC] px-2 py-0.5 text-[10px] text-[#B83B3B]">
-                                  已作废
-                                </span>
+                  {invites.length > 0 && (
+                    <section className="border-t border-rule pt-6">
+                      <h4 className="mb-2.5 text-section font-semibold text-ink">已生成的邀请</h4>
+                      <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
+                        {invites.map((inv) => {
+                          const expired = Date.parse(inv.expiresAt) <= Date.now();
+                          const inactive =
+                            Boolean(inv.revokedAt) || expired || inv.usedCount >= inv.maxUses;
+                          return (
+                            <div
+                              key={inv.code}
+                              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                            >
+                              <div>
+                                <div className="flex items-center gap-3">
+                                  <span
+                                    className={`font-mono font-medium ${
+                                      inactive ? "text-ink-3 line-through" : "text-ink"
+                                    }`}
+                                  >
+                                    {inv.code}
+                                  </span>
+                                  <span className="text-caption text-ink-2">
+                                    {inv.role === "admin" ? "空间管理员" : "成员"}
+                                  </span>
+                                  <span className="text-caption text-ink-3">
+                                    已用 <span className="tabular-nums">{inv.usedCount}/{inv.maxUses}</span>
+                                  </span>
+                                  {inv.revokedAt ? (
+                                    <span className="text-caption text-ink-3">已作废</span>
+                                  ) : expired ? (
+                                    <span className="text-caption text-ink-3">已过期</span>
+                                  ) : inv.usedCount >= inv.maxUses ? (
+                                    <span className="text-caption text-ink-3">已用完</span>
+                                  ) : null}
+                                </div>
+                                <div className="mt-0.5 text-caption text-ink-3">
+                                  {new Date(inv.expiresAt).toLocaleString()} 前有效
+                                </div>
+                              </div>
+
+                              {!inactive && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyInvite(inv.code, true)}
+                                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                                  >
+                                    {copiedCode === `${inv.code}_link` ? (
+                                      <Check className="h-3.5 w-3.5 text-done" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    复制加入链接
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyInvite(inv.code, false)}
+                                    className="inline-flex items-center gap-1 rounded-btn px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                                  >
+                                    {copiedCode === `${inv.code}_code` ? (
+                                      <Check className="h-3.5 w-3.5 text-done" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    只复制邀请码
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleRevokeInvite(inv.code)}
+                                    className="rounded-btn px-2 py-0.5 text-caption font-medium text-collide hover:bg-collide-soft disabled:opacity-50"
+                                  >
+                                    作废
+                                  </button>
+                                </div>
                               )}
                             </div>
-                            <div className="mt-1 text-[10.5px] text-[#938E82]">
-                              有效期至 {new Date(inv.expiresAt).toLocaleString()}
-                            </div>
-                          </div>
-
-                          {!inactive && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleCopyInvite(inv.code, false)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1 text-[11px] font-medium text-[#625E55] hover:bg-white hover:text-[#1B1A18]"
-                              >
-                                {copiedCode === `${inv.code}_code` ? (
-                                  <Check className="h-3 w-3 text-[#2D6A4F]" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                复制邀请码
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyInvite(inv.code, true)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#ECD0C3] bg-[#F9EAE3] px-2.5 py-1 text-[11px] font-medium text-[#9C4629] hover:bg-[#F4DCD0]"
-                              >
-                                {copiedCode === `${inv.code}_link` ? (
-                                  <Check className="h-3 w-3" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                复制加入链接
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handleRevokeInvite(inv.code)}
-                                className="rounded-lg border border-[#EABABA] bg-white px-2.5 py-1 text-[11px] font-medium text-[#B83B3B] hover:bg-[#FCECEC]"
-                              >
-                                作废
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
             </div>
           )}
 
           {tab === "profile" && (
-            <div className="space-y-4 text-xs">
+            <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-medium text-[#625E55]">显示昵称</label>
+                  <label className="mb-1 block text-caption font-medium text-ink-2">名字</label>
                   <input
                     value={myName}
                     onChange={(e) => setMyName(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs outline-none focus:border-[#C96442]"
+                    className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-[#625E55]">
-                    默认 Agent 自主档位
+                  <label className="mb-1 block text-caption font-medium text-ink-2">
+                    你的 Agent 默认能自己做多少
                   </label>
                   <select
                     value={myAutonomy}
                     onChange={(e) => setMyAutonomy(e.target.value as AutonomyLevel)}
-                    className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs outline-none focus:border-[#C96442]"
+                    className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   >
-                    <option value="L3_AUTONOMOUS">L3 高自主（非研发默认直接推进）</option>
-                    <option value="L2_SEMI_AUTO">L2 半自动（研发完工先经本人确认）</option>
-                    <option value="L1_STRICT_DRAFT">L1 严格草稿（所有外发先确认）</option>
+                    <option value="L3_AUTONOMOUS">L3 直接推进（非研发事项默认）</option>
+                    <option value="L2_SEMI_AUTO">L2 研发完成后先等你确认</option>
+                    <option value="L1_STRICT_DRAFT">L1 所有对外发言都先等你确认</option>
                   </select>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#E5DFD3] bg-white p-4">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="inline-flex items-center gap-1.5 font-semibold text-[#1B1A18]">
-                    <GitBranch className="h-3.5 w-3.5 text-[#C96442]" />
-                    GitHub 账号绑定（可选 · 研发成员精确映射 PR 与 Review）
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-3">
+                  <label className="text-caption font-medium text-ink-2">
+                    GitHub 用户名（可选，用来把 PR 和 Review 对应到你）
                   </label>
                   {isTauriRuntime() && (
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleDetectLocalGitHub()}
-                      className="rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-1 text-[11px] font-medium text-[#1B1A18] hover:border-[#C96442]"
+                      className="rounded-btn px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
                     >
-                      一键读取本机 gh 账号
+                      从本机 gh 读取
                     </button>
                   )}
                 </div>
                 <input
                   value={myGithub}
                   onChange={(e) => setMyGithub(e.target.value)}
-                  placeholder="例如：willer-dev（非研发成员可留空）"
-                  className="font-tech w-full rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-3 py-2 text-xs outline-none focus:border-[#C96442] focus:bg-white"
+                  placeholder="例如 willer-dev，不写代码可以留空"
+                  className="w-full font-mono placeholder:font-sans rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block font-medium text-[#625E55]">
-                  我的职责关键词（逗号分隔 · 供全队私人 Agent 静默初筛与拖拽推荐）
+                <label className="mb-1 block text-caption font-medium text-ink-2">
+                  你负责的方向，用逗号分隔。Agent 据此判断消息该不该给你，拖拽分配时也会参考。
                 </label>
                 <input
                   value={myKeywords}
                   onChange={(e) => setMyKeywords(e.target.value)}
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs outline-none focus:border-[#C96442]"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block font-medium text-[#625E55]">职责一句话简介</label>
+                <label className="mb-1 block text-caption font-medium text-ink-2">一句话介绍你的职责</label>
                 <textarea
                   rows={2}
                   value={mySummary}
                   onChange={(e) => setMySummary(e.target.value)}
-                  className="w-full rounded-xl border border-[#E5DFD3] bg-white px-3 py-2 text-xs outline-none focus:border-[#C96442]"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                 />
               </div>
 
@@ -694,9 +644,9 @@ export function WorkspaceAdminModal({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleSaveMyProfile()}
-                  className="rounded-xl bg-[#C96442] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B55535] disabled:opacity-50"
+                  className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
                 >
-                  {busy ? "保存中…" : "保存个人资料"}
+                  {busy ? "正在保存…" : "保存"}
                 </button>
               </div>
             </div>

@@ -19,7 +19,8 @@
     "desktop:dev": "npm --workspace @rossy/desktop run dev",
     "desktop:build": "npm --workspace @rossy/desktop run build",
     "tauri:dev": "npm --workspace @rossy/desktop run tauri -- dev",
-    "tauri:build": "npm --workspace @rossy/desktop run tauri -- build"
+    "tauri:build": "npm --workspace @rossy/desktop run tauri -- build",
+    "lint:ui": "node scripts/check-ui-tokens.mjs"
   },
   "engines": {
     "node": ">=22.6.0"

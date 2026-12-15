@@ -56,6 +56,66 @@ export function requiredScopeForMcpResource(uri: string): AgentScope {
   return "read";
 }
 
+/** Effective scope set of an agent (empty / missing scopes fall back to DEFAULT_AGENT_SCOPES). */
+export function effectiveAgentScopes(agent: Pick<AgentIdentity, "scopes">): AgentScope[] {
+  return agent.scopes && agent.scopes.length > 0 ? agent.scopes : DEFAULT_AGENT_SCOPES;
+}
+
+export function agentHasScope(
+  agent: Pick<AgentIdentity, "scopes"> | undefined,
+  scope: AgentScope,
+): boolean {
+  if (!agent) return true;
+  return effectiveAgentScopes(agent).includes(scope);
+}
+
+/**
+ * Required capability for an agent token (`principalKind === "agent_token"`) calling a
+ * plain REST route (S3).
+ *
+ * - `null`: the route enforces scopes itself (MCP bridge / Streamable HTTP MCP) or is public.
+ * - `"human_only"`: identity / governance / owner-approval routes that an agent token must
+ *   never call (managing agents, members, invites, approving its own private drafts...).
+ * - otherwise the AgentScope the token must hold.
+ */
+export function requiredScopeForRestRoute(
+  method: string,
+  path: string,
+): AgentScope | "human_only" | null {
+  const m = method.toUpperCase();
+  if (path === "/mcp" || path.startsWith("/api/v1/mcp/")) return null;
+  if (path === "/health" || path === "/api/v1/auth/status") return null;
+  if (path === "/api/v1/integrations/github/webhook") return null;
+
+  // Identity, governance and owner-only decisions are reserved for humans.
+  if (
+    path.startsWith("/api/v1/agents") ||
+    path.startsWith("/api/v1/workspace") ||
+    path === "/api/v1/members" ||
+    path === "/api/v1/audit/mcp" ||
+    path === "/api/v1/auth/bootstrap" ||
+    path === "/api/v1/auth/login" ||
+    path === "/api/v1/auth/join" ||
+    path === "/api/v1/auth/profile" ||
+    /^\/api\/v1\/drafts\/[^/]+\/decision$/.test(path) ||
+    /^\/api\/v1\/projects\/[^/]+\/governance$/.test(path) ||
+    (m === "POST" && path === "/api/v1/projects")
+  ) {
+    return "human_only";
+  }
+
+  if (m === "GET" || m === "HEAD") return "read";
+  if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/check-duplicate$/.test(path)) return "read";
+  if (m === "POST" && path === "/api/v1/auth/logout") return "read";
+
+  if (/^\/api\/v1\/requests\/[^/]+\/(votes|finalize-triage)$/.test(path)) return "triage";
+  if (/^\/api\/v1\/demo\/requests\/[^/]+\/simulate-triage$/.test(path)) return "triage";
+  if (path === "/api/v1/worktrees" || path === "/api/v1/integrations/github/sync-pr") {
+    return "write_progress";
+  }
+  return "write_collab";
+}
+
 /**
  * Deterministically enforces:
  * 1. Immediate token revocation (`revokedAt`) -> 401

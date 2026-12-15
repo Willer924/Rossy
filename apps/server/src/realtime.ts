@@ -6,6 +6,11 @@ export interface SseClient {
   projectId?: string;
   /** "rossy" for desktop UI SSE events; "mcp" for Streamable HTTP MCP JSON-RPC notifications. */
   protocol?: "rossy" | "mcp";
+  /**
+   * S4: per-client visibility predicate. When provided, a message is delivered ONLY if this
+   * returns true (e.g. viewer can see the message's project / node). Evaluated per broadcast.
+   */
+  canReceive?: (message: RealtimeMessage) => boolean;
   res: ServerResponse;
 }
 
@@ -37,7 +42,10 @@ export class RealtimeHub {
   addClient(client: SseClient): () => void {
     this.clients.set(client.id, client);
     return () => {
-      this.clients.delete(client.id);
+      // S22: only remove the entry if it is still THIS client (a reconnect may have reused the id).
+      if (this.clients.get(client.id) === client) {
+        this.clients.delete(client.id);
+      }
     };
   }
 
@@ -79,6 +87,15 @@ export class RealtimeHub {
       }
       if (message.onlyMemberId && client.memberId !== message.onlyMemberId) {
         continue;
+      }
+      if (client.canReceive) {
+        let allowed = false;
+        try {
+          allowed = client.canReceive(message);
+        } catch {
+          allowed = false;
+        }
+        if (!allowed) continue;
       }
       try {
         client.res.write(client.protocol === "mcp" ? mcpPayload : rossyPayload);

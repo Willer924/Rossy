@@ -37,10 +37,27 @@ function saveProfiles(profiles: SavedAccountProfile[]): void {
   localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
 }
 
+/**
+ * Consume `?profile=<id>` exactly once at startup: persist it as this tab's active
+ * profile (sessionStorage) and strip it from the URL. Afterwards the query string no
+ * longer overrides account switches made inside the UI.
+ */
+export function consumeProfileQueryParam(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    const queryProfile = url.searchParams.get("profile");
+    if (!queryProfile) return;
+    sessionStorage.setItem(ACTIVE_PROFILE_KEY, queryProfile);
+    url.searchParams.delete("profile");
+    window.history.replaceState(window.history.state, "", url.toString());
+  } catch {
+    // ignore malformed URLs / unavailable storage
+  }
+}
+
 export function getActiveProfileId(): string | null {
   if (typeof window !== "undefined") {
-    const queryProfile = new URLSearchParams(window.location.search).get("profile");
-    if (queryProfile) return queryProfile;
     const tabProfile = sessionStorage.getItem(ACTIVE_PROFILE_KEY);
     if (tabProfile) return tabProfile;
   }
@@ -104,6 +121,19 @@ export function updateProfileMemberMetadata(
     p.id === profileId ? { ...p, ...patch } : p,
   );
   saveProfiles(profiles);
+}
+
+/**
+ * Re-point an existing profile at a new server address (e.g. LAN IP vs localhost for the
+ * same Sync Server). The profile id is kept stable so the active-profile pointer survives.
+ */
+export function updateProfileServerUrl(profileId: string, serverUrl: string): void {
+  const cleanUrl = serverUrl.replace(/\/$/, "");
+  const profiles = listSavedProfiles().map((p) =>
+    p.id === profileId ? { ...p, serverUrl: cleanUrl } : p,
+  );
+  saveProfiles(profiles);
+  localStorage.setItem(SERVER_URL_KEY, cleanUrl);
 }
 
 export function removeSavedProfile(profileId: string): SavedAccountProfile | null {

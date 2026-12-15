@@ -1,16 +1,16 @@
 import {
+  AlertTriangle,
   CheckCircle2,
-  FolderGit2,
-  GitBranch,
   GitPullRequest,
   RefreshCw,
-  Send,
-  Webhook,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import type { FileConflictAdvisory, GitHubCliStatus, ProjectSnapshot } from "../types";
+import { IdentityDot } from "./Identity";
 import { AgentPill } from "./StatusBadge";
+
+const REPO_PATH_STORAGE_KEY = "rossy_last_repo_path";
 
 export function WorktreeRadarView({
   snapshot,
@@ -23,12 +23,19 @@ export function WorktreeRadarView({
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
-  const [repoPath, setRepoPath] = useState("/Users/willer/special/Rossy");
-  const [targetNodeId, setTargetNodeId] = useState(
-    snapshot.nodes.find((n) => n.track === "engineering")?.id ??
-      snapshot.nodes[0]?.id ??
-      "",
+  // F10: no hard-coded developer path; remember the last repo path the user scanned.
+  const [repoPath, setRepoPath] = useState(
+    () => localStorage.getItem(REPO_PATH_STORAGE_KEY) ?? "",
   );
+  const defaultTargetNodeId =
+    snapshot.nodes.find((n) => n.track === "engineering")?.id ?? snapshot.nodes[0]?.id ?? "";
+  const [targetNodeId, setTargetNodeId] = useState(defaultTargetNodeId);
+  // F10: when the project/snapshot changes and the chosen node no longer exists, reset it.
+  useEffect(() => {
+    if (!targetNodeId || !snapshot.nodes.some((n) => n.id === targetNodeId)) {
+      setTargetNodeId(defaultTargetNodeId);
+    }
+  }, [snapshot.nodes, targetNodeId, defaultTargetNodeId]);
   const [scanning, setScanning] = useState(false);
   const [syncingGithub, setSyncingGithub] = useState(false);
   const [ghStatus, setGhStatus] = useState<GitHubCliStatus | null>(null);
@@ -37,7 +44,9 @@ export function WorktreeRadarView({
     void (async () => {
       const res = await nativeBridge.detectGitHubCli();
       if (res) setGhStatus(res);
-    })();
+    })().catch((err: unknown) => {
+      console.warn("[rossy] gh CLI detection failed", err);
+    });
   }, []);
 
   const memberName = (id: string) =>
@@ -50,14 +59,14 @@ export function WorktreeRadarView({
     if (!repoPath.trim() || !targetNodeId) return;
     setScanning(true);
     try {
+      localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
       const entries = await nativeBridge.scanLocalWorktrees(repoPath.trim());
       if (!entries) {
-        onToast("当前处于浏览器预览模式；在 Rossy 桌面 App 中可直接扫描本机 Git Worktree。");
+        onToast("浏览器预览无法扫描本机仓库，请在 Rossy 桌面端操作。");
         return;
       }
-      const myAgent =
-        snapshot.agents.find((a) => a.ownerMemberId === currentMemberId) ??
-        snapshot.agents[0];
+      // F17: only ever report through the current member's own agent.
+      const myAgent = snapshot.agents.find((a) => a.ownerMemberId === currentMemberId && !a.revokedAt);
       for (const entry of entries) {
         await rossyApi.reportWorktree({
           ownerMemberId: currentMemberId,
@@ -71,7 +80,7 @@ export function WorktreeRadarView({
           testStatus: "unknown",
         });
       }
-      onToast(`已扫描并实时上报 ${entries.length} 个本机 Git Worktree`);
+      onToast(`已上报 ${entries.length} 个分支`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -84,18 +93,18 @@ export function WorktreeRadarView({
     if (!repoPath.trim()) return;
     setSyncingGithub(true);
     try {
+      localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
       const prs = await nativeBridge.scanLocalGitHubPrs(repoPath.trim());
       if (!prs) {
-        onToast("在 Rossy 桌面 App 中可通过本机 gh CLI 自动拉取私有仓 PR、CI 与 Review 状态。");
+        onToast("浏览器预览无法调用本机 gh CLI，请在 Rossy 桌面端同步 PR。");
         return;
       }
       if (prs.length === 0) {
-        onToast("当前仓库各 Worktree 分支暂未匹配到关联的 GitHub PR。");
+        onToast("这些分支还没有关联的 GitHub PR。");
         return;
       }
-      const myAgent =
-        snapshot.agents.find((a) => a.ownerMemberId === currentMemberId) ??
-        snapshot.agents[0];
+      // F17: only ever report through the current member's own agent.
+      const myAgent = snapshot.agents.find((a) => a.ownerMemberId === currentMemberId && !a.revokedAt);
       let syncedCount = 0;
       for (const pr of prs) {
         const res = await rossyApi.syncGitHubPr({
@@ -120,7 +129,7 @@ export function WorktreeRadarView({
         });
         if (res.matched) syncedCount++;
       }
-      onToast(`已通过本机 gh CLI 同步 ${syncedCount} 个 GitHub PR 与 CI 状态`);
+      onToast(`已同步 ${syncedCount} 个 PR 的 CI 和 Review 状态`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -133,245 +142,191 @@ export function WorktreeRadarView({
     const firstNodeId = conflict.participants[0]?.nodeId;
     if (!firstNodeId) return;
     const targets = Array.from(new Set(conflict.participants.map((p) => p.memberId)));
-    await rossyApi.createRequest({
-      nodeId: firstNodeId,
-      authorMemberId: currentMemberId,
-      body: `【热点文件冲突协调】${conflict.repoName}/${conflict.filePath} 当前同时在分支 ${conflict.participants
-        .map((p) => `${p.branch}(@${memberName(p.memberId)})`)
-        .join("、")} 中被修改，请确认合并顺序或拆分边界。`,
-      targetMemberIds: targets,
-      blocking: conflict.severity === "high",
-      acceptanceCriteria: ["明确先合并分支", "消除类型或接口冲突"],
-    });
-    onToast("已自动发起热点文件冲突协调 Request");
-    onRefresh();
+    try {
+      await rossyApi.createRequest({
+        nodeId: firstNodeId,
+        authorMemberId: currentMemberId,
+        body: `【文件冲突】${conflict.repoName}/${conflict.filePath} 同时在分支 ${conflict.participants
+          .map((p) => `${p.branch}(@${memberName(p.memberId)})`)
+          .join("、")} 中被修改，请确认合并顺序或拆分边界。`,
+        targetMemberIds: targets,
+        blocking: conflict.severity === "high",
+        acceptanceCriteria: ["明确先合并分支", "消除类型或接口冲突"],
+      });
+      onToast("已发出对齐请求");
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
   }
 
+  const distinctMembers = (c: FileConflictAdvisory) =>
+    new Set(c.participants.map((p) => p.memberId)).size;
+  const ciLabel: Record<string, string> = {
+    passing: "CI 通过",
+    failing: "CI 失败",
+    pending: "CI 运行中",
+    unknown: "CI 未知",
+  };
+  const reviewLabel: Record<string, string> = {
+    APPROVED: "已批准",
+    CHANGES_REQUESTED: "要求修改",
+    REVIEW_REQUIRED: "等 Review",
+  };
+
   return (
-    <div className="h-full overflow-y-auto bg-[#FAF9F5] p-6">
-      <div className="mx-auto max-w-4xl space-y-6">
-        {/* Local Repo Scanner */}
-        <div className="paper-card rounded-[14px] p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="font-editorial flex items-center gap-2 text-base font-semibold text-[#1B1A18]">
-              <FolderGit2 className="h-4 w-4 text-[#C96442]" />
-              本机 Git Worktree 实时遥测扫描
-            </div>
-            <span className="font-tech rounded-full bg-[#F2EFE7] px-2.5 py-0.5 text-[10.5px] text-[#625E55]">
-              {isTauriRuntime() ? "Tauri 原生扫描就绪" : "Web 预览模式"}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <input
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="输入本机 Git 仓库绝对路径..."
-              className="font-tech min-w-[240px] flex-1 rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-3 py-2 text-[#1B1A18] outline-none focus:border-[#C96442] focus:bg-white"
-            />
-            <select
-              value={targetNodeId}
-              onChange={(e) => setTargetNodeId(e.target.value)}
-              className="rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-3 py-2 text-[#1B1A18] outline-none focus:border-[#C96442]"
-            >
-              {snapshot.nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  绑定节点：{n.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={() => void handleScanLocalWorktrees()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#C96442] px-4 py-2 font-medium text-white hover:bg-[#B55535] disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-              {scanning ? "扫描中..." : "扫描并实时上报"}
-            </button>
-            <button
-              type="button"
-              disabled={syncingGithub}
-              onClick={() => void handleSyncLocalGitHubPrs()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5DFD3] bg-white px-3.5 py-2 font-medium text-[#1B1A18] hover:border-[#C96442] hover:bg-[#FAF9F5] disabled:opacity-50"
-            >
-              <GitPullRequest className="h-3.5 w-3.5 text-[#2D6A4F]" />
-              {syncingGithub ? "同步 PR 中..." : "同步 GitHub PR & CI"}
-            </button>
-          </div>
-
-          {/* GitHub Two-Tier Connection Bar: Local gh CLI + Cloud App Webhook */}
-          <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#EFECE3] pt-3.5 text-[11.5px] md:grid-cols-2">
-            <div className="rounded-xl border border-[#ECE7DC] bg-[#FAF9F5] p-3">
-              <div className="mb-1 flex items-center justify-between font-semibold text-[#1B1A18]">
-                <span className="inline-flex items-center gap-1.5">
-                  <GitPullRequest className="h-3.5 w-3.5 text-[#2D6A4F]" />
-                  本机直连（gh CLI · 零公网部署）
-                </span>
-                {ghStatus?.authenticated ? (
-                  <span className="inline-flex items-center gap-1 text-[10.5px] text-[#2D6A4F]">
-                    <CheckCircle2 className="h-3 w-3" />@{ghStatus.account}
-                  </span>
-                ) : (
-                  <span className="font-tech text-[10px] text-[#938E82]">
-                    {isTauriRuntime() ? "待认证" : "桌面端可用"}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] leading-relaxed text-[#625E55]">
-                {ghStatus?.note ??
-                  "通过本机已登录的 gh CLI 自动拉取分支对应 PR 的 CI 检查、合并冲突与 Review 状态，直接驱动 Workflow 状态推导。"}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#ECE7DC] bg-[#FAF9F5] p-3">
-              <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#1B1A18]">
-                <Webhook className="h-3.5 w-3.5 text-[#C96442]" />
-                团队云端 GitHub App Webhook（零噪音 4 事件）
-              </div>
-              <div className="font-tech truncate rounded bg-white px-2 py-1 text-[10.5px] text-[#1B1A18]">
-                POST {getServerUrl()}/api/v1/integrations/github/webhook
-              </div>
-              <p className="mt-1 text-[10.5px] text-[#938E82]">
-                支持 pull_request · check_run · pull_request_review · 显式 @rossy 评论触发
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Conflict Advisories */}
-        <div>
-          <h3 className="font-editorial mb-3 text-base font-semibold text-[#1B1A18]">
-            跨成员热点文件冲突预警（{snapshot.conflicts.length}）
+    <div className="h-full overflow-y-auto bg-paper p-6">
+      <div className="mx-auto max-w-4xl space-y-8">
+        {/* Conflicts first: this is what needs attention */}
+        <section>
+          <h3 className="mb-3 text-section font-semibold text-ink">
+            文件冲突（{snapshot.conflicts.length}）
           </h3>
           {snapshot.conflicts.length === 0 ? (
-            <div className="rounded-xl border border-[#CFE3D8] bg-[#E9F3EE]/60 p-4 text-xs text-[#2D6A4F]">
-              当前所有活跃 Worktree 未检测到重叠文件修改，可放心并行推进。
-            </div>
+            <p className="text-body text-ink-2">没有文件冲突。</p>
           ) : (
             <div className="space-y-3">
-              {snapshot.conflicts.map((c) => (
-                <div
-                  key={`${c.repoName}:${c.filePath}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#E5DFD3] border-l-[3px] border-l-[#B83B3B] bg-white p-4 shadow-[0_1px_2px_rgba(27,26,24,0.04)]"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded bg-[#FCECEC] px-2 py-0.5 text-[10.5px] font-semibold text-[#B83B3B]">
-                        {c.severity === "high" ? "高危热点冲突" : "重叠修改预警"}
-                      </span>
-                      <span className="font-tech text-xs font-medium text-[#1B1A18]">
-                        {c.repoName} / {c.filePath}
-                      </span>
+              {snapshot.conflicts.map((c) => {
+                const high = c.severity === "high";
+                const n = distinctMembers(c);
+                return (
+                  <div
+                    key={`${c.repoName}:${c.filePath}`}
+                    className={`rounded-card border bg-surface p-4 ${high ? "border-collide" : "border-rule"}`}
+                  >
+                    <div
+                      className={`mb-1.5 flex items-center gap-1.5 text-caption font-medium ${
+                        high ? "text-collide" : "text-wait"
+                      }`}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      {high ? `${n} 人同时修改` : "有重叠修改"}
                     </div>
-                    <div className="mt-2 flex flex-wrap gap-2 text-[11.5px] text-[#625E55]">
-                      {c.participants.map((p) => (
-                        <span
-                          key={`${p.memberId}:${p.branch}`}
-                          className="rounded-md bg-[#F2EFE7] px-2 py-0.5"
-                        >
-                          {memberName(p.memberId)} ·{" "}
-                          <code className="font-tech text-[#1B1A18]">{p.branch}</code>（
-                          {nodeTitle(p.nodeId)}）
-                        </span>
-                      ))}
+                    <div className="break-all font-mono text-body font-medium text-ink">
+                      {c.filePath}
+                    </div>
+                    <div className="text-caption text-ink-2">仓库 {c.repoName}</div>
+                    <ul
+                      className={`relative mt-3.5 before:absolute before:bottom-[10px] before:left-[4px] before:top-[10px] before:w-px before:content-[''] ${
+                        high ? "before:bg-collide" : "before:bg-wait"
+                      }`}
+                    >
+                      {c.participants.map((p) => {
+                        const ag = agentOf(p.agentId);
+                        return (
+                          <li
+                            key={`${p.memberId}:${p.branch}`}
+                            className="grid grid-cols-[10px_auto_1fr] items-baseline gap-x-2.5 py-1"
+                          >
+                            <IdentityDot memberId={p.memberId} className="relative z-[1] self-center" />
+                            <span className="text-body font-medium text-ink">
+                              {memberName(p.memberId)}
+                            </span>
+                            <code className="justify-self-start rounded-tag bg-sunken px-1.5 font-mono text-caption text-ink">
+                              {p.branch}
+                            </code>
+                            <span className="col-start-3 -mt-0.5 text-caption text-ink-2">
+                              {nodeTitle(p.nodeId)}
+                              {ag && ag.name ? `，经 ${ag.name}` : ""}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="mt-3.5 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleRaiseConflictRequest(c)}
+                        className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                      >
+                        {n <= 2 ? "约两人对齐" : `约 ${n} 人对齐`}
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRaiseConflictRequest(c)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#C96442] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#B55535]"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    发起协调 Request
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Active Worktree Cards */}
-        <div>
-          <h3 className="font-editorial mb-3 flex items-center gap-2 text-base font-semibold text-[#1B1A18]">
-            <GitBranch className="h-4 w-4 text-[#625E55]" />
-            全队活跃 Git Worktree 视图（{snapshot.worktrees.length}）
+        {/* Active worktrees */}
+        <section className="border-t border-rule pt-6">
+          <h3 className="mb-3 text-section font-semibold text-ink">
+            正在进行的分支（{snapshot.worktrees.length}）
           </h3>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {snapshot.worktrees.length === 0 && (
+            <p className="text-body text-ink-2">还没有分支上报。在下方扫描本机仓库即可上报。</p>
+          )}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {snapshot.worktrees.map((wt) => {
               const ag = agentOf(wt.agentId);
               return (
                 <div
                   key={`${wt.agentId}:${wt.repoName}:${wt.branch}`}
-                  className="paper-card rounded-[14px] p-4"
+                  className="rounded-card border border-rule bg-surface p-4"
                 >
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-tech text-xs font-semibold text-[#1B1A18]">
-                        {wt.branch}
-                      </span>
-                      <span className="text-[11px] text-[#938E82]">{wt.repoName}</span>
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                  <div className="mb-1 flex items-start justify-between gap-2">
+                    <span className="min-w-0 break-all font-mono text-body font-medium text-ink">
+                      {wt.branch}
+                    </span>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1.5 text-caption font-medium ${
+                        wt.testStatus === "passing"
+                          ? "text-done"
+                          : wt.testStatus === "failing"
+                            ? "text-collide"
+                            : "text-ink-2"
+                      }`}
+                    >
                       <span
                         className={`h-1.5 w-1.5 rounded-full ${
                           wt.testStatus === "passing"
-                            ? "bg-[#2D6A4F]"
+                            ? "bg-done"
                             : wt.testStatus === "failing"
-                              ? "bg-[#B83B3B]"
-                              : "bg-[#938E82]"
+                              ? "bg-collide"
+                              : "bg-ink-3"
                         }`}
                       />
-                      <span
-                        className={
-                          wt.testStatus === "passing"
-                            ? "text-[#2D6A4F]"
-                            : wt.testStatus === "failing"
-                              ? "text-[#B83B3B]"
-                              : "text-[#625E55]"
-                        }
-                      >
-                        {wt.testStatus === "passing"
-                          ? "测试通过"
-                          : wt.testStatus === "failing"
-                            ? "测试失败"
-                            : "待测试"}
-                      </span>
+                      {wt.testStatus === "passing"
+                        ? "测试通过"
+                        : wt.testStatus === "failing"
+                          ? "测试失败"
+                          : "未测试"}
                     </span>
                   </div>
+                  <div className="mb-3 text-caption text-ink-3">仓库 {wt.repoName}</div>
 
-                  <div className="mb-2.5 flex flex-wrap items-center gap-2 text-xs text-[#625E55]">
-                    <span className="font-medium text-[#1B1A18]">
-                      {memberName(wt.ownerMemberId)}
-                    </span>
+                  <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-ink-2">
+                    <IdentityDot memberId={wt.ownerMemberId} />
+                    <span className="font-medium text-ink">{memberName(wt.ownerMemberId)}</span>
                     {ag && <AgentPill kind={ag.kind} name={ag.name} />}
-                    <span className="text-[11px] text-[#938E82]">→ {nodeTitle(wt.nodeId)}</span>
+                    <span className="min-w-0 truncate">节点：{nodeTitle(wt.nodeId)}</span>
                   </div>
 
                   {wt.githubPr && (
-                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5DFD3] bg-[#FAF9F5] px-2.5 py-2 text-[11px]">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2.5 text-caption">
                       <div className="min-w-0">
-                        <span className="font-tech font-semibold text-[#1B1A18]">
-                          PR #{wt.githubPr.number}
-                        </span>
-                        <span className="ml-1.5 truncate text-[#625E55]">
-                          {wt.githubPr.title}
-                        </span>
+                        <span className="font-mono font-medium text-ink">#{wt.githubPr.number}</span>
+                        <span className="ml-1.5 truncate text-ink-2">{wt.githubPr.title}</span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-3">
                         <span
-                          className={`font-tech rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          className={`font-medium ${
                             wt.githubPr.ciStatus === "failing" ||
                             wt.githubPr.mergeable === "CONFLICTING"
-                              ? "bg-[#FCECEC] text-[#B83B3B]"
+                              ? "text-collide"
                               : wt.githubPr.ciStatus === "passing"
-                                ? "bg-[#E9F3EE] text-[#2D6A4F]"
-                                : "bg-[#FBF1DF] text-[#A86411]"
+                                ? "text-done"
+                                : "text-wait"
                           }`}
                         >
-                          CI {wt.githubPr.ciStatus}
+                          {wt.githubPr.mergeable === "CONFLICTING" && wt.githubPr.ciStatus !== "failing"
+                            ? "有合并冲突"
+                            : ciLabel[wt.githubPr.ciStatus] ?? `CI ${wt.githubPr.ciStatus}`}
                         </span>
                         {wt.githubPr.reviewDecision && (
-                          <span className="font-tech rounded bg-white px-1.5 py-0.5 text-[10px] text-[#625E55]">
-                            {wt.githubPr.reviewDecision}
+                          <span className="text-ink-2">
+                            {reviewLabel[wt.githubPr.reviewDecision] ?? wt.githubPr.reviewDecision}
                           </span>
                         )}
                       </div>
@@ -379,20 +334,20 @@ export function WorktreeRadarView({
                   )}
 
                   {wt.latestCommit && (
-                    <div className="font-tech mb-2.5 truncate rounded-lg bg-[#F2EFE7] px-2.5 py-1.5 text-[11px] text-[#625E55]">
+                    <div className="mb-3 truncate rounded-tag bg-sunken px-2 py-1 font-mono text-caption text-ink-2">
                       {wt.latestCommit}
                     </div>
                   )}
 
                   <div>
-                    <div className="mb-1.5 text-[10.5px] text-[#938E82]">
-                      活跃改动路径（仅共享路径保护源码，共 {wt.changedFiles.length} 项）：
+                    <div className="mb-1.5 text-caption text-ink-3">
+                      改动的文件（{wt.changedFiles.length}）
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {wt.changedFiles.map((f) => (
                         <code
                           key={f}
-                          className="font-tech rounded border border-[#E5DFD3] bg-[#FAF9F5] px-1.5 py-0.5 text-[10.5px] text-[#625E55]"
+                          className="rounded-tag bg-sunken px-1.5 font-mono text-caption text-ink-2"
                         >
                           {f}
                         </code>
@@ -403,7 +358,87 @@ export function WorktreeRadarView({
               );
             })}
           </div>
-        </div>
+        </section>
+
+        {/* Local repo scanner */}
+        <section className="border-t border-rule pt-6">
+          <div className="mb-3 flex items-baseline justify-between gap-3">
+            <h3 className="text-section font-semibold text-ink">扫描本机仓库</h3>
+            <span className="text-caption text-ink-3">
+              {isTauriRuntime() ? "桌面端，可以扫描" : "浏览器预览，无法扫描本机仓库"}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-body">
+            <input
+              value={repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+              placeholder="本机 Git 仓库的绝对路径"
+              aria-label="本机 Git 仓库路径"
+              className="min-w-[240px] flex-1 rounded-tag border border-rule bg-surface px-3 py-1.5 font-mono text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink"
+            />
+            <select
+              value={targetNodeId}
+              onChange={(e) => setTargetNodeId(e.target.value)}
+              aria-label="上报到哪个节点"
+              className="rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none focus:border-ink"
+            >
+              {snapshot.nodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  上报到：{n.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => void handleScanLocalWorktrees()}
+              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1.5 font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+              {scanning ? "正在扫描…" : "扫描并上报"}
+            </button>
+            <button
+              type="button"
+              disabled={syncingGithub}
+              onClick={() => void handleSyncLocalGitHubPrs()}
+              className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 font-medium text-ink hover:bg-sunken disabled:opacity-50"
+            >
+              <GitPullRequest className="h-3.5 w-3.5" />
+              {syncingGithub ? "正在同步…" : "同步 PR 和 CI 状态"}
+            </button>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-6 text-caption md:grid-cols-2">
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-body font-medium text-ink">本机 gh CLI</span>
+                {ghStatus?.authenticated ? (
+                  <span className="inline-flex items-center gap-1 text-done">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    已登录 @{ghStatus.account}
+                  </span>
+                ) : (
+                  <span className="text-ink-3">
+                    {isTauriRuntime() ? "未登录" : "仅桌面端可用"}
+                  </span>
+                )}
+              </div>
+              <p className="leading-relaxed text-ink-2">
+                {ghStatus?.note ??
+                  "用本机已登录的 gh CLI 拉取分支对应 PR 的 CI、合并冲突和 Review 状态，节点状态会据此更新。不需要公网部署。"}
+              </p>
+            </div>
+            <div>
+              <div className="mb-1 text-body font-medium text-ink">团队 GitHub App Webhook</div>
+              <div className="truncate rounded-tag bg-sunken px-2 py-1 font-mono text-caption text-ink">
+                POST {getServerUrl()}/api/v1/integrations/github/webhook
+              </div>
+              <p className="mt-1 leading-relaxed text-ink-2">
+                接收 pull_request、check_run、pull_request_review 事件，以及评论里的 @rossy。
+              </p>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   );

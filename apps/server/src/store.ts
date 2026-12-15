@@ -78,11 +78,14 @@ export interface WebhookDeliveryLog {
   statusCode?: number;
   ok: boolean;
   error?: string;
+  /** Project the delivered event belonged to (S21: snapshot only shows same-project deliveries). */
+  projectId?: string;
   createdAt: string;
 }
 
 export class RossyStore {
   readonly db: DatabaseSync;
+  private transactionDepth = 0;
 
   constructor(dbPath: string = ":memory:") {
     if (dbPath !== ":memory:") {
@@ -96,6 +99,37 @@ export class RossyStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * Runs `fn` atomically (S16). Nested calls join the outermost transaction.
+   * On any thrown error the whole transaction is rolled back and the error re-thrown.
+   */
+  transaction<T>(fn: () => T): T {
+    if (this.transactionDepth > 0) {
+      this.transactionDepth++;
+      try {
+        return fn();
+      } finally {
+        this.transactionDepth--;
+      }
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    this.transactionDepth = 1;
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback failures (e.g. transaction already aborted by SQLite)
+      }
+      throw err;
+    } finally {
+      this.transactionDepth = 0;
+    }
   }
 
   private migrate(): void {
@@ -350,6 +384,7 @@ export class RossyStore {
     this.ensureColumn("agents", "allowed_project_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("agents", "revoked_at", "TEXT");
     this.ensureColumn("agents", "token_issued_at", "TEXT");
+    this.ensureColumn("webhook_deliveries", "project_id", "TEXT");
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -504,11 +539,12 @@ export class RossyStore {
         `INSERT INTO members (
            id, display_name, email, workspace_role, github_login,
            manifest_json, default_autonomy, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, COALESCE(?, 'member'), ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_name = excluded.display_name,
            email = COALESCE(excluded.email, members.email),
-           workspace_role = COALESCE(excluded.workspace_role, members.workspace_role),
+           -- S20: an omitted role must keep the existing role (never silently demote).
+           workspace_role = COALESCE(?, members.workspace_role),
            github_login = COALESCE(excluded.github_login, members.github_login),
            manifest_json = excluded.manifest_json,
            default_autonomy = excluded.default_autonomy`,
@@ -517,11 +553,12 @@ export class RossyStore {
         member.id,
         member.displayName,
         member.email ?? null,
-        member.workspaceRole ?? "member",
+        member.workspaceRole ?? null,
         member.githubLogin ?? null,
         JSON.stringify(member.manifest),
         member.defaultAutonomy,
         member.createdAt ?? new Date().toISOString(),
+        member.workspaceRole ?? null,
       );
   }
 
@@ -1384,8 +1421,8 @@ export class RossyStore {
   insertWebhookDelivery(log: WebhookDeliveryLog): void {
     this.db
       .prepare(
-        `INSERT INTO webhook_deliveries (id, agent_id, event_type, target_url, status_code, ok, error, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO webhook_deliveries (id, agent_id, event_type, target_url, status_code, ok, error, project_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         log.id,
@@ -1395,14 +1432,31 @@ export class RossyStore {
         log.statusCode ?? null,
         log.ok ? 1 : 0,
         log.error ?? null,
+        log.projectId ?? null,
         log.createdAt,
       );
   }
 
-  listRecentWebhookDeliveries(limit = 20): WebhookDeliveryLog[] {
+  listRecentWebhookDeliveries(
+    limit = 20,
+    options: { projectId?: string; agentIds?: string[] } = {},
+  ): WebhookDeliveryLog[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.projectId) {
+      clauses.push("project_id = ?");
+      params.push(options.projectId);
+    }
+    if (options.agentIds) {
+      if (options.agentIds.length === 0) return [];
+      clauses.push(`agent_id IN (${options.agentIds.map(() => "?").join(", ")})`);
+      params.push(...options.agentIds);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
     const rows = this.db
-      .prepare("SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT ?")
-      .all(limit) as Array<Record<string, unknown>>;
+      .prepare(`SELECT * FROM webhook_deliveries ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       agentId: String(r.agent_id),
@@ -1413,6 +1467,7 @@ export class RossyStore {
         : {}),
       ok: Boolean(r.ok),
       ...(r.error ? { error: String(r.error) } : {}),
+      ...(r.project_id ? { projectId: String(r.project_id) } : {}),
       createdAt: String(r.created_at),
     }));
   }
@@ -1443,10 +1498,27 @@ export class RossyStore {
       );
   }
 
-  listAuditLogs(options: { agentId?: string; status?: McpAuditStatus; limit?: number } = {}): McpAuditLogEntry[] {
-    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+  listAuditLogs(
+    options: {
+      agentId?: string;
+      status?: McpAuditStatus;
+      limit?: number;
+      projectId?: string;
+      memberId?: string;
+    } = {},
+  ): McpAuditLogEntry[] {
+    const rawLimit = Number(options.limit ?? 50);
+    const limit = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
     const clauses: string[] = [];
     const params: Array<string | number> = [];
+    if (options.projectId) {
+      clauses.push("project_id = ?");
+      params.push(options.projectId);
+    }
+    if (options.memberId) {
+      clauses.push("member_id = ?");
+      params.push(options.memberId);
+    }
     if (options.agentId) {
       clauses.push("agent_id = ?");
       params.push(options.agentId);

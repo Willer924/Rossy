@@ -4,7 +4,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, resolve, sep } from "node:path";
 import {
   canViewProject,
+  evaluateAgentAccess,
   isWorkspaceAdmin,
+  requiredScopeForRestRoute,
   type AgentIdentity,
   type AgentScope,
   type AutonomyLevel,
@@ -125,12 +127,60 @@ function sendJson(
   res.end(JSON.stringify(data));
 }
 
-async function readRawBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+/** S18: hard cap on request bodies (also protects unauthenticated login / join routes). */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+function payloadTooLarge(): Error & { statusCode: number } {
+  const err = new Error(`Payload Too Large: 请求体超过 ${MAX_BODY_BYTES} 字节上限`) as Error & {
+    statusCode: number;
+  };
+  err.statusCode = 413;
+  return err;
+}
+
+function readRawBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<string> {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > limit) {
+    return Promise.reject(payloadTooLarge());
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+    };
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > limit) {
+        settled = true;
+        cleanup();
+        req.pause();
+        rejectPromise(payloadTooLarge());
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(err);
+    };
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+  });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -168,6 +218,28 @@ function resolveAuth(
 
     const agent = service.store.getAgentByToken(bearerToken);
     if (agent) {
+      const routePath = new URL(req.url ?? "/", "http://localhost").pathname;
+      // S3: a revoked token is rejected on EVERY route (audited).
+      if (agent.revokedAt) {
+        service.rejectRevokedAgent(agent, routePath);
+      }
+      // S3: on plain REST routes the token must hold the scope the route needs.
+      const required = requiredScopeForRestRoute(req.method ?? "GET", routePath);
+      if (required === "human_only") {
+        const err = new Error(
+          `权限不足：Agent 令牌不能调用该接口（${req.method ?? "GET"} ${routePath}），请使用成员账号登录`,
+        ) as Error & { statusCode?: number };
+        err.statusCode = 403;
+        throw err;
+      }
+      if (required) {
+        const decision = evaluateAgentAccess({ agent, requiredScope: required });
+        if (!decision.allowed) {
+          const err = new Error(decision.reason) as Error & { statusCode?: number };
+          err.statusCode = decision.httpStatus;
+          throw err;
+        }
+      }
       return {
         memberId: agent.ownerMemberId,
         agentId: agent.id,
@@ -197,6 +269,9 @@ function resolveAuth(
   if (explicitAgentId) {
     const agent = service.store.getAgent(explicitAgentId);
     if (agent) {
+      if (agent.revokedAt) {
+        service.rejectRevokedAgent(agent, new URL(req.url ?? "/", "http://localhost").pathname);
+      }
       return { memberId: agent.ownerMemberId, agentId: agent.id, principalKind: "demo_fallback" };
     }
   }
@@ -207,7 +282,16 @@ function resolveAuth(
   if (headerMember) {
     return { memberId: headerMember, principalKind: "demo_fallback" };
   }
-  const fallback = service.store.listMembers()[0]?.id ?? "m_bob";
+  // S26: no hard-coded seed member id. Demo mode falls back to the first member (see the
+  // startup warning in index.ts); with no members at all the request is unauthenticated.
+  const fallback = service.store.listMembers()[0]?.id;
+  if (!fallback) {
+    const err = new Error("Unauthorized: 工作空间尚无任何成员，请先完成初始化") as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 401;
+    throw err;
+  }
   return { memberId: fallback, principalKind: "demo_fallback" };
 }
 
@@ -227,10 +311,13 @@ function effectiveActorMemberId(
 
 export function createRossyHttpServer(
   service: RossyService,
-  options: { webDistDir?: string | null; disableRateLimit?: boolean } = {},
+  options: { webDistDir?: string | null; disableRateLimit?: boolean; trustProxy?: boolean } = {},
 ): Server {
   const webRoot =
     options.webDistDir !== undefined ? options.webDistDir : resolveWebDistDir();
+  // S19: X-Forwarded-For is client-controlled unless a trusted reverse proxy overwrites/appends it.
+  const trustProxy =
+    options.trustProxy ?? /^(1|true|yes|on)$/i.test(process.env.ROSSY_TRUST_PROXY ?? "");
   const authRateLimiter = new SlidingWindowRateLimiter({
     maxAttempts: options.disableRateLimit ? 10000 : 30,
     windowMs: 5 * 60 * 1000,
@@ -247,14 +334,37 @@ export function createRossyHttpServer(
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const path = url.pathname;
     const method = req.method ?? "GET";
-    const remoteIp =
-      (typeof req.headers["x-forwarded-for"] === "string"
-        ? req.headers["x-forwarded-for"].split(",")[0]?.trim()
-        : undefined) ??
-      req.socket.remoteAddress ??
-      "local";
+    // With ROSSY_TRUST_PROXY the right-most XFF entry is the address seen by our (single)
+    // trusted proxy (nginx $proxy_add_x_forwarded_for / Caddy append it); left-most entries are
+    // client-supplied and spoofable.
+    const forwardedIp =
+      trustProxy && typeof req.headers["x-forwarded-for"] === "string"
+        ? req.headers["x-forwarded-for"]
+            .split(",")
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .pop()
+        : undefined;
+    const remoteIp = forwardedIp || req.socket.remoteAddress || "local";
 
     const reply = (statusCode: number, data: unknown) => sendJson(req, res, statusCode, data);
+    const canAccessProjectQuiet = (auth: AgentAuthContext, projectId: string): boolean => {
+      try {
+        service.assertCanAccessProject(auth, projectId);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const assertCanAccessGroup = (auth: AgentAuthContext, groupId: string) => {
+      const group = service.store.getGroup(groupId);
+      if (!group) {
+        const err = new Error("协作小组不存在") as Error & { statusCode?: number };
+        err.statusCode = 404;
+        throw err;
+      }
+      service.assertCanAccessProject(auth, group.projectId);
+    };
 
     try {
       // ---- Health ----
@@ -387,7 +497,8 @@ export function createRossyHttpServer(
         const members = service.store.listMembers();
         const projects = service.store
           .listProjects()
-          .filter((p) => canViewProject(p, actor));
+          .filter((p) => canViewProject(p, actor))
+          .filter((p) => canAccessProjectQuiet(auth, p.id));
         const invites =
           actor && isWorkspaceAdmin(actor) && workspace
             ? service.store.listInvites(workspace.id)
@@ -443,6 +554,12 @@ export function createRossyHttpServer(
             ? auth.memberId
             : (url.searchParams.get("memberId") ?? auth.memberId);
         const projectId = url.searchParams.get("projectId") ?? undefined;
+        // S4: subscribing to a project requires being able to see it.
+        if (projectId) {
+          service.assertCanAccessProject({ ...auth, memberId }, projectId);
+        }
+        const enforceVisibility = service.shouldEnforceVisibility(auth);
+        const sseAgentId = auth.principalKind === "agent_token" ? auth.agentId : undefined;
         res.statusCode = 200;
         res.setHeader("content-type", "text/event-stream; charset=utf-8");
         res.setHeader("cache-control", "no-cache");
@@ -454,6 +571,12 @@ export function createRossyHttpServer(
           id: randomUUID(),
           ...(memberId ? { memberId } : {}),
           ...(projectId ? { projectId } : {}),
+          // S4: every broadcast is filtered by THIS subscriber's project / node visibility.
+          canReceive: (message) =>
+            service.canReceiveRealtime(
+              { memberId, ...(sseAgentId ? { agentId: sseAgentId } : {}), enforceVisibility },
+              message,
+            ),
           res,
         });
         req.on("close", remove);
@@ -495,6 +618,8 @@ export function createRossyHttpServer(
           typeof req.headers["mcp-session-id"] === "string"
             ? req.headers["mcp-session-id"]
             : `rossy_mcp_${randomUUID().slice(0, 12)}`;
+        const mcpEnforce = service.shouldEnforceVisibility(auth);
+        const mcpAgentId = auth.principalKind === "agent_token" ? auth.agentId : undefined;
         res.statusCode = 200;
         res.setHeader("content-type", "text/event-stream; charset=utf-8");
         res.setHeader("cache-control", "no-cache");
@@ -504,9 +629,20 @@ export function createRossyHttpServer(
         res.write(`: rossy mcp streamable-http connected (${sessionId})\n\n`);
 
         const remove = service.realtime.addClient({
-          id: sessionId,
+          // S22: the client-supplied session id is NOT used as the map key, so a reconnect with
+          // the same mcp-session-id cannot be torn down by the old connection's close handler.
+          id: `${sessionId}::${randomUUID()}`,
           memberId: auth.memberId,
           protocol: "mcp",
+          canReceive: (message) =>
+            service.canReceiveRealtime(
+              {
+                memberId: auth.memberId,
+                ...(mcpAgentId ? { agentId: mcpAgentId } : {}),
+                enforceVisibility: mcpEnforce,
+              },
+              message,
+            ),
           res,
         });
         req.on("close", remove);
@@ -553,17 +689,24 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/integrations/github/sync-pr") {
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        const prTitle =
+          body.githubPr && typeof body.githubPr === "object"
+            ? String((body.githubPr as Record<string, unknown>).title ?? "")
+            : "";
+        const prNode = service.resolveNodeForPrSync(
+          String(body.branch ?? ""),
+          prTitle,
+          typeof body.nodeId === "string" && body.nodeId ? body.nodeId : undefined,
+        );
+        if (prNode) service.assertCanAccessNode(auth, prNode.id);
+        const prAgentId = service.resolveActingAgentId(auth, body.agentId);
         const result = service.syncGitHubPr({
-          ...(typeof body.nodeId === "string" && body.nodeId ? { nodeId: body.nodeId } : {}),
+          ...(prNode ? { nodeId: prNode.id } : {}),
           branch: String(body.branch ?? ""),
           ...(typeof body.repoName === "string" ? { repoName: body.repoName } : {}),
           ...(typeof body.worktreePath === "string" ? { worktreePath: body.worktreePath } : {}),
           ownerMemberId: effectiveActorMemberId(auth, service, body.ownerMemberId),
-          ...(typeof body.agentId === "string"
-            ? { agentId: body.agentId }
-            : auth.agentId
-              ? { agentId: auth.agentId }
-              : {}),
+          ...(prAgentId ? { agentId: prAgentId } : {}),
           ...(Array.isArray(body.changedFiles)
             ? { changedFiles: body.changedFiles.map(String) }
             : {}),
@@ -575,6 +718,14 @@ export function createRossyHttpServer(
       }
 
       if (method === "POST" && path === "/api/v1/integrations/github/webhook") {
+        // S7: strict mode refuses unsigned GitHub webhooks entirely (checked before reading).
+        if (service.authMode === "strict" && !process.env.ROSSY_GITHUB_WEBHOOK_SECRET) {
+          reply(503, {
+            error:
+              "GitHub Webhook 未启用：严格模式下必须配置 ROSSY_GITHUB_WEBHOOK_SECRET 才能接收 GitHub 事件",
+          });
+          return;
+        }
         const rawBody = await readRawBody(req);
         const payload = rawBody.trim()
           ? (JSON.parse(rawBody) as Record<string, unknown>)
@@ -603,7 +754,10 @@ export function createRossyHttpServer(
       if (method === "GET" && path === "/api/v1/projects") {
         const auth = resolveAuth(req, service);
         const viewer = service.store.getMember(auth.memberId);
-        const projects = service.store.listProjects().filter((p) => canViewProject(p, viewer));
+        const projects = service.store
+          .listProjects()
+          .filter((p) => canViewProject(p, viewer))
+          .filter((p) => canAccessProjectQuiet(auth, p.id));
         reply(200, { projects });
         return;
       }
@@ -645,6 +799,7 @@ export function createRossyHttpServer(
       if (method === "GET" && snapMatch) {
         const projectId = decodeURIComponent(snapMatch[1]!);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessProject(auth, projectId);
         const viewerMemberId =
           service.authMode === "strict" || auth.principalKind === "user_session"
             ? auth.memberId
@@ -658,6 +813,7 @@ export function createRossyHttpServer(
       if (method === "GET" && searchMatch) {
         const projectId = decodeURIComponent(searchMatch[1]!);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessProject(auth, projectId);
         const viewerMemberId =
           service.authMode === "strict" || auth.principalKind === "user_session"
             ? auth.memberId
@@ -678,13 +834,15 @@ export function createRossyHttpServer(
 
       const dupMatch = /^\/api\/v1\/projects\/([^/]+)\/check-duplicate$/.exec(path);
       if (method === "POST" && dupMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const projectId = decodeURIComponent(dupMatch[1]!);
+        service.assertCanAccessProject(auth, projectId);
         const body = await readJsonBody(req);
         const matches = service.checkSimilarNodes(
           projectId,
           String(body.text ?? ""),
           typeof body.excludeNodeId === "string" ? body.excludeNodeId : undefined,
+          service.shouldEnforceVisibility(auth) ? auth.memberId : undefined,
         );
         reply(200, { matches });
         return;
@@ -692,8 +850,9 @@ export function createRossyHttpServer(
 
       const layoutMatch = /^\/api\/v1\/projects\/([^/]+)\/auto-layout$/.exec(path);
       if (method === "POST" && layoutMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const projectId = decodeURIComponent(layoutMatch[1]!);
+        service.assertCanAccessProject(auth, projectId);
         const nodes = service.autoLayoutProject(projectId);
         reply(200, { nodes });
         return;
@@ -704,6 +863,7 @@ export function createRossyHttpServer(
       if (projGroupsMatch) {
         const projectId = decodeURIComponent(projGroupsMatch[1]!);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessProject(auth, projectId);
         if (method === "GET") {
           const includeArchived = url.searchParams.get("includeArchived") === "true";
           const groups = service.store.listGroupsForProject(projectId, includeArchived);
@@ -731,6 +891,7 @@ export function createRossyHttpServer(
       if (method === "PATCH" && patchGroupMatch) {
         const groupId = decodeURIComponent(patchGroupMatch[1]!);
         const auth = resolveAuth(req, service);
+        assertCanAccessGroup(auth, groupId);
         const body = await readJsonBody(req);
         const group = service.updatePeerGroup(
           effectiveActorMemberId(auth, service, body.actorMemberId),
@@ -751,6 +912,7 @@ export function createRossyHttpServer(
         const groupId = decodeURIComponent(joinGroupMatch[1]!);
         const mode = joinGroupMatch[2] as "join" | "leave";
         const auth = resolveAuth(req, service);
+        assertCanAccessGroup(auth, groupId);
         const body = await readJsonBody(req);
         const group = service.joinOrLeavePeerGroup(
           effectiveActorMemberId(auth, service, body.actorMemberId),
@@ -765,6 +927,7 @@ export function createRossyHttpServer(
       if (method === "POST" && archiveGroupMatch) {
         const groupId = decodeURIComponent(archiveGroupMatch[1]!);
         const auth = resolveAuth(req, service);
+        assertCanAccessGroup(auth, groupId);
         const body = await readJsonBody(req);
         const group = service.archivePeerGroup(
           effectiveActorMemberId(auth, service, body.actorMemberId),
@@ -777,8 +940,23 @@ export function createRossyHttpServer(
 
       // ---- Nodes ----
       if (method === "POST" && path === "/api/v1/nodes") {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const body = await readJsonBody(req);
+        service.assertCanAccessProject(auth, String(body.projectId ?? ""));
+        for (const refId of [
+          ...(typeof body.parentId === "string" && body.parentId ? [body.parentId] : []),
+          ...(Array.isArray(body.linkedParentIds) ? body.linkedParentIds.map(String) : []),
+        ]) {
+          const ref = service.assertCanAccessNode(auth, refId);
+          if (ref.projectId !== String(body.projectId ?? "")) {
+            reply(400, { error: "父节点必须属于同一项目" });
+            return;
+          }
+        }
+        const nodeAuthorAgentId =
+          typeof body.authorAgentId === "string" || auth.principalKind === "agent_token"
+            ? service.resolveActingAgentId(auth, body.authorAgentId)
+            : undefined;
         const node = service.createNode({
           projectId: String(body.projectId ?? ""),
           title: String(body.title ?? "新节点"),
@@ -799,9 +977,7 @@ export function createRossyHttpServer(
           ...(Array.isArray(body.groundedInEventIds)
             ? { groundedInEventIds: body.groundedInEventIds.map(String) }
             : {}),
-          ...(typeof body.authorAgentId === "string"
-            ? { authorAgentId: body.authorAgentId }
-            : {}),
+          ...(nodeAuthorAgentId ? { authorAgentId: nodeAuthorAgentId } : {}),
           ...(typeof body.forceCreate === "boolean" ? { forceCreate: body.forceCreate } : {}),
           dependsOn: Array.isArray(body.dependsOn) ? body.dependsOn.map(String) : [],
           ownerMemberIds: Array.isArray(body.ownerMemberIds)
@@ -823,8 +999,9 @@ export function createRossyHttpServer(
 
       const patchNodeMatch = /^\/api\/v1\/nodes\/([^/]+)$/.exec(path);
       if (method === "PATCH" && patchNodeMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const nodeId = decodeURIComponent(patchNodeMatch[1]!);
+        service.assertCanAccessNode(auth, nodeId);
         const body = await readJsonBody(req);
         const node = service.updateNode(nodeId, {
           ...(typeof body.title === "string" ? { title: body.title } : {}),
@@ -858,6 +1035,7 @@ export function createRossyHttpServer(
       if (method === "POST" && attachGroupMatch) {
         const nodeId = decodeURIComponent(attachGroupMatch[1]!);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
         const body = await readJsonBody(req);
         const result = service.assignNodeToGroup({
           nodeId,
@@ -874,6 +1052,7 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(assignMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
         const result = service.assignNode({
           nodeId,
           memberIds: Array.isArray(body.memberIds) ? body.memberIds.map(String) : [],
@@ -889,6 +1068,8 @@ export function createRossyHttpServer(
         const targetParentId = decodeURIComponent(linkSubMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, targetParentId);
+        service.assertCanAccessNode(auth, String(body.subNodeId ?? ""));
         const node = service.linkSharedSubNode({
           subNodeId: String(body.subNodeId ?? ""),
           targetParentId,
@@ -900,9 +1081,11 @@ export function createRossyHttpServer(
 
       const unlinkSubMatch = /^\/api\/v1\/nodes\/([^/]+)\/unlink-subnode$/.exec(path);
       if (method === "POST" && unlinkSubMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const targetParentId = decodeURIComponent(unlinkSubMatch[1]!);
         const body = await readJsonBody(req);
+        service.assertCanAccessNode(auth, targetParentId);
+        service.assertCanAccessNode(auth, String(body.subNodeId ?? ""));
         const node = service.unlinkSharedSubNode({
           subNodeId: String(body.subNodeId ?? ""),
           targetParentId,
@@ -913,13 +1096,9 @@ export function createRossyHttpServer(
 
       const recMatch = /^\/api\/v1\/nodes\/([^/]+)\/recommendations$/.exec(path);
       if (method === "GET" && recMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const nodeId = decodeURIComponent(recMatch[1]!);
-        const target = service.store.getNode(nodeId);
-        if (!target) {
-          reply(404, { error: `Node not found: ${nodeId}` });
-          return;
-        }
+        const target = service.assertCanAccessNode(auth, nodeId);
         const recommendations = service.getAssignRecommendations(target.projectId, nodeId);
         reply(200, { recommendations });
         return;
@@ -927,8 +1106,9 @@ export function createRossyHttpServer(
 
       const posMatch = /^\/api\/v1\/nodes\/([^/]+)\/position$/.exec(path);
       if (method === "PATCH" && posMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const nodeId = decodeURIComponent(posMatch[1]!);
+        service.assertCanAccessNode(auth, nodeId);
         const body = await readJsonBody(req);
         const node = service.updateNodePosition(
           nodeId,
@@ -944,6 +1124,7 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(overrideMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
         const node = service.setManualStatusOverride(
           nodeId,
           effectiveActorMemberId(auth, service, body.memberId),
@@ -960,12 +1141,15 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(commentMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
+        const commentAgentId =
+          typeof body.authorAgentId === "string" || auth.principalKind === "agent_token"
+            ? service.resolveActingAgentId(auth, body.authorAgentId)
+            : undefined;
         const item = service.addComment({
           nodeId,
           authorMemberId: effectiveActorMemberId(auth, service, body.authorMemberId),
-          ...(typeof body.authorAgentId === "string"
-            ? { authorAgentId: body.authorAgentId }
-            : {}),
+          ...(commentAgentId ? { authorAgentId: commentAgentId } : {}),
           body: String(body.body ?? ""),
         });
         reply(201, { item });
@@ -977,12 +1161,15 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(reqMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
+        const requestAgentId =
+          typeof body.authorAgentId === "string" || auth.principalKind === "agent_token"
+            ? service.resolveActingAgentId(auth, body.authorAgentId)
+            : undefined;
         const item = service.createRequest({
           nodeId,
           authorMemberId: effectiveActorMemberId(auth, service, body.authorMemberId),
-          ...(typeof body.authorAgentId === "string"
-            ? { authorAgentId: body.authorAgentId }
-            : {}),
+          ...(requestAgentId ? { authorAgentId: requestAgentId } : {}),
           body: String(body.body ?? ""),
           targetMemberIds: Array.isArray(body.targetMemberIds)
             ? body.targetMemberIds.map(String)
@@ -1015,9 +1202,15 @@ export function createRossyHttpServer(
         const requestId = decodeURIComponent(voteMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessRequest(auth, requestId);
+        const voteAgentId = service.resolveActingAgentId(auth, body.agentId);
+        if (!voteAgentId) {
+          reply(400, { error: "agentId is required" });
+          return;
+        }
         const result = service.submitOwnershipVote({
           requestId,
-          agentId: String(body.agentId ?? auth.agentId ?? "ag_unknown"),
+          agentId: voteAgentId,
           ownerMemberId: effectiveActorMemberId(auth, service, body.ownerMemberId),
           verdict: body.verdict as OwnershipVerdict,
           confidence: Number(body.confidence ?? 0.5),
@@ -1032,8 +1225,9 @@ export function createRossyHttpServer(
 
       const finalizeMatch = /^\/api\/v1\/requests\/([^/]+)\/finalize-triage$/.exec(path);
       if (method === "POST" && finalizeMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const requestId = decodeURIComponent(finalizeMatch[1]!);
+        service.assertCanAccessRequest(auth, requestId);
         const outcome = service.finalizeTriage(requestId);
         reply(200, outcome);
         return;
@@ -1043,8 +1237,9 @@ export function createRossyHttpServer(
         path,
       );
       if (method === "POST" && simTriageMatch) {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
         const requestId = decodeURIComponent(simTriageMatch[1]!);
+        service.assertCanAccessRequest(auth, requestId);
         const outcome = service.simulateMultiAgentTriage(requestId);
         reply(200, outcome);
         return;
@@ -1056,6 +1251,7 @@ export function createRossyHttpServer(
         const elicitationId = decodeURIComponent(elMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessElicitation(auth, elicitationId);
         const elicitation = service.resolveElicitation({
           elicitationId,
           resolvedByMemberId: effectiveActorMemberId(auth, service, body.resolvedByMemberId),
@@ -1079,9 +1275,15 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(agentActMatch[1]!);
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, nodeId);
+        const actingAgentId = service.resolveActingAgentId(auth, body.agentId);
+        if (!actingAgentId) {
+          reply(400, { error: "agentId is required" });
+          return;
+        }
         const result = service.submitAgentAction({
           nodeId,
-          agentId: String(body.agentId ?? auth.agentId ?? ""),
+          agentId: actingAgentId,
           ownerMemberId: effectiveActorMemberId(auth, service, body.ownerMemberId),
           actionType: (body.actionType as "reply" | "request" | "reply_and_request") ?? "reply",
           ...(typeof body.inReplyToRequestId === "string"
@@ -1137,8 +1339,9 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/worktrees") {
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
+        service.assertCanAccessNode(auth, String(body.nodeId ?? ""));
         const snapshot: WorktreeSnapshot = {
-          agentId: String(body.agentId ?? auth.agentId ?? `local_${auth.memberId}`),
+          agentId: service.resolveActingAgentId(auth, body.agentId) ?? `local_${auth.memberId}`,
           ownerMemberId: effectiveActorMemberId(auth, service, body.ownerMemberId),
           nodeId: String(body.nodeId ?? ""),
           repoName: String(body.repoName ?? "local-repo"),
@@ -1162,15 +1365,71 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/members") {
         const auth = resolveAuth(req, service);
         const body = await readJsonBody(req);
-        if (service.authMode === "strict") {
-          const actor = service.store.getMember(auth.memberId);
-          if (!isWorkspaceAdmin(actor) && String(body.id ?? "") !== auth.memberId) {
+        const targetId = String(body.id ?? "").trim();
+        if (!targetId) {
+          reply(400, { error: "成员 id 不能为空" });
+          return;
+        }
+        const actor = service.store.getMember(auth.memberId);
+        const actorIsAdmin = isWorkspaceAdmin(actor);
+        const existingMember = service.store.getMember(targetId);
+        if (service.shouldEnforceVisibility(auth)) {
+          if (!actorIsAdmin && targetId !== auth.memberId) {
             reply(403, { error: "仅管理员或本人可更新成员档案" });
             return;
           }
+          if (!actorIsAdmin && !existingMember) {
+            reply(403, { error: "仅管理员可以创建成员档案" });
+            return;
+          }
         }
-        const member = service.upsertMember(body as unknown as Member);
-        reply(200, { member });
+        // S1: only whitelisted profile fields are accepted here. `workspaceRole` is ALWAYS
+        // ignored (roles change exclusively via PATCH /api/v1/workspace/members/:id/role).
+        const manifestPatch =
+          body.manifest && typeof body.manifest === "object"
+            ? (body.manifest as Partial<Member["manifest"]>)
+            : {};
+        const baseManifest: Member["manifest"] = existingMember?.manifest ?? {
+          roles: [],
+          keywords: [],
+          ownedPaths: [],
+          summary: "",
+        };
+        const nextMember: Member = {
+          ...(existingMember ?? {
+            id: targetId,
+            displayName: targetId,
+            workspaceRole: "member" as WorkspaceRole,
+            defaultAutonomy: "L3_AUTONOMOUS" as AutonomyLevel,
+            createdAt: new Date().toISOString(),
+          }),
+          id: targetId,
+          displayName:
+            typeof body.displayName === "string" && body.displayName.trim()
+              ? body.displayName.trim()
+              : (existingMember?.displayName ?? targetId),
+          manifest: {
+            roles: Array.isArray(manifestPatch.roles)
+              ? manifestPatch.roles.map(String)
+              : baseManifest.roles,
+            keywords: Array.isArray(manifestPatch.keywords)
+              ? manifestPatch.keywords.map(String)
+              : baseManifest.keywords,
+            ownedPaths: Array.isArray(manifestPatch.ownedPaths)
+              ? manifestPatch.ownedPaths.map(String)
+              : baseManifest.ownedPaths,
+            summary:
+              typeof manifestPatch.summary === "string"
+                ? manifestPatch.summary
+                : baseManifest.summary,
+          },
+          defaultAutonomy:
+            typeof body.defaultAutonomy === "string"
+              ? (body.defaultAutonomy as AutonomyLevel)
+              : (existingMember?.defaultAutonomy ?? "L3_AUTONOMOUS"),
+        };
+        const member = service.upsertMember(nextMember);
+        reply(200, { member: service.store.getMember(member.id) ?? member });
         return;
       }
 
@@ -1179,6 +1438,13 @@ export function createRossyHttpServer(
         const body = await readJsonBody(req);
         const ownerMemberId = effectiveActorMemberId(auth, service, body.ownerMemberId);
         service.assertCanManageAgent(auth.memberId, ownerMemberId, "manage");
+        // S2: re-registering an existing id requires managing THAT agent's real owner; the
+        // existing token is never echoed back (use rotate-token to obtain a fresh one).
+        const existingAgent =
+          typeof body.id === "string" && body.id ? service.store.getAgent(body.id) : undefined;
+        if (existingAgent) {
+          service.assertCanManageAgent(auth.memberId, existingAgent.ownerMemberId, "manage");
+        }
         const agent = service.registerAgent({
           ...(typeof body.id === "string" ? { id: body.id } : {}),
           name: String(body.name ?? "My Agent"),
@@ -1202,6 +1468,11 @@ export function createRossyHttpServer(
             ? { webhookSecret: body.webhookSecret }
             : {}),
         });
+        if (existingAgent) {
+          const { token: _token, webhookSecret: _secret, ...publicAgent } = agent;
+          reply(200, { agent: publicAgent });
+          return;
+        }
         reply(201, { agent });
         return;
       }
@@ -1278,7 +1549,11 @@ export function createRossyHttpServer(
       }
 
       if (method === "GET" && path === "/api/v1/audit/mcp") {
-        resolveAuth(req, service);
+        const auth = resolveAuth(req, service);
+        // S6: workspace admins see everything; other real identities only their own entries.
+        const auditActor = service.store.getMember(auth.memberId);
+        const restrictToSelf =
+          service.shouldEnforceVisibility(auth) && !isWorkspaceAdmin(auditActor);
         const agentId = url.searchParams.get("agentId") ?? undefined;
         const status = (url.searchParams.get("status") as McpAuditStatus | null) ?? undefined;
         const limit = url.searchParams.get("limit")
@@ -1287,6 +1562,7 @@ export function createRossyHttpServer(
         const logs = service.listAuditLogs({
           ...(agentId ? { agentId } : {}),
           ...(status ? { status } : {}),
+          ...(restrictToSelf ? { memberId: auth.memberId } : {}),
           limit,
         });
         reply(200, { logs });
@@ -1303,15 +1579,24 @@ export function createRossyHttpServer(
           return;
         }
         service.assertCanManageAgent(auth.memberId, agent.ownerMemberId, "manage");
-        await dispatchAgentWebhooks(service.store, [agent], {
-          eventId: `evt_ping_${randomUUID().slice(0, 6)}`,
-          type: "request.created",
-          projectId: service.store.listProjects()[0]?.id ?? "ping",
-          nodeId: "ping",
-          occurredAt: new Date().toISOString(),
-          payload: { ping: true, message: "Rossy webhook connectivity test" },
-        });
-        const latest = service.store.listRecentWebhookDeliveries(1)[0];
+        if (agent.revokedAt) {
+          reply(409, { error: "该 Agent 的令牌已吊销，不能发送测试 Webhook" });
+          return;
+        }
+        await dispatchAgentWebhooks(
+          service.store,
+          [agent],
+          {
+            eventId: `evt_ping_${randomUUID().slice(0, 6)}`,
+            type: "request.created",
+            projectId: agent.allowedProjectIds[0] ?? "ping",
+            nodeId: "ping",
+            occurredAt: new Date().toISOString(),
+            payload: { ping: true, message: "Rossy webhook connectivity test" },
+          },
+          { policy: service.webhookPolicy() },
+        );
+        const latest = service.store.listRecentWebhookDeliveries(1, { agentIds: [agent.id] })[0];
         reply(200, { delivery: latest });
         return;
       }
@@ -1328,6 +1613,16 @@ export function createRossyHttpServer(
           ? (err as { statusCode: number }).statusCode
           : 400;
       const similarMatches = (err as { similarMatches?: unknown }).similarMatches;
+      if (res.headersSent) {
+        // e.g. an SSE stream already started; nothing sensible can be sent anymore.
+        res.end();
+        return;
+      }
+      if (status === 413) {
+        // S18: stop reading the oversized body and close the connection after replying.
+        res.setHeader("connection", "close");
+        res.on("finish", () => req.destroy());
+      }
       reply(status, {
         error: err instanceof Error ? err.message : String(err),
         ...(similarMatches ? { similarMatches } : {}),

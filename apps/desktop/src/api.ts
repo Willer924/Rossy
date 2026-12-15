@@ -75,7 +75,7 @@ async function apiJson<T>(
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+    const err = new Error(data.error || `服务器返回错误（${res.status}），请稍后重试`) as Error & {
       status?: number;
     };
     err.status = res.status;
@@ -153,8 +153,13 @@ export const rossyApi = {
       { baseUrl, skipAuth: true },
     ),
 
-  getMe: () =>
-    apiJson<{ user: AuthenticatedUser; activeSessionsCount: number }>("/api/v1/auth/me"),
+  getMe: (baseUrl?: string) =>
+    apiJson<{ user: AuthenticatedUser; activeSessionsCount: number }>(
+      "/api/v1/auth/me",
+      {},
+      undefined,
+      baseUrl ? { baseUrl } : {},
+    ),
 
   logout: () => apiJson<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
 
@@ -624,6 +629,12 @@ export function subscribeRossyEvents(
   projectId: string,
   memberId: string,
   onEvent: (eventType: string, data: Record<string, unknown>) => void,
+  hooks: {
+    /** Fired on every (re)connect. `isReconnect` is false only for the very first open. */
+    onOpen?: (isReconnect: boolean) => void;
+    /** Fired on transport errors. `closed` = EventSource gave up (e.g. 401/404 on the stream). */
+    onError?: (closed: boolean) => void;
+  } = {},
 ): () => void {
   const token = getActiveSessionToken();
   const qs = new URLSearchParams({ projectId });
@@ -634,6 +645,22 @@ export function subscribeRossyEvents(
   }
   const url = `${getServerUrl()}/api/v1/events?${qs.toString()}`;
   const es = new EventSource(url);
+  let openedOnce = false;
+  let disconnectedSinceOpen = false;
+  const markOpen = () => {
+    // Native 'open' and the server's 'connected' hello both land here; only report once per connection.
+    if (openedOnce && !disconnectedSinceOpen) return;
+    const isReconnect = openedOnce;
+    openedOnce = true;
+    disconnectedSinceOpen = false;
+    hooks.onOpen?.(isReconnect);
+  };
+  es.addEventListener("open", markOpen);
+  es.addEventListener("connected", markOpen);
+  es.addEventListener("error", () => {
+    disconnectedSinceOpen = true;
+    hooks.onError?.(es.readyState === EventSource.CLOSED);
+  });
   const events = [
     "snapshot.changed",
     "request.created",

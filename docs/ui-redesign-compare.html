@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rossy &#30028;&#38754;&#25913;&#29256;&#23545;&#27604;&#31295;</title>
+<style>
+  /* ---------- \65b0 \65b9 \6848  token ---------- */
+  :root {
+    --paper: #f4f5f3; --surface: #fff; --sunken: #eceeeb; --rule: #d8dcd8;
+    --ink: #1e2226; --ink-2: #565d63; --ink-3: #737a7f;
+    --collide: #c23b22; --wait: #9a6100; --done: #2e7a4e;
+    --m-blue: #3d6fd9; --m-teal: #1f9180; --m-purple: #8a5cc7; --m-orange: #c9711a;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    --mono: "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 13px/20px var(--sans); }
+  .page { max-width: 1040px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 22px; line-height: 30px; font-weight: 600; margin: 0 0 6px; }
+  .lede { color: var(--ink-2); margin: 0 0 40px; max-width: 64ch; }
+  section { border-top: 1px solid var(--rule); padding: 28px 0 36px; }
+  h2 { font-size: 15px; line-height: 22px; font-weight: 600; margin: 0 0 4px; }
+  .why { color: var(--ink-2); margin: 0 0 20px; max-width: 72ch; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  .col-head { font-size: 12px; color: var(--ink-3); margin-bottom: 8px; }
+  .stage { border-radius: 8px; padding: 20px; min-height: 100%; }
+  .stage.old { background: #faf9f5; border: 1px solid #e5dfd3; }
+  .stage.new { background: var(--paper); border: 1px solid var(--rule); }
+  @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } }
+
+  /* ---------- \65e7 \6837 \5f0f \ff08 \7167 \642c \73b0 \6709 \4ee3 \7801 \ff09  ---------- */
+  .o { font-family: var(--sans); color: #1b1a18; }
+  .o-card { background: #fff; border: 1px solid #e5dfd3; border-left: 3px solid #b83b3b; border-radius: 14px;
+    padding: 16px; box-shadow: 0 1px 2px rgba(27,26,24,.04); }
+  .o-pill { display: inline-block; border-radius: 4px; padding: 1px 8px; font-size: 10.5px; font-weight: 600; }
+  .o-tech { font-family: var(--mono); }
+  .o-chip { display: inline-block; background: #f2efe7; border-radius: 6px; padding: 1px 8px; font-size: 11.5px; color: #625e55; margin: 8px 6px 0 0; }
+  .o-btn { background: #c96442; color: #fff; border: 0; border-radius: 8px; padding: 6px 14px; font-size: 12px; font-weight: 500; margin-top: 12px; }
+  .o-node { width: 220px; background: #fffdfa; border-radius: 11px; padding: 10px 12px; margin-bottom: 14px; }
+  .o-mini { font-family: var(--mono); font-size: 9.5px; border-radius: 4px; padding: 1px 6px; }
+  .o-eyebrow { font-family: var(--mono); font-size: 10px; letter-spacing: .05em; text-transform: uppercase; color: #938e82; }
+  .o-serif { font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif; letter-spacing: -.015em; }
+
+  /* ---------- \65b0 \6837 \5f0f  ---------- */
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px; }
+  .card.is-collide { border-color: var(--collide); }
+  .path { font: 13px/20px var(--mono); font-weight: 500; word-break: break-all; }
+  .meta { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .sev { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--collide); font-weight: 500; margin-bottom: 6px; }
+  .lanes { margin: 14px 0 0; padding: 0; list-style: none; position: relative; }
+  .lanes::before { content: ""; position: absolute; left: 4px; top: 10px; bottom: 10px; width: 1px; background: var(--collide); }
+  .lane { display: grid; grid-template-columns: 10px auto 1fr; gap: 10px; align-items: baseline; padding: 4px 0; }
+  .lane .dot { width: 9px; height: 9px; border-radius: 50%; align-self: center; position: relative; z-index: 1; }
+  .lane .who { font-weight: 500; }
+  .lane .br { font: 12px/16px var(--mono); color: var(--ink); background: var(--sunken); border-radius: 4px; padding: 1px 6px; justify-self: start; }
+  .lane .ln-node { grid-column: 3; font-size: 12px; color: var(--ink-2); margin-top: -2px; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  .btn { font: 500 13px/20px var(--sans); border-radius: 6px; padding: 5px 12px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }
+  .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .btn:focus-visible { outline: 2px solid var(--m-blue); outline-offset: 2px; }
+
+  .node { width: 220px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+  .node.selected { outline: 2px solid var(--ink); outline-offset: -1px; }
+  .node.unowned { border-style: dashed; }
+  .node-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .state { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .state i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+  .state.wait { color: var(--wait); } .state.wait i { background: var(--wait); }
+  .state.done { color: var(--done); } .state.done i { background: var(--done); }
+  .state.collide { color: var(--collide); } .state.collide i { background: var(--collide); }
+  .avatars { display: flex; }
+  .av { width: 20px; height: 20px; border-radius: 50%; color: #fff; font-size: 11px; line-height: 20px; text-align: center; font-weight: 600; border: 2px solid var(--surface); margin-left: -5px; }
+  .av.me { box-shadow: 0 0 0 1.5px var(--ink); }
+  .av.agent { background: var(--surface) !important; border: 1.5px dashed currentColor; line-height: 16px; }
+  .ntitle { font-weight: 600; line-height: 19px; }
+  .nmeta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .nmeta span { display: inline-flex; align-items: center; gap: 4px; }
+  .sq { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .claim { font: 500 12px/16px var(--sans); color: var(--ink); background: none; border: 1px solid var(--rule); border-radius: 4px; padding: 1px 8px; cursor: pointer; }
+
+  .draft-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .draft-state { display: flex; align-items: center; gap: 6px; color: var(--wait); font-weight: 500; font-size: 12px; }
+  .quote { margin: 0; color: var(--ink); }
+  .src { margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+
+  .side { width: 232px; background: var(--sunken); border-radius: 8px; padding: 14px 10px; }
+  .side h3 { font-size: 13px; font-weight: 600; color: var(--ink-2); margin: 0 8px 6px; }
+  .side .row { display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 6px; }
+  .side .row.on { background: var(--surface); }
+  .side .n { font-variant-numeric: tabular-nums; color: var(--ink-3); }
+  .side .n.hot { color: var(--collide); font-weight: 600; }
+  .side .n.wait { color: var(--wait); font-weight: 600; }
+  .side hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 8px; }
+
+  .tokens { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .tk { display: flex; gap: 10px; align-items: center; font-size: 12px; line-height: 16px; }
+  .tk b { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--rule); flex: none; }
+  .tk code { font-family: var(--mono); color: var(--ink-2); }
+  .scale div { display: flex; align-items: baseline; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+  .scale span:first-child { width: 120px; flex: none; font-size: 12px; color: var(--ink-3); }
+  svg.ic { width: 14px; height: 14px; flex: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Rossy &#30028;&#38754;&#25913;&#29256;&#23545;&#27604;&#31295;</h1>
+  <p class="lede">&#27599;&#32452;&#24038;&#36793;&#26159;&#29616;&#22312;&#30340;&#20889;&#27861;&#65288;&#26679;&#24335;&#30452;&#25509;&#21462;&#33258;&#28304;&#30721;&#65289;&#65292;&#21491;&#36793;&#26159;&#25913;&#21518;&#30340;&#26679;&#23376;&#12290;&#37197;&#22871;&#35828;&#26126;&#35265; 06-ui-redesign-plan.md&#12290;&#25913;&#29256;&#21482;&#26377;&#19968;&#26465;&#21407;&#21017;&#65306;&#27599;&#19968;&#22788;&#39068;&#33394;&#12289;&#36793;&#26694;&#12289;&#26631;&#31614;&#37117;&#24517;&#39035;&#33021;&#35828;&#20986;&#23427;&#20195;&#34920;&#20160;&#20040;&#12290;</p>
+
+  <!-- 1 &#20914;&#31361;&#21345; -->
+  <section>
+    <h2>&#20914;&#31361;&#21345;</h2>
+    <p class="why">&#29616;&#22312;&#30340;&#21345;&#29255;&#29992;&#32418;&#33394;&#24038;&#26465;&#12289;&#32418;&#33394;&#26631;&#31614;&#21644;&#31561;&#23485;&#36335;&#24452;&#24182;&#25490;&#26469;&#25552;&#31034;&#8220;&#21361;&#38505;&#8221;&#65292;&#21364;&#27809;&#22238;&#31572;&#29992;&#25143;&#30495;&#27491;&#20851;&#24515;&#30340;&#38382;&#39064;&#65306;&#35841;&#21644;&#35841;&#12289;&#22312;&#21738;&#26465;&#20998;&#25903;&#19978;&#12289;&#25758;&#21040;&#20102;&#21738;&#20010;&#25991;&#20214;&#12290;&#25913;&#21518;&#25226;&#25991;&#20214;&#36335;&#24452;&#20316;&#20026;&#26631;&#39064;&#65292;&#21442;&#19982;&#32773;&#25353;&#34892;&#25490;&#24320;&#65292;&#29992;&#19968;&#26465;&#32418;&#32447;&#36830;&#36215;&#26469;&#65292;&#30452;&#35266;&#34920;&#31034;&#8220;&#25758;&#22312;&#36825;&#37324;&#8221;&#12290;</p>
+    <div class="pair">
+      <div>
+        <div class="col-head">&#29616;&#22312;&#65288;WorktreeRadarView.tsx:254&#65289;</div>
+        <div class="stage old o">
+          <div class="o-card">
+            <span class="o-pill" style="background:#fcecec;color:#b83b3b">&#39640;&#21361;&#28909;&#28857;&#20914;&#31361;</span>
+            <span class="o-tech" style="font-size:12px;font-weight:500;margin-left:8px">rossy / apps/server/src/http.ts</span>
+            <div>
+              <span class="o-chip">&#21518;&#31471;&#23567;&#29579; &#183; <code class="o-tech" style="color:#1b1a18">feat/auth-scope</code>&#65288;&#26435;&#38480;&#25910;&#21475;&#65289;</span>
+              <span class="o-chip">Codex &#183; <code class="o-tech" style="color:#1b1a18">rossy/n_mcp/sse</code>&#65288;MCP SSE &#36890;&#36947;&#65289;</span>
+            </div>
+            <button class="o-btn">&#10148; &#21457;&#36215;&#21327;&#35843; Request</button>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-head">&#25913;&#21518;</div>
+        <div class="stage new">
+          <div class="card is-collide">
+            <div class="sev">
+              <svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2 1.8 13h12.4L8 2Z"/><path d="M8 6.5v3M8 11.3v.2"/></svg>
+              2 &#20154;&#21516;&#26102;&#20462;&#25913;
+            </div>
+            <div class="path">apps/server/src/http.ts</div>
+            <div class="meta">&#20179;&#24211; rossy&#65292;&#37325;&#21472; 3 &#22788;</div>
+            <ul class="lanes">
+              <li class="lane"><span class="dot" style="background:var(--m-blue)"></span><span class="who">&#21518;&#31471;&#23567;&#29579;</span><span class="br">feat/auth-scope</span><span class="ln-node">&#26435;&#38480;&#25910;&#21475;</span></li>
+              <li class="lane"><span class="dot" style="background:var(--m-teal)"></span><span class="who">Codex</span><span class="br">rossy/n_mcp/sse</span><span class="ln-node">MCP SSE &#36890;&#36947;&#65292;&#20195;&#34920; &#21069;&#31471;&#38463;&#26480;</span></li>
+            </ul>
+            <div class="actions">
+              <button class="btn primary">&#32422;&#20004;&#20154;&#23545;&#40784;</button>
+              <button class="btn">&#26597;&#30475;&#24046;&#24322;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 &#33410;&#28857;&#21345; -->
+  <section>
+    <h2>&#30011;&#24067;&#33410;&#28857;</h2>
+    <p class="why">&#29616;&#22312;&#8220;&#25105;&#30340;&#8221;&#8220;&#20849;&#20139;&#8221;&#8220;&#23567;&#32452;&#8221;&#21508;&#21344;&#19968;&#26681;&#24038;&#20391;&#33394;&#26465;&#65292;&#22806;&#21152;&#26368;&#22810; 6 &#20010; 9.5px &#30340;&#23567;&#33014;&#22218;&#12290;&#25913;&#21518;&#65306;&#39030;&#37096;&#24038;&#20391;&#26159;&#29366;&#24577;&#65288;&#21482;&#26377;&#22278;&#28857;&#21644;&#25991;&#23383;&#26377;&#39068;&#33394;&#65289;&#65292;&#21491;&#20391;&#26159;&#36127;&#36131;&#20154;&#22836;&#20687;&#65288;&#20154;&#21644; Agent &#21508;&#26377;&#22266;&#23450;&#36523;&#20221;&#33394;&#65292;&#34394;&#32447;&#22280;&#34920;&#31034; Agent&#65292;&#40657;&#33394;&#22806;&#22280;&#34920;&#31034;&#8220;&#25105;&#8221;&#65289;&#65307;&#24213;&#37096;&#26159; 12px &#30340;&#20013;&#24615;&#20803;&#20449;&#24687;&#12290;&#36873;&#20013;&#26102;&#21152;&#19968;&#22280;&#22696;&#33394;&#25551;&#36793;&#65292;&#19981;&#20877;&#29992;&#27225;&#33394;&#12290;</p>
+    <div class="pair">
+      <div>
+        <div class="col-head">&#29616;&#22312;&#65288;WorkflowGraph.tsx:539&#65289;</div>
+        <div class="stage old o">
+          <div class="o-node" style="border:1px solid rgba(201,100,66,.65);border-left:3px solid #c96442;box-shadow:0 2px 8px rgba(27,26,24,.05)">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+              <span><span class="o-mini" style="background:#fcecec;color:#b83b3b">P1</span> <span class="o-mini" style="background:#f2efe7;color:#625e55">&#23376;&#39033;</span></span>
+              <span style="width:6px;height:6px;border-radius:50%;background:#c96442;display:inline-block;margin-top:5px"></span>
+            </div>
+            <div style="font-size:12.5px;font-weight:600;line-height:1.35">&#25509;&#20837; Codex MCP &#24182;&#36305;&#36890;&#26435;&#38480;&#25569;&#25163;</div>
+            <div style="margin-top:6px"><span style="background:#e8eefb;color:#3456a8;border-radius:99px;padding:0 6px;font-size:9px">#&#24179;&#21488;&#32452;</span></div>
+            <div style="border-top:1px solid #efece3;margin-top:6px;padding-top:6px;font-size:10.5px;color:#938e82">&#21518;&#31471;&#23567;&#29579; &#183; Codex <span style="background:#f9eae3;color:#c96442;border-radius:99px;padding:0 6px;font-size:9px;font-weight:600">&#25105;&#30340;</span></div>
+          </div>
+          <div class="o-node" style="border:1px solid #e5dfd3;border-left:3px solid #a86411">
+            <div style="margin-bottom:4px"><span class="o-mini" style="background:#fbf1df;color:#a86411;font-weight:600">&#9282; &#20849;&#20139; &#215;2</span></div>
+            <div style="font-size:12.5px;font-weight:600;line-height:1.35">&#32479;&#19968; SSE &#20107;&#20214;&#21487;&#35265;&#24615;&#36807;&#28388;</div>
+            <div style="border-top:1px solid #efece3;margin-top:6px;padding-top:6px;font-size:10.5px;color:#938e82">&#26410;&#20998;&#37197; <span style="border:1px solid rgba(201,100,66,.45);background:#f9eae3;color:#c96442;border-radius:99px;padding:0 6px;font-size:9px;font-weight:600">&#35748;&#39046;</span></div>
+          </div>
+          <div class="o-node" style="border:1.6px solid #c96442;box-shadow:0 0 0 2.5px rgba(201,100,66,.16),0 8px 20px rgba(27,26,24,.08)">
+            <div style="font-size:12.5px;font-weight:600;line-height:1.35">&#20914;&#31361;&#38647;&#36798;&#25913;&#29256;</div>
+            <div style="border-top:1px solid #efece3;margin-top:6px;padding-top:6px;font-size:10.5px;color:#938e82">&#35774;&#35745;&#23567;&#26519; &#183; &#24050;&#36873;&#20013;</div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-head">&#25913;&#21518;</div>
+        <div class="stage new">
+          <div class="node">
+            <div class="node-top">
+              <span class="state collide"><i></i>&#34987;&#20914;&#31361;&#21345;&#20303;</span>
+              <span class="avatars"><span class="av me" style="background:var(--m-blue)">&#29579;</span><span class="av agent" style="color:var(--m-blue)">C</span></span>
+            </div>
+            <div class="ntitle">&#25509;&#20837; Codex MCP &#24182;&#36305;&#36890;&#26435;&#38480;&#25569;&#25163;</div>
+            <div class="nmeta"><span>P1</span><span><i class="sq" style="background:#7a8794"></i>&#24179;&#21488;&#32452;</span><span>3 &#20010;&#23376;&#39033;</span></div>
+          </div>
+          <div class="node unowned">
+            <div class="node-top">
+              <span class="state"><i></i>&#24453;&#35748;&#39046;</span>
+              <button class="claim">&#35748;&#39046;</button>
+            </div>
+            <div class="ntitle">&#32479;&#19968; SSE &#20107;&#20214;&#21487;&#35265;&#24615;&#36807;&#28388;</div>
+            <div class="nmeta"><span><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="3.5" r="1.5"/><circle cx="8" cy="12.5" r="1.5"/><path d="M4 5v1.5c0 1.5 4 2 4 4.5M12 5v1.5c0 1.5-4 2-4 4.5"/></svg>&#25346;&#22312; 2 &#22788;</span></div>
+          </div>
+          <div class="node selected">
+            <div class="node-top">
+              <span class="state wait"><i></i>&#31561;&#20320;&#30830;&#35748;</span>
+              <span class="avatars"><span class="av" style="background:var(--m-purple)">&#26519;</span></span>
+            </div>
+            <div class="ntitle">&#20914;&#31361;&#38647;&#36798;&#25913;&#29256;</div>
+            <div class="nmeta"><span>&#26356;&#26032;&#20110; 2 &#23567;&#26102;&#21069;</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 &#33609;&#31295;&#21345; -->
+  <section>
+    <h2>&#24453;&#20320;&#30830;&#35748;&#30340; Agent &#33609;&#31295;</h2>
+    <p class="why">&#29616;&#22312;&#29992;&#27225;&#33394;&#24038;&#26465;&#12289;&#33521;&#25991;&#22823;&#20889;&#30473;&#26631;&#21644;&#34924;&#32447;&#26631;&#39064;&#33829;&#36896;&#8220;&#37325;&#35201;&#24863;&#8221;&#12290;&#25913;&#21518;&#30452;&#25509;&#22312;&#21345;&#22836;&#20889;&#26126;&#38656;&#35201;&#20320;&#20570;&#20160;&#20040;&#65292;&#19977;&#20010;&#25353;&#38062;&#30340;&#21517;&#23383;&#23601;&#26159;&#20250;&#21457;&#29983;&#30340;&#20107;&#12290;</p>
+    <div class="pair">
+      <div>
+        <div class="col-head">&#29616;&#22312;&#65288;OwnerPreFlightPanel.tsx:108&#65289;</div>
+        <div class="stage old o">
+          <div style="background:#fff;border:1px solid #e5dfd3;border-left:3px solid #c96442;border-radius:14px;padding:20px;box-shadow:0 2px 8px rgba(27,26,24,.04)">
+            <div class="o-eyebrow">PRIVATE PRE-FLIGHT &#183; L1 MANUAL &#183; CONF 0.62</div>
+            <div class="o-serif" style="font-size:17px;font-weight:600;margin:6px 0 8px">&#20010;&#20154;&#24453;&#30830;&#35748;&#33609;&#31295;</div>
+            <div style="font-size:12.5px;line-height:1.6;color:#1b1a18">&#24314;&#35758;&#23558; SSE &#24191;&#25773;&#25913;&#20026;&#25353;&#23458;&#25143;&#31471;&#36880;&#20010;&#20570;&#21487;&#35265;&#24615;&#21028;&#26029;&#65292;&#25935;&#24863;&#20107;&#20214;&#21482;&#25512;&#36865; id&#8230;&#8230;</div>
+            <div style="margin-top:12px;display:flex;gap:8px">
+              <button class="o-btn" style="margin:0">&#25209;&#20934;&#21457;&#24067;</button>
+              <button class="o-btn" style="margin:0;background:#fff;color:#625e55;border:1px solid #d1c9ba">&#39539;&#22238;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-head">&#25913;&#21518;</div>
+        <div class="stage new">
+          <div class="card">
+            <div class="draft-head">
+              <span class="draft-state"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.5V8l2.3 1.6"/></svg>&#31561;&#20320;&#30830;&#35748;</span>
+              <span class="meta">Codex &#20195;&#20320;&#36215;&#33609;&#65292;&#25226;&#25569; 62%</span>
+            </div>
+            <p class="quote">&#24314;&#35758;&#23558; SSE &#24191;&#25773;&#25913;&#20026;&#25353;&#23458;&#25143;&#31471;&#36880;&#20010;&#20570;&#21487;&#35265;&#24615;&#21028;&#26029;&#65292;&#25935;&#24863;&#20107;&#20214;&#21482;&#25512;&#36865; id&#8230;&#8230;</p>
+            <div class="src">&#22238;&#22797;&#65306;&#21069;&#31471;&#38463;&#26480;&#25552;&#30340;&#8220;&#31169;&#26377;&#39033;&#30446;&#20107;&#20214;&#27844;&#38706;&#8221;</div>
+            <div class="actions">
+              <button class="btn primary">&#21457;&#24067;</button>
+              <button class="btn">&#20462;&#25913;&#21518;&#21457;&#24067;</button>
+              <button class="btn">&#20002;&#24323;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 &#20391;&#26639; -->
+  <section>
+    <h2>&#24038;&#20391;&#26639;</h2>
+    <p class="why">&#21435;&#25481;&#33521;&#25991;&#22823;&#20889;&#23567;&#26631;&#21644;&#19977;&#33394;&#35745;&#25968;&#33014;&#22218;&#12290;&#25968;&#23383;&#40664;&#35748;&#26159;&#27973;&#28784;&#65292;&#21482;&#26377;&#38656;&#35201;&#20320;&#22788;&#29702;&#26102;&#25165;&#21464;&#25104;&#29366;&#24577;&#33394;&#12290;</p>
+    <div class="pair">
+      <div>
+        <div class="col-head">&#29616;&#22312;&#65288;App.tsx:548&#65289;</div>
+        <div class="stage old o" style="background:#f3f0e8">
+          <div style="font-size:10.5px;font-weight:600;letter-spacing:.05em;color:#938e82;text-transform:uppercase;margin-bottom:6px">Workspace Inbox</div>
+          <div style="display:flex;justify-content:space-between;padding:5px 8px">&#24453;&#28548;&#28165; <span class="o-tech" style="background:#fbf1df;color:#a86411;border-radius:99px;padding:0 6px;font-size:10px;font-weight:600">2</span></div>
+          <div style="display:flex;justify-content:space-between;padding:5px 8px">&#25991;&#20214;&#20914;&#31361; <span class="o-tech" style="background:#fcecec;color:#b83b3b;border-radius:99px;padding:0 6px;font-size:10px;font-weight:600">1</span></div>
+          <div style="display:flex;justify-content:space-between;padding:5px 8px">&#25105;&#30340;&#33609;&#31295; <span class="o-tech" style="background:#f9eae3;color:#c96442;border-radius:99px;padding:0 8px;font-size:10px;font-weight:600">3</span></div>
+          <div style="font-size:10px;font-weight:600;letter-spacing:.04em;color:#938e82;text-transform:uppercase;margin:12px 0 6px">Groups &#183; &#23567;&#32452;</div>
+          <div style="padding:5px 8px;font-size:12px"><span style="color:#3456a8">&#9679;</span> &#24179;&#21488;&#32452; <span class="o-tech" style="font-size:9.5px;color:#938e82">&#183; 4 nodes</span></div>
+        </div>
+      </div>
+      <div>
+        <div class="col-head">&#25913;&#21518;</div>
+        <div class="stage new" style="display:flex">
+          <div class="side">
+            <h3>&#38656;&#35201;&#20320;&#22788;&#29702;</h3>
+            <div class="row on"><span>&#31561;&#20320;&#22238;&#31572;</span><span class="n wait">2</span></div>
+            <div class="row"><span>&#25991;&#20214;&#20914;&#31361;</span><span class="n hot">1</span></div>
+            <div class="row"><span>&#31561;&#20320;&#30830;&#35748;&#30340;&#33609;&#31295;</span><span class="n wait">3</span></div>
+            <hr />
+            <h3>&#23567;&#32452;</h3>
+            <div class="row"><span><i class="sq" style="background:#7a8794;margin-right:8px"></i>&#24179;&#21488;&#32452;</span><span class="n">4</span></div>
+            <div class="row"><span><i class="sq" style="background:#b8a27a;margin-right:8px"></i>&#22686;&#38271;&#32452;</span><span class="n">7</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 Tokens -->
+  <section>
+    <h2>&#26032; token</h2>
+    <p class="why">&#24213;&#33394;&#21482;&#26377;&#32440;&#21644;&#22696;&#12290;&#29366;&#24577;&#33394;&#21482;&#22312;&#20986;&#29616;&#23545;&#24212;&#29366;&#24577;&#26102;&#25165;&#29992;&#65307;&#36523;&#20221;&#33394;&#23646;&#20110;&#20154;&#21644; Agent&#65292;&#29992;&#22278;&#24418;&#34920;&#31034;&#65307;&#23567;&#32452;&#29992;&#26041;&#24418;&#33394;&#22359;&#65292;&#19982;&#36523;&#20221;&#33394;&#21306;&#20998;&#24320;&#12290;</p>
+    <div class="tokens">
+      <div class="tk"><b style="background:var(--paper)"></b><div>&#30011;&#24067;<br><code>#F4F5F3</code></div></div>
+      <div class="tk"><b style="background:var(--sunken)"></b><div>&#20391;&#26639; / &#36755;&#20837;<br><code>#ECEEEB</code></div></div>
+      <div class="tk"><b style="background:var(--rule)"></b><div>&#25551;&#36793;<br><code>#D8DCD8</code></div></div>
+      <div class="tk"><b style="background:var(--ink)"></b><div>&#22696; / &#20027;&#25353;&#38062;<br><code>#1E2226</code></div></div>
+      <div class="tk"><b style="background:var(--ink-2)"></b><div>&#27425;&#35201;&#25991;&#23383;<br><code>#565D63</code></div></div>
+      <div class="tk"><b style="background:var(--collide)"></b><div>&#20914;&#31361; / &#38459;&#22622;<br><code>#C23B22</code></div></div>
+      <div class="tk"><b style="background:var(--wait)"></b><div>&#31561;&#20154;<br><code>#9a6100</code></div></div>
+      <div class="tk"><b style="background:var(--done)"></b><div>&#23436;&#25104;<br><code>#2E7A4E</code></div></div>
+      <div class="tk"><b style="background:var(--m-blue);border-radius:50%"></b><div>&#36523;&#20221;&#33394; 1<br><code>#3D6FD9</code></div></div>
+      <div class="tk"><b style="background:var(--m-teal);border-radius:50%"></b><div>&#36523;&#20221;&#33394; 2<br><code>#1F9180</code></div></div>
+      <div class="tk"><b style="background:var(--m-purple);border-radius:50%"></b><div>&#36523;&#20221;&#33394; 3<br><code>#8A5CC7</code></div></div>
+      <div class="tk"><b style="background:var(--m-orange);border-radius:50%"></b><div>&#36523;&#20221;&#33394; 4<br><code>#C9711A</code></div></div>
+    </div>
+    <div class="scale" style="margin-top:24px">
+      <div><span>display 22/30</span><span style="font-size:22px;line-height:30px;font-weight:600">Rossy &#24179;&#21488;&#25913;&#36896;</span></div>
+      <div><span>title 18/26</span><span style="font-size:18px;line-height:26px;font-weight:600">&#25509;&#20837; Codex MCP &#24182;&#36305;&#36890;&#26435;&#38480;&#25569;&#25163;</span></div>
+      <div><span>section 15/22</span><span style="font-size:15px;line-height:22px;font-weight:600">&#27491;&#22312;&#36827;&#34892;&#30340;&#20998;&#25903;</span></div>
+      <div><span>body 13/20</span><span>&#24314;&#35758;&#23558; SSE &#24191;&#25773;&#25913;&#20026;&#25353;&#23458;&#25143;&#31471;&#36880;&#20010;&#20570;&#21487;&#35265;&#24615;&#21028;&#26029;&#12290;</span></div>
+      <div><span>caption 12/16</span><span style="font-size:12px;line-height:16px;color:var(--ink-2)">&#26356;&#26032;&#20110; 2 &#23567;&#26102;&#21069;</span></div>
+      <div><span>code 12/16</span><span style="font:12px/16px var(--mono)">feat/auth-scope  apps/server/src/http.ts</span></div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

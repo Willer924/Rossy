@@ -20,6 +20,10 @@ services:
       ROSSY_BOOTSTRAP_TOKEN: "${ROSSY_BOOTSTRAP_TOKEN:-}"
       ROSSY_GITHUB_WEBHOOK_SECRET: "${ROSSY_GITHUB_WEBHOOK_SECRET:-}"
       ROSSY_CORS_ORIGINS: "${ROSSY_CORS_ORIGINS:-*}"
+      # Rossy sits behind Caddy: trust the right-most X-Forwarded-For entry for rate limiting.
+      ROSSY_TRUST_PROXY: "1"
+      # Strict mode rejects webhook URLs on private/loopback hosts; set 1 only on trusted intranets.
+      ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS: "${ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS:-0}"
     volumes:
       - rossy_data:/data
     expose:

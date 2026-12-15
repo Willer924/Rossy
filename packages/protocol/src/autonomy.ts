@@ -83,8 +83,10 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
 
   const effectiveAutonomy = resolveEffectiveAutonomy(node, member, agent);
 
+  // Guard 0 (S11): non-finite numeric inputs must never silently bypass gates
+  // (`NaN < x` is always false). Treat a non-finite base version as stale context.
   // Guard 1: Stale thread context check (someone posted new comments while Agent was drafting).
-  if (baseThreadVersion < node.threadVersion) {
+  if (!Number.isFinite(baseThreadVersion) || baseThreadVersion < node.threadVersion) {
     return {
       effectiveAutonomy,
       outcome: "reject_stale_context",
@@ -95,6 +97,15 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
   }
 
   const escalationReasons: string[] = [];
+
+  // Guard 1b (S11): a non-finite confidence (NaN / Infinity) always escalates to the owner.
+  if (!Number.isFinite(confidence)) {
+    escalationReasons.push("置信度不是有效数值，需由本人确认");
+  }
+  // Guard 1c (S11): a non-finite chainDepth must not bypass the loop guard.
+  if (!Number.isFinite(chainDepth) && actionType !== "progress_signal") {
+    escalationReasons.push("自动接力深度不是有效数值，需人类确认");
+  }
 
   // Guard 2: Loop Guard — stop unbounded Agent -> Agent cascades.
   if (chainDepth >= maxAutoHops && actionType !== "progress_signal") {

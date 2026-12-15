@@ -6,38 +6,38 @@ const STATUS_META: Record<
 > = {
   blocked: {
     label: "已阻塞",
-    dotColor: "bg-[#B83B3B]",
-    textColor: "text-[#B83B3B]",
+    dotColor: "bg-collide",
+    textColor: "text-collide",
   },
   needs_clarification: {
-    label: "待统一澄清",
-    dotColor: "bg-[#A86411]",
-    textColor: "text-[#A86411]",
+    label: "等待澄清",
+    dotColor: "bg-wait",
+    textColor: "text-wait",
   },
   pending_owner_confirm: {
-    label: "待本人确认",
-    dotColor: "bg-[#C96442]",
-    textColor: "text-[#C96442]",
+    label: "等负责人确认",
+    dotColor: "bg-wait",
+    textColor: "text-wait",
   },
   completed: {
     label: "已完成",
-    dotColor: "bg-[#2D6A4F]",
-    textColor: "text-[#2D6A4F]",
+    dotColor: "bg-done",
+    textColor: "text-done",
   },
   active: {
-    label: "推进中",
-    dotColor: "bg-[#C96442]",
-    textColor: "text-[#625E55]",
+    label: "进行中",
+    dotColor: "bg-ink-3",
+    textColor: "text-ink-2",
   },
   unassigned: {
     label: "待认领",
-    dotColor: "bg-[#938E82]",
-    textColor: "text-[#625E55]",
+    dotColor: "bg-ink-3",
+    textColor: "text-ink-2",
   },
   idle: {
-    label: "待启动",
-    dotColor: "bg-[#C4BEB2]",
-    textColor: "text-[#938E82]",
+    label: "未开始",
+    dotColor: "bg-rule-strong",
+    textColor: "text-ink-3",
   },
 };
 
@@ -51,35 +51,35 @@ export function InferredStatusBadge({
   const meta = STATUS_META[status];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[11.5px] font-medium ${meta.textColor}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap text-caption font-medium ${meta.textColor}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotColor}`} />
       <span>{meta.label}</span>
-      {isManualOverride && <span className="text-[10px] opacity-70">(人工)</span>}
+      {isManualOverride && <span className="text-ink-3">（手动）</span>}
     </span>
   );
 }
 
 export function TrackBadge({ track }: { track: ProjectTrack }) {
   return (
-    <span className="font-tech text-[10px] font-medium tracking-[0.03em] text-[#938E82] uppercase">
-      {track === "engineering" ? "ENG · WORKTREE" : "GEN · L3 AUTO"}
+    <span className="text-caption text-ink-3">
+      {track === "engineering" ? "工程" : "通用"}
     </span>
   );
 }
 
 const PRIORITY_STYLE: Record<PriorityLevel, string> = {
-  P0: "bg-[#FCECEC] text-[#B83B3B] border-[#F0CBCB]",
-  P1: "bg-[#F9EAE3] text-[#C96442] border-[#ECD0C3]",
-  P2: "bg-[#F2EFE7] text-[#625E55] border-[#E5DFD3]",
-  P3: "bg-[#F7F5F0] text-[#938E82] border-[#ECE7DC]",
+  P0: "text-collide border-collide/40",
+  P1: "text-ink border-rule",
+  P2: "text-ink-2 border-rule",
+  P3: "text-ink-3 border-rule",
 };
 
 export function PriorityBadge({ priority }: { priority?: PriorityLevel }) {
   const p = priority ?? "P2";
   return (
     <span
-      className={`font-tech inline-flex items-center rounded border px-1.5 py-[1px] text-[10px] font-semibold leading-tight ${PRIORITY_STYLE[p]}`}
+      className={`inline-flex items-center rounded-tag border px-1.5 text-caption font-medium tabular-nums ${PRIORITY_STYLE[p]}`}
     >
       {p}
     </span>
@@ -92,13 +92,13 @@ const AGENT_KIND_LABELS: Record<AgentKind, string> = {
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",
   langgraph: "LangGraph",
-  custom: "Private Agent",
+  custom: "自定义 Agent",
 };
 
 export function AgentPill({ kind, name }: { kind: AgentKind; name?: string }) {
   const label = name || AGENT_KIND_LABELS[kind] || "Agent";
   return (
-    <span className="font-tech inline-flex items-center rounded-md border border-[#E5DFD3] bg-[#F2EFE7] px-1.5 py-0.5 text-[10px] font-medium text-[#625E55]">
+    <span className="inline-flex items-center rounded-tag border border-rule px-1.5 text-caption text-ink-2">
       {label}
     </span>
   );
