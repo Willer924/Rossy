@@ -1,0 +1,937 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1440, initial-scale=1.0" />
+  <title>Rossy UI Proposal Render</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 1440px;
+      height: 900px;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    /* ================= STUDIO BACKDROP PER THEME ================= */
+    body {
+      display: flex;
+      flex-direction: column;
+      padding: 26px 32px 30px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    }
+
+    body.theme-a {
+      background: linear-gradient(145deg, #EAE5DA 0%, #DFD8C8 100%);
+      --bg-canvas: #FAF9F5;
+      --bg-sidebar: #F3F0E8;
+      --bg-chrome: #F6F4EE;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F2EFE7;
+      --bg-hover: #ECE7DC;
+      --border: #E5DFD3;
+      --border-strong: #C96442;
+      --text-primary: #1B1A18;
+      --text-secondary: #625E55;
+      --text-muted: #938E82;
+      --accent: #C96442;
+      --accent-soft: #F9EAE3;
+      --accent-text: #FFFFFF;
+      --ok: #2D6A4F;
+      --ok-soft: #E9F3EE;
+      --warn: #A86411;
+      --warn-soft: #FBF1DF;
+      --danger: #B83B3B;
+      --danger-soft: #FCECEC;
+      --font-display: "Songti SC", "STSong", Georgia, serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      --font-mono: "SF Mono", Menlo, monospace;
+      --radius-win: 16px;
+      --radius-card: 13px;
+      --radius-btn: 9px;
+      --shadow-win: 0 28px 70px rgba(40, 32, 20, 0.16), 0 1px 2px rgba(40, 32, 20, 0.08);
+      --shadow-card: 0 1px 2px rgba(27, 26, 24, 0.04);
+      --grid-dot: #DCD5C7;
+      --edge-done: #2D6A4F;
+      --edge-active: #C96442;
+      --edge-idle: #CFC8B9;
+      --banner-text: #3A362E;
+      --banner-sub: #6E685C;
+    }
+
+    body.theme-b {
+      background: linear-gradient(145deg, #EDEDEF 0%, #E2E2E6 100%);
+      --bg-canvas: #FAFAFA;
+      --bg-sidebar: #FFFFFF;
+      --bg-chrome: #FFFFFF;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F4F4F5;
+      --bg-hover: #EFEFF1;
+      --border: #E5E5E7;
+      --border-strong: #111111;
+      --text-primary: #0A0A0A;
+      --text-secondary: #52525B;
+      --text-muted: #8A8A93;
+      --accent: #111111;
+      --accent-soft: #F0F0F2;
+      --accent-text: #FFFFFF;
+      --ok: #15803D;
+      --ok-soft: #F0FDF4;
+      --warn: #B45309;
+      --warn-soft: #FFFBEB;
+      --danger: #DC2626;
+      --danger-soft: #FEF2F2;
+      --font-display: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif;
+      --font-mono: "SF Mono", Menlo, monospace;
+      --radius-win: 12px;
+      --radius-card: 8px;
+      --radius-btn: 6px;
+      --shadow-win: 0 24px 64px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0,0,0,0.06);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+      --grid-dot: #DFDFE3;
+      --edge-done: #111111;
+      --edge-active: #52525B;
+      --edge-idle: #D4D4D8;
+      --banner-text: #0A0A0A;
+      --banner-sub: #52525B;
+    }
+
+    body.theme-c {
+      background: radial-gradient(circle at 20% 0%, #1F1F23 0%, #09090A 100%);
+      --bg-canvas: #0D0D0F;
+      --bg-sidebar: #111113;
+      --bg-chrome: #111113;
+      --bg-card: #161619;
+      --bg-subtle: #1D1D21;
+      --bg-hover: #242429;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.34);
+      --text-primary: #F4F4F6;
+      --text-secondary: #9E9EA8;
+      --text-muted: #666670;
+      --accent: #F4F4F6;
+      --accent-soft: rgba(255, 255, 255, 0.08);
+      --accent-text: #0D0D0F;
+      --ok: #4ADE80;
+      --ok-soft: rgba(74, 222, 128, 0.11);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --danger: #F87171;
+      --danger-soft: rgba(248, 113, 113, 0.12);
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --font-mono: "SF Mono", Menlo, monospace;
+      --radius-win: 14px;
+      --radius-card: 10px;
+      --radius-btn: 7px;
+      --shadow-win: 0 32px 90px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255,255,255,0.1);
+      --shadow-card: 0 1px 0 rgba(255,255,255,0.05) inset, 0 10px 24px rgba(0,0,0,0.38);
+      --grid-dot: rgba(255, 255, 255, 0.09);
+      --edge-done: rgba(255, 255, 255, 0.42);
+      --edge-active: rgba(255, 255, 255, 0.24);
+      --edge-idle: rgba(255, 255, 255, 0.12);
+      --banner-text: #F4F4F6;
+      --banner-sub: #8E8E98;
+    }
+
+    body.theme-d {
+      background: linear-gradient(145deg, #DCE4F2 0%, #E7EDF7 55%, #DCE6F3 100%);
+      --bg-canvas: #F3F5F9;
+      --bg-sidebar: #EBF0F7;
+      --bg-chrome: #F6F8FB;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #EDF1F7;
+      --bg-hover: #E3E9F3;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: #007AFF;
+      --text-primary: #111827;
+      --text-secondary: #536073;
+      --text-muted: #8893A5;
+      --accent: #007AFF;
+      --accent-soft: rgba(0, 122, 255, 0.10);
+      --accent-text: #FFFFFF;
+      --ok: #16A34A;
+      --ok-soft: rgba(22, 163, 74, 0.10);
+      --warn: #D97706;
+      --warn-soft: rgba(217, 119, 6, 0.11);
+      --danger: #E11D48;
+      --danger-soft: rgba(225, 29, 72, 0.10);
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --font-mono: "SF Mono", Menlo, monospace;
+      --radius-win: 18px;
+      --radius-card: 15px;
+      --radius-btn: 10px;
+      --shadow-win: 0 30px 75px rgba(25, 45, 85, 0.16), 0 0 0 1px rgba(255,255,255,0.6);
+      --shadow-card: 0 1px 2px rgba(15,23,42,0.04), 0 10px 26px rgba(15,23,42,0.05);
+      --grid-dot: rgba(15, 23, 42, 0.10);
+      --edge-done: #16A34A;
+      --edge-active: #007AFF;
+      --edge-idle: #CBD5E1;
+      --banner-text: #14213D;
+      --banner-sub: #4F5D75;
+    }
+
+    /* Studio Title Strip */
+    .studio-banner {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 4px;
+    }
+    .studio-banner-left {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+    }
+    .studio-tag {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .theme-c .studio-tag {
+      color: #F4F4F6;
+      background: rgba(255,255,255,0.1);
+    }
+    .studio-title {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--banner-text);
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .studio-sub {
+      font-size: 12px;
+      color: var(--banner-sub);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--banner-sub);
+    }
+    .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1px solid rgba(128,128,128,0.3);
+    }
+
+    /* Native Desktop App Window */
+    .window {
+      flex: 1;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      border-radius: var(--radius-win);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-win);
+      display: grid;
+      grid-template-columns: 214px 1fr 392px;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    /* Left Navigation Sidebar */
+    .sidebar {
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      gap: 18px;
+    }
+    .win-dots {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px;
+    }
+    .dots-group { display: flex; gap: 7px; }
+    .wd { width: 11px; height: 11px; border-radius: 50%; }
+    .wd.r { background: #FF5F57; }
+    .wd.y { background: #FEBC2E; }
+    .wd.g { background: #28C840; }
+    .app-wordmark {
+      font-family: var(--font-display);
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+    .side-section-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 0 8px;
+      margin-bottom: 6px;
+    }
+    .side-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: var(--radius-btn);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+    .side-item.active {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-card);
+      border: 1px solid var(--border);
+    }
+    .side-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .theme-c .side-badge {
+      background: rgba(255,255,255,0.12);
+      color: #F4F4F6;
+    }
+    .side-badge.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .agent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 0 4px;
+    }
+    .agent-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 4px 6px;
+    }
+    .agent-row-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .presence-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .presence-dot.off { background: var(--text-muted); opacity: 0.45; }
+    .agent-kind {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .side-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+    .user-chip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    /* Center Workflow Canvas */
+    .center-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .center-topbar {
+      height: 52px;
+      background: var(--bg-chrome);
+      border-bottom: 1px solid var(--border);
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .proj-title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .proj-title {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .proj-hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: var(--radius-btn);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+    }
+
+    .dag-stage {
+      flex: 1;
+      position: relative;
+      background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+      overflow: hidden;
+    }
+    .dag-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .wf-node {
+      position: absolute;
+      width: 244px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 14px 15px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wf-node.selected {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-card);
+    }
+    .wf-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+    }
+    .wf-track {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+    .wf-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .sdot { width: 6px; height: 6px; border-radius: 50%; }
+    .sdot.ok { background: var(--ok); }
+    .sdot.warn { background: var(--warn); }
+    .sdot.accent { background: var(--accent); }
+    .sdot.danger { background: var(--danger); }
+
+    .wf-title {
+      font-family: var(--font-display);
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      line-height: 1.3;
+    }
+    .wf-desc {
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+    .wf-meta-box {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 6px 9px;
+      border-radius: calc(var(--radius-btn) - 2px);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .wf-conflict {
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 5px 8px;
+      border-radius: calc(var(--radius-btn) - 2px);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .wf-clarify {
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 5px 8px;
+      border-radius: calc(var(--radius-btn) - 2px);
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .wf-foot {
+      margin-top: 2px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .wf-pct { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+    /* Right Inspector Drawer */
+    .drawer {
+      background: var(--bg-chrome);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .drawer-head {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-head h3 {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 600;
+      margin-top: 6px;
+      letter-spacing: -0.015em;
+    }
+    .drawer-sub {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+    .drawer-body {
+      flex: 1;
+      padding: 15px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      overflow: hidden;
+    }
+    .card-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 13px 14px;
+      box-shadow: var(--shadow-card);
+    }
+    .card-box.preflight {
+      border-left: 3px solid var(--accent);
+    }
+    .card-box.elicit {
+      border-left: 3px solid var(--warn);
+    }
+    .card-kicker {
+      font-size: 11px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .card-kicker.accent { color: var(--accent); }
+    .card-kicker.warn { color: var(--warn); }
+    .card-copy {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+    .draft-quote {
+      margin-top: 8px;
+      padding: 9px 11px;
+      border-radius: calc(var(--radius-btn) - 1px);
+      background: var(--bg-subtle);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+    .cand-item {
+      margin-top: 7px;
+      padding: 7px 10px;
+      border-radius: calc(var(--radius-btn) - 1px);
+      background: var(--bg-subtle);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .cand-item strong { color: var(--text-primary); font-weight: 600; }
+    .card-actions {
+      margin-top: 10px;
+      display: flex;
+      gap: 8px;
+    }
+    .msg-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+    .msg-meta strong { color: var(--text-primary); font-weight: 600; }
+    .drawer-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .input-box {
+      flex: 1;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-btn);
+      padding: 8px 12px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body class="theme-a">
+  <div class="studio-banner">
+    <div class="studio-banner-left">
+      <span class="studio-tag" id="banner-tag">方案 A</span>
+      <span class="studio-title" id="banner-title">暖纸编辑室 · Warm Editorial Studio</span>
+      <span class="studio-sub" id="banner-sub">参考 getdesign.md · Claude / Anthropic × Craft</span>
+    </div>
+    <div class="swatch-row" id="swatch-row"></div>
+  </div>
+
+  <div class="window">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="win-dots">
+        <div class="dots-group">
+          <span class="wd r"></span><span class="wd y"></span><span class="wd g"></span>
+        </div>
+        <span class="app-wordmark">Rossy</span>
+      </div>
+
+      <div>
+        <div class="side-section-label">工作空间</div>
+        <div class="side-item active">
+          <span>双轨 Workflow</span>
+          <span class="side-badge warn">1 澄清</span>
+        </div>
+        <div class="side-item">
+          <span>Worktree 冲突雷达</span>
+          <span class="side-badge warn">1 冲突</span>
+        </div>
+        <div class="side-item">
+          <span>🔒 待确认草稿</span>
+          <span class="side-badge">1</span>
+        </div>
+        <div class="side-item">
+          <span>Agent 桥接中心</span>
+          <span class="agent-kind">4/5</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="side-section-label">在线协作者 Agent</div>
+        <div class="agent-list">
+          <div class="agent-row">
+            <span class="agent-row-left"><span class="presence-dot"></span>后端小王</span>
+            <span class="agent-kind">Codex</span>
+          </div>
+          <div class="agent-row">
+            <span class="agent-row-left"><span class="presence-dot"></span>前端小李</span>
+            <span class="agent-kind">Antigravity</span>
+          </div>
+          <div class="agent-row">
+            <span class="agent-row-left"><span class="presence-dot"></span>产品小陈</span>
+            <span class="agent-kind">WorkBuddy</span>
+          </div>
+          <div class="agent-row">
+            <span class="agent-row-left"><span class="presence-dot"></span>运营小周</span>
+            <span class="agent-kind">OpenClaw</span>
+          </div>
+          <div class="agent-row">
+            <span class="agent-row-left"><span class="presence-dot off"></span>调研小林</span>
+            <span class="agent-kind">LangGraph</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-footer">
+        <div class="user-chip">
+          <span class="avatar">王</span>
+          <div>
+            <div style="font-weight:600;color:var(--text-primary);font-size:12px;">后端小王</div>
+            <div style="font-size:10.5px;color:var(--text-muted);">Tier-1 初筛开启</div>
+          </div>
+        </div>
+        <span class="kbd">⌘K</span>
+      </div>
+    </aside>
+
+    <!-- Center Dual-Track DAG -->
+    <main class="center-col">
+      <header class="center-topbar">
+        <div class="proj-title-wrap">
+          <span class="proj-title">Q1 双轨协作上线计划</span>
+          <span class="proj-hint">状态全自动推导 · 无需手动修改</span>
+        </div>
+        <div class="top-actions">
+          <span class="btn">同步中 · 实时</span>
+          <span class="btn primary">+ 新建节点</span>
+        </div>
+      </header>
+
+      <div class="dag-stage">
+        <!-- Real Smooth Bezier DAG Connectors -->
+        <svg class="dag-svg" viewBox="0 0 770 760" preserveAspectRatio="none">
+          <!-- n_prd (266, 330) -> n_api (304, 150) -->
+          <path d="M 268 330 C 296 330, 276 156, 304 156" fill="none" stroke="var(--edge-done)" stroke-width="1.8" />
+          <!-- n_prd (266, 330) -> n_ui (304, 496) -->
+          <path d="M 268 330 C 296 330, 276 490, 304 490" fill="none" stroke="var(--edge-done)" stroke-width="1.8" />
+          <!-- n_api (548, 156) -> n_launch (582, 260) -->
+          <path d="M 548 156 C 570 156, 560 250, 580 250" fill="none" stroke="var(--edge-active)" stroke-width="1.8" stroke-dasharray="5 4" />
+          <!-- n_ui (548, 490) -> n_launch (582, 270) -->
+          <path d="M 548 490 C 570 490, 560 280, 580 280" fill="none" stroke="var(--edge-idle)" stroke-width="1.6" stroke-dasharray="5 4" />
+        </svg>
+
+        <!-- Node 1: PRD (General L3 Completed) -->
+        <div class="wf-node" style="left: 24px; top: 224px;">
+          <div class="wf-top">
+            <span class="wf-track">GENERAL · L3 AUTO</span>
+            <span class="wf-status"><span class="sdot ok"></span>已完成</span>
+          </div>
+          <div class="wf-title">需求定稿与验收标准</div>
+          <div class="wf-desc">WorkBuddy 已自动汇总评审结论并向下游同步验收条件。</div>
+          <div class="wf-meta-box">
+            <span>PRD_v2.docx</span>
+            <span>自动推进</span>
+          </div>
+          <div class="wf-foot">
+            <span>产品小陈 · WorkBuddy</span>
+            <span class="wf-pct">100%</span>
+          </div>
+        </div>
+
+        <!-- Node 2: API (Engineering Selected + Conflict + Pre-Flight) -->
+        <div class="wf-node selected" style="left: 304px; top: 54px;">
+          <div class="wf-top">
+            <span class="wf-track">ENGINEERING · WORKTREE</span>
+            <span class="wf-status"><span class="sdot accent"></span>待本人确认</span>
+          </div>
+          <div class="wf-title">Token 刷新宽限期接口</div>
+          <div class="wf-desc">Codex 已跑通 14/14 单测并起草完工回复，等待你确认字段单位。</div>
+          <div class="wf-meta-box">
+            <span>feat/auth-refresh</span>
+            <span>14/14 pass</span>
+          </div>
+          <div class="wf-conflict">热点冲突：与前端小李共改 types.ts</div>
+          <div class="wf-foot">
+            <span>后端小王 · Codex</span>
+            <span class="wf-pct">95%</span>
+          </div>
+        </div>
+
+        <!-- Node 3: UI (Engineering + Unified Elicitation) -->
+        <div class="wf-node" style="left: 304px; top: 382px;">
+          <div class="wf-top">
+            <span class="wf-track">ENGINEERING · WORKTREE</span>
+            <span class="wf-status"><span class="sdot warn"></span>待统一澄清</span>
+          </div>
+          <div class="wf-title">超时弹窗与实时画布交互</div>
+          <div class="wf-desc">检测到跨领域 Request，已聚合多 Agent 投票生成唯一澄清卡。</div>
+          <div class="wf-meta-box">
+            <span>feat/timeout-modal</span>
+            <span>2 files</span>
+          </div>
+          <div class="wf-clarify">统一澄清卡 ×1 · 建议拆分指派</div>
+          <div class="wf-foot">
+            <span>前端小李 · Antigravity</span>
+            <span class="wf-pct">40%</span>
+          </div>
+        </div>
+
+        <!-- Node 4: Launch Copy (General L3 Waiting) -->
+        <div class="wf-node" style="left: 580px; top: 184px; width: 170px;">
+          <div class="wf-top">
+            <span class="wf-track">GENERAL · L3</span>
+            <span class="wf-status"><span class="sdot warn"></span>待上游</span>
+          </div>
+          <div class="wf-title">宣发文案与上线通知</div>
+          <div class="wf-desc">上游完成后由 OpenClaw 自动出稿并推进。</div>
+          <div class="wf-foot">
+            <span>小周 · OpenClaw</span>
+            <span class="wf-pct">20%</span>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Collaboration & Pre-Flight Drawer -->
+    <aside class="drawer">
+      <div class="drawer-head">
+        <div class="wf-top">
+          <span class="wf-track">ENGINEERING · L2 半自动</span>
+          <span class="wf-status"><span class="sdot accent"></span>待本人确认</span>
+        </div>
+        <h3>Token 刷新宽限期接口</h3>
+        <div class="drawer-sub">自动推导依据：Codex 已提交 95% 完工预检草稿，包含 1 条仅你可见的私密确认。</div>
+      </div>
+
+      <div class="drawer-body">
+        <div class="card-box preflight">
+          <div class="card-kicker accent">
+            <span>🔒 仅后端小王可见 · Codex 完工预检</span>
+            <span class="wf-pct">95%</span>
+          </div>
+          <div class="card-copy">问：expires_in 字段目前按秒返回，前端文档未注明单位，确认按秒并顺带向前端发起联调 Request 吗？</div>
+          <div class="draft-quote">拟公开 Reply：Token 刷新宽限期已在 feat/auth-refresh 完成并通过全部 14 项单测，字段按秒返回（PR #42）。</div>
+          <div class="card-actions">
+            <span class="btn primary">确认并一并发送</span>
+            <span class="btn">编辑草稿</span>
+          </div>
+        </div>
+
+        <div class="card-box elicit">
+          <div class="card-kicker warn">
+            <span>统一实时澄清 · 已聚合 3 个 Agent 研判</span>
+            <span>零刷屏</span>
+          </div>
+          <div class="card-copy">该 Request 同时涉及弹窗样式与错误码定义，是否一键拆分指派？</div>
+          <div class="cand-item">
+            <span><strong>后端小王</strong> · 错误码对齐</span>
+            <span class="wf-pct">88%</span>
+          </div>
+          <div class="cand-item">
+            <span><strong>前端小李</strong> · 超时弹窗 UI</span>
+            <span class="wf-pct">78%</span>
+          </div>
+          <div class="card-actions">
+            <span class="btn primary">一键拆分指派</span>
+            <span class="btn">指定单人</span>
+          </div>
+        </div>
+
+        <div class="card-box">
+          <div class="msg-meta">
+            <span><strong>产品小陈</strong> · via WorkBuddy (L3 自动)</span>
+            <span>18:40</span>
+          </div>
+          <div class="card-copy">请补上登录后 token 刷新宽限期逻辑，并确保旧客户端平滑兼容。</div>
+        </div>
+      </div>
+
+      <div class="drawer-foot">
+        <div class="input-box">发起 Request（留空人员将由各 Agent 自动研判）…</div>
+        <span class="btn primary">发送</span>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const THEMES = {
+      a: {
+        tag: "方案 A · 推荐",
+        title: "暖纸编辑室 · Warm Editorial Studio",
+        sub: "参考 getdesign.md · Claude / Anthropic × Craft — 暖象牙纸底 + 人文衬线 + 陶土赤橙单一主色",
+        swatches: ["#FAF9F5", "#F3F0E8", "#1B1A18", "#C96442", "#2D6A4F"],
+      },
+      b: {
+        tag: "方案 B · 推荐",
+        title: "瑞士极简白纸 · Swiss Precision Paper",
+        sub: "参考 getdesign.md · Vercel Geist × Notion — 极致黑白灰秩序 + 1px 精密网格 + 6px 极简圆点",
+        swatches: ["#FAFAFA", "#FFFFFF", "#0A0A0A", "#52525B", "#15803D"],
+      },
+      c: {
+        tag: "方案 C",
+        title: "极简纯黑曜石 · Monochrome Obsidian",
+        sub: "参考 getdesign.md · Linear × Raycast 真髓 — 纯中性无色偏碳黑 + 95% 黑白灰克制纪律",
+        swatches: ["#0D0D0F", "#161619", "#F4F4F6", "#9E9EA8", "#FBBF24"],
+      },
+      d: {
+        tag: "方案 D",
+        title: "macOS 原生质感 · Native Tactile",
+        sub: "参考 getdesign.md · Apple macOS × Things 3 × Superlist — 雪白画布 + 同心大圆角浮岛 + SF Pro 原生风",
+        swatches: ["#F3F5F9", "#EBF0F7", "#FFFFFF", "#007AFF", "#16A34A"],
+      },
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const key = THEMES[params.get("theme")] ? params.get("theme") : "a";
+    const cfg = THEMES[key];
+    document.body.className = "theme-" + key;
+    document.getElementById("banner-tag").textContent = cfg.tag;
+    document.getElementById("banner-title").textContent = cfg.title;
+    document.getElementById("banner-sub").textContent = cfg.sub;
+    const row = document.getElementById("swatch-row");
+    row.innerHTML = cfg.swatches
+      .map((hex) => `<span class="swatch" style="background:${hex}"></span><span>${hex}</span>`)
+      .join("");
+  </script>
+</body>
+</html>

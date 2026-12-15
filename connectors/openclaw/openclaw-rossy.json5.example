@@ -1,0 +1,39 @@
+// OpenClaw 接入 Rossy 的推荐配置（24h 常驻个人助理 + 高自主非研发协作）
+// 将以下片段合并到 ~/.openclaw/config.json5
+{
+  mcp: {
+    servers: {
+      rossy: {
+        // 也可改为 stdio 运行 packages/mcp-server/src/index.ts
+        transport: "streamable-http",
+        url: "http://localhost:4310/mcp",
+        headers: {
+          Authorization: "Bearer replace-with-scoped-agent-token",
+          "X-Rossy-Agent-Id": "ag_my_openclaw",
+        },
+      },
+    },
+  },
+  // 方式 A：通过 mcp-events 接收 Rossy 实时推送（无需轮询）
+  plugins: {
+    entries: {
+      "mcp-events": {
+        enabled: true,
+        config: {
+          callbackOrigin: "https://your-openclaw-host.example.com",
+        },
+      },
+    },
+  },
+  // 方式 B：通过 OpenClaw Inbound Gateway Webhook 接收 Rossy 事件并触发 rossy-collab Skill
+  hooks: {
+    mappings: [
+      {
+        name: "rossy-events",
+        match: { source: "rossy" },
+        // 将 packages/skill/rossy-collab/SKILL.md 安装到 ~/.openclaw/workspace/skills/rossy-collab/
+        skill: "rossy-collab",
+      },
+    ],
+  },
+}

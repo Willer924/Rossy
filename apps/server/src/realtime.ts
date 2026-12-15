@@ -1,0 +1,104 @@
+import type { ServerResponse } from "node:http";
+
+export interface SseClient {
+  id: string;
+  memberId?: string;
+  projectId?: string;
+  /** "rossy" for desktop UI SSE events; "mcp" for Streamable HTTP MCP JSON-RPC notifications. */
+  protocol?: "rossy" | "mcp";
+  res: ServerResponse;
+}
+
+export interface RealtimeMessage {
+  event: string;
+  projectId?: string;
+  /** If set, ONLY clients belonging to this member receive the payload (strict private isolation). */
+  onlyMemberId?: string;
+  data: Record<string, unknown>;
+}
+
+export class RealtimeHub {
+  private readonly clients = new Map<string, SseClient>();
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
+
+  constructor() {
+    this.heartbeatTimer = setInterval(() => {
+      for (const client of this.clients.values()) {
+        try {
+          client.res.write(": ping\n\n");
+        } catch {
+          this.clients.delete(client.id);
+        }
+      }
+    }, 20_000);
+    this.heartbeatTimer.unref?.();
+  }
+
+  addClient(client: SseClient): () => void {
+    this.clients.set(client.id, client);
+    return () => {
+      this.clients.delete(client.id);
+    };
+  }
+
+  activeMcpSessionCount(): number {
+    let count = 0;
+    for (const c of this.clients.values()) {
+      if (c.protocol === "mcp") count++;
+    }
+    return count;
+  }
+
+  broadcast(message: RealtimeMessage): void {
+    const rossyPayload = `event: ${message.event}\ndata: ${JSON.stringify(message.data)}\n\n`;
+    const nodeId = typeof message.data.nodeId === "string" ? message.data.nodeId : undefined;
+    const mcpResourceUri =
+      message.event === "worktree.conflict_detected" || message.event === "github.pr_synced"
+        ? "rossy://engineering/worktrees"
+        : message.event === "draft.created" || message.event === "request.created" || message.event === "elicitation.opened"
+          ? "rossy://me/inbox"
+          : nodeId
+            ? `rossy://nodes/${nodeId}/context`
+            : "rossy://projects/overview";
+
+    const mcpNotification = JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/resources/updated",
+      params: {
+        uri: mcpResourceUri,
+        event: message.event,
+        projectId: message.projectId,
+        ...(nodeId ? { nodeId } : {}),
+      },
+    });
+    const mcpPayload = `event: message\ndata: ${mcpNotification}\n\n`;
+
+    for (const client of this.clients.values()) {
+      if (message.projectId && client.projectId && client.projectId !== message.projectId) {
+        continue;
+      }
+      if (message.onlyMemberId && client.memberId !== message.onlyMemberId) {
+        continue;
+      }
+      try {
+        client.res.write(client.protocol === "mcp" ? mcpPayload : rossyPayload);
+      } catch {
+        this.clients.delete(client.id);
+      }
+    }
+  }
+
+  close(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+    }
+    for (const client of this.clients.values()) {
+      try {
+        client.res.end();
+      } catch {
+        // ignore closed sockets
+      }
+    }
+    this.clients.clear();
+  }
+}

@@ -1,0 +1,1478 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  DEFAULT_AGENT_SCOPES,
+  type AgentIdentity,
+  type AgentScope,
+  type ArtifactRef,
+  type AutonomyLevel,
+  type GitHubPrInfo,
+  type GroupColor,
+  type ManualStatusOverride,
+  type McpAuditLogEntry,
+  type McpAuditStatus,
+  type Member,
+  type NodeGroupVisibility,
+  type OwnershipVote,
+  type PriorityLevel,
+  type PrivateDraft,
+  type Project,
+  type ProjectGroup,
+  type ProjectTrack,
+  type ThreadItem,
+  type UnifiedElicitation,
+  type WorkNode,
+  type Workspace,
+  type WorkspaceInvite,
+  type WorkspaceRole,
+  type WorktreeSnapshot,
+} from "../../../packages/protocol/src/index.ts";
+
+export interface StoredWorkNode extends WorkNode {
+  priority: PriorityLevel;
+  linkedParentIds: string[];
+  promotedToCanvas: boolean;
+  groundedInEventIds: string[];
+  groupIds: string[];
+  groupVisibility: NodeGroupVisibility;
+  posX: number;
+  posY: number;
+}
+
+export interface StoredUserAccount {
+  memberId: string;
+  email: string;
+  passwordHash: string;
+  workspaceId: string;
+  workspaceRole: WorkspaceRole;
+  githubLogin?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredUserSession {
+  id: string;
+  memberId: string;
+  workspaceId: string;
+  tokenHash: string;
+  deviceLabel?: string;
+  expiresAt: string;
+  revokedAt?: string;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface StoredAgentIdentity extends AgentIdentity {
+  scopes: AgentScope[];
+  allowedProjectIds: string[];
+  token: string;
+  webhookSecret?: string;
+}
+
+export interface WebhookDeliveryLog {
+  id: string;
+  agentId: string;
+  eventType: string;
+  targetUrl: string;
+  statusCode?: number;
+  ok: boolean;
+  error?: string;
+  createdAt: string;
+}
+
+export class RossyStore {
+  readonly db: DatabaseSync;
+
+  constructor(dbPath: string = ":memory:") {
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.migrate();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        slug TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_accounts (
+        member_id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        workspace_role TEXT NOT NULL DEFAULT 'member',
+        github_login TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        id TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        device_label TEXT,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_invites (
+        code TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        project_ids_json TEXT NOT NULL DEFAULT '[]',
+        max_uses INTEGER NOT NULL DEFAULT 10,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        created_by_member_id TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS project_groups (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT 'terracotta',
+        member_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_by_member_id TEXT NOT NULL,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'ws_default',
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        default_track TEXT NOT NULL,
+        max_auto_hops INTEGER NOT NULL DEFAULT 2,
+        repo_urls_json TEXT NOT NULL DEFAULT '[]',
+        admin_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        member_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS members (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        email TEXT,
+        workspace_role TEXT NOT NULL DEFAULT 'member',
+        github_login TEXT,
+        manifest_json TEXT NOT NULL,
+        default_autonomy TEXT NOT NULL,
+        created_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        owner_member_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        transport TEXT NOT NULL,
+        autonomy_cap TEXT NOT NULL,
+        presence TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '["read","triage","write_progress","write_collab","owner_private"]',
+        allowed_project_ids_json TEXT NOT NULL DEFAULT '[]',
+        revoked_at TEXT,
+        token_issued_at TEXT,
+        webhook_url TEXT,
+        webhook_secret TEXT,
+        token TEXT NOT NULL,
+        last_heartbeat_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS work_nodes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        track TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'P2',
+        parent_id TEXT,
+        linked_parent_ids_json TEXT NOT NULL DEFAULT '[]',
+        promoted_to_canvas INTEGER NOT NULL DEFAULT 0,
+        grounded_in_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        owner_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        group_visibility TEXT NOT NULL DEFAULT 'project',
+        autonomy_override TEXT,
+        artifact_refs_json TEXT NOT NULL DEFAULT '[]',
+        manual_status_override_json TEXT,
+        thread_version INTEGER NOT NULL DEFAULT 1,
+        pos_x REAL NOT NULL DEFAULT 120,
+        pos_y REAL NOT NULL DEFAULT 120,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS thread_items (
+        id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        visibility TEXT NOT NULL,
+        author_member_id TEXT NOT NULL,
+        author_agent_id TEXT,
+        approved_by_owner INTEGER NOT NULL DEFAULT 0,
+        body TEXT NOT NULL,
+        chain_depth INTEGER NOT NULL DEFAULT 0,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ownership_votes (
+        request_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        owner_member_id TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        suggested_scope TEXT,
+        reason TEXT NOT NULL,
+        submitted_at TEXT NOT NULL,
+        PRIMARY KEY (request_id, agent_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS unified_elicitations (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        node_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        question TEXT NOT NULL,
+        candidates_json TEXT NOT NULL,
+        offline_hints_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        resolved_by_member_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS private_drafts (
+        id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        request_id TEXT,
+        owner_member_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        completion_percent REAL,
+        confidence REAL NOT NULL,
+        evidence_json TEXT NOT NULL,
+        questions_json TEXT NOT NULL,
+        proposed_reply_body TEXT,
+        marks_node_complete INTEGER NOT NULL DEFAULT 0,
+        proposed_requests_json TEXT NOT NULL,
+        risk_flags_json TEXT NOT NULL,
+        base_thread_version INTEGER NOT NULL,
+        chain_depth INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS worktree_snapshots (
+        agent_id TEXT NOT NULL,
+        owner_member_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        repo_name TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        changed_files_json TEXT NOT NULL,
+        latest_commit TEXT,
+        test_status TEXT NOT NULL,
+        github_pr_json TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, repo_name, branch)
+      );
+
+      CREATE TABLE IF NOT EXISTS webhook_deliveries (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        target_url TEXT NOT NULL,
+        status_code INTEGER,
+        ok INTEGER NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        method TEXT NOT NULL,
+        target TEXT NOT NULL,
+        project_id TEXT,
+        node_id TEXT,
+        status TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        duration_ms REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    // Backward-compatible schema evolution for existing SQLite databases.
+    this.ensureColumn("projects", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
+    this.ensureColumn("projects", "admin_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("members", "email", "TEXT");
+    this.ensureColumn("members", "workspace_role", "TEXT NOT NULL DEFAULT 'member'");
+    this.ensureColumn("members", "github_login", "TEXT");
+    this.ensureColumn("members", "created_at", "TEXT");
+    this.ensureColumn("work_nodes", "priority", "TEXT NOT NULL DEFAULT 'P2'");
+    this.ensureColumn("work_nodes", "linked_parent_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "promoted_to_canvas", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("work_nodes", "grounded_in_event_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "group_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "group_visibility", "TEXT NOT NULL DEFAULT 'project'");
+    this.ensureColumn("worktree_snapshots", "github_pr_json", "TEXT");
+    this.ensureColumn(
+      "agents",
+      "scopes_json",
+      `TEXT NOT NULL DEFAULT '${JSON.stringify(DEFAULT_AGENT_SCOPES)}'`,
+    );
+    this.ensureColumn("agents", "allowed_project_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("agents", "revoked_at", "TEXT");
+    this.ensureColumn("agents", "token_issued_at", "TEXT");
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all() as Array<Record<string, unknown>>;
+    if (!cols.some((c) => String(c.name) === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  // ---- Workspaces ----
+
+  listWorkspaces(): Workspace[] {
+    const rows = this.db
+      .prepare("SELECT * FROM workspaces ORDER BY created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      slug: String(r.slug),
+      description: String(r.description ?? ""),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  getWorkspace(id: string): Workspace | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      slug: String(r.slug),
+      description: String(r.description ?? ""),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  upsertWorkspace(ws: Workspace): void {
+    this.db
+      .prepare(
+        `INSERT INTO workspaces (id, name, slug, description, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           slug = excluded.slug,
+           description = excluded.description`,
+      )
+      .run(ws.id, ws.name, ws.slug, ws.description, ws.createdAt);
+  }
+
+  // ---- Projects ----
+
+  private mapProject(r: Record<string, unknown>): Project {
+    return {
+      id: String(r.id),
+      workspaceId: r.workspace_id ? String(r.workspace_id) : "ws_default",
+      name: String(r.name),
+      description: String(r.description),
+      defaultTrack: r.default_track as ProjectTrack,
+      maxAutoHops: Number(r.max_auto_hops),
+      repoUrls: JSON.parse(String(r.repo_urls_json)) as string[],
+      adminMemberIds: r.admin_member_ids_json
+        ? (JSON.parse(String(r.admin_member_ids_json)) as string[])
+        : [],
+      memberIds: r.member_ids_json
+        ? (JSON.parse(String(r.member_ids_json)) as string[])
+        : [],
+      createdAt: String(r.created_at),
+    };
+  }
+
+  listProjects(): Project[] {
+    const rows = this.db
+      .prepare("SELECT * FROM projects ORDER BY created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProject(r));
+  }
+
+  getProject(id: string): Project | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM projects WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapProject(r) : undefined;
+  }
+
+  upsertProject(project: Project): void {
+    this.db
+      .prepare(
+        `INSERT INTO projects (
+           id, workspace_id, name, description, default_track, max_auto_hops,
+           repo_urls_json, admin_member_ids_json, member_ids_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           workspace_id = excluded.workspace_id,
+           name = excluded.name,
+           description = excluded.description,
+           default_track = excluded.default_track,
+           max_auto_hops = excluded.max_auto_hops,
+           repo_urls_json = excluded.repo_urls_json,
+           admin_member_ids_json = excluded.admin_member_ids_json,
+           member_ids_json = excluded.member_ids_json`,
+      )
+      .run(
+        project.id,
+        project.workspaceId ?? "ws_default",
+        project.name,
+        project.description,
+        project.defaultTrack,
+        project.maxAutoHops,
+        JSON.stringify(project.repoUrls),
+        JSON.stringify(project.adminMemberIds ?? []),
+        JSON.stringify(project.memberIds ?? []),
+        project.createdAt,
+      );
+  }
+
+  // ---- Members ----
+
+  private mapMember(r: Record<string, unknown>): Member {
+    return {
+      id: String(r.id),
+      displayName: String(r.display_name),
+      ...(r.email ? { email: String(r.email) } : {}),
+      workspaceRole: (r.workspace_role ? String(r.workspace_role) : "member") as WorkspaceRole,
+      ...(r.github_login ? { githubLogin: String(r.github_login) } : {}),
+      manifest: JSON.parse(String(r.manifest_json)),
+      defaultAutonomy: r.default_autonomy as AutonomyLevel,
+      ...(r.created_at ? { createdAt: String(r.created_at) } : {}),
+    };
+  }
+
+  listMembers(): Member[] {
+    const rows = this.db
+      .prepare("SELECT * FROM members ORDER BY id ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMember(r));
+  }
+
+  getMember(id: string): Member | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM members WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapMember(r) : undefined;
+  }
+
+  upsertMember(member: Member): void {
+    this.db
+      .prepare(
+        `INSERT INTO members (
+           id, display_name, email, workspace_role, github_login,
+           manifest_json, default_autonomy, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           display_name = excluded.display_name,
+           email = COALESCE(excluded.email, members.email),
+           workspace_role = COALESCE(excluded.workspace_role, members.workspace_role),
+           github_login = COALESCE(excluded.github_login, members.github_login),
+           manifest_json = excluded.manifest_json,
+           default_autonomy = excluded.default_autonomy`,
+      )
+      .run(
+        member.id,
+        member.displayName,
+        member.email ?? null,
+        member.workspaceRole ?? "member",
+        member.githubLogin ?? null,
+        JSON.stringify(member.manifest),
+        member.defaultAutonomy,
+        member.createdAt ?? new Date().toISOString(),
+      );
+  }
+
+  // ---- User Accounts, Sessions & Workspace Invites ----
+
+  private mapUserAccount(r: Record<string, unknown>): StoredUserAccount {
+    return {
+      memberId: String(r.member_id),
+      email: String(r.email),
+      passwordHash: String(r.password_hash),
+      workspaceId: String(r.workspace_id),
+      workspaceRole: (r.workspace_role ? String(r.workspace_role) : "member") as WorkspaceRole,
+      ...(r.github_login ? { githubLogin: String(r.github_login) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listUserAccounts(): StoredUserAccount[] {
+    const rows = this.db
+      .prepare("SELECT * FROM user_accounts ORDER BY created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapUserAccount(r));
+  }
+
+  countUserAccounts(): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM user_accounts")
+      .get() as Record<string, unknown>;
+    return Number(r.cnt ?? 0);
+  }
+
+  getUserAccountByEmail(email: string): StoredUserAccount | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM user_accounts WHERE lower(email) = lower(?)")
+      .get(email.trim()) as Record<string, unknown> | undefined;
+    return r ? this.mapUserAccount(r) : undefined;
+  }
+
+  getUserAccountByMemberId(memberId: string): StoredUserAccount | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM user_accounts WHERE member_id = ?")
+      .get(memberId) as Record<string, unknown> | undefined;
+    return r ? this.mapUserAccount(r) : undefined;
+  }
+
+  upsertUserAccount(account: StoredUserAccount): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_accounts (
+           member_id, email, password_hash, workspace_id, workspace_role,
+           github_login, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(member_id) DO UPDATE SET
+           email = excluded.email,
+           password_hash = excluded.password_hash,
+           workspace_id = excluded.workspace_id,
+           workspace_role = excluded.workspace_role,
+           github_login = excluded.github_login,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        account.memberId,
+        account.email,
+        account.passwordHash,
+        account.workspaceId,
+        account.workspaceRole,
+        account.githubLogin ?? null,
+        account.createdAt,
+        account.updatedAt,
+      );
+  }
+
+  private mapUserSession(r: Record<string, unknown>): StoredUserSession {
+    return {
+      id: String(r.id),
+      memberId: String(r.member_id),
+      workspaceId: String(r.workspace_id),
+      tokenHash: String(r.token_hash),
+      ...(r.device_label ? { deviceLabel: String(r.device_label) } : {}),
+      expiresAt: String(r.expires_at),
+      ...(r.revoked_at ? { revokedAt: String(r.revoked_at) } : {}),
+      createdAt: String(r.created_at),
+      lastUsedAt: String(r.last_used_at),
+    };
+  }
+
+  insertUserSession(session: StoredUserSession): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_sessions (
+           id, member_id, workspace_id, token_hash, device_label,
+           expires_at, revoked_at, created_at, last_used_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        session.id,
+        session.memberId,
+        session.workspaceId,
+        session.tokenHash,
+        session.deviceLabel ?? null,
+        session.expiresAt,
+        session.revokedAt ?? null,
+        session.createdAt,
+        session.lastUsedAt,
+      );
+  }
+
+  getActiveSessionByTokenHash(tokenHash: string): StoredUserSession | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM user_sessions WHERE token_hash = ? AND revoked_at IS NULL")
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    const session = this.mapUserSession(r);
+    if (Date.parse(session.expiresAt) <= Date.now()) {
+      return undefined;
+    }
+    return session;
+  }
+
+  touchUserSession(sessionId: string, nowIso: string): void {
+    this.db
+      .prepare("UPDATE user_sessions SET last_used_at = ? WHERE id = ?")
+      .run(nowIso, sessionId);
+  }
+
+  revokeUserSession(sessionId: string, nowIso: string): void {
+    this.db
+      .prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ?")
+      .run(nowIso, sessionId);
+  }
+
+  countActiveSessionsForMember(memberId: string): number {
+    const r = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM user_sessions WHERE member_id = ? AND revoked_at IS NULL AND expires_at > ?",
+      )
+      .get(memberId, new Date().toISOString()) as Record<string, unknown>;
+    return Number(r.cnt ?? 0);
+  }
+
+  private mapInvite(r: Record<string, unknown>): WorkspaceInvite {
+    return {
+      code: String(r.code),
+      workspaceId: String(r.workspace_id),
+      role: (r.role ? String(r.role) : "member") as WorkspaceRole,
+      projectIds: r.project_ids_json ? (JSON.parse(String(r.project_ids_json)) as string[]) : [],
+      maxUses: Number(r.max_uses),
+      usedCount: Number(r.used_count),
+      expiresAt: String(r.expires_at),
+      createdByMemberId: String(r.created_by_member_id),
+      ...(r.revoked_at ? { revokedAt: String(r.revoked_at) } : {}),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  listInvites(workspaceId?: string): WorkspaceInvite[] {
+    const rows = (
+      workspaceId
+        ? this.db
+            .prepare("SELECT * FROM workspace_invites WHERE workspace_id = ? ORDER BY created_at DESC")
+            .all(workspaceId)
+        : this.db.prepare("SELECT * FROM workspace_invites ORDER BY created_at DESC").all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapInvite(r));
+  }
+
+  getInvite(code: string): WorkspaceInvite | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM workspace_invites WHERE upper(code) = upper(?)")
+      .get(code.trim()) as Record<string, unknown> | undefined;
+    return r ? this.mapInvite(r) : undefined;
+  }
+
+  upsertInvite(invite: WorkspaceInvite): void {
+    this.db
+      .prepare(
+        `INSERT INTO workspace_invites (
+           code, workspace_id, role, project_ids_json, max_uses, used_count,
+           expires_at, created_by_member_id, revoked_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(code) DO UPDATE SET
+           role = excluded.role,
+           project_ids_json = excluded.project_ids_json,
+           max_uses = excluded.max_uses,
+           used_count = excluded.used_count,
+           expires_at = excluded.expires_at,
+           revoked_at = excluded.revoked_at`,
+      )
+      .run(
+        invite.code,
+        invite.workspaceId,
+        invite.role,
+        JSON.stringify(invite.projectIds ?? []),
+        invite.maxUses,
+        invite.usedCount,
+        invite.expiresAt,
+        invite.createdByMemberId,
+        invite.revokedAt ?? null,
+        invite.createdAt,
+      );
+  }
+
+  // ---- Project Peer Collaboration Groups ----
+
+  private mapGroup(r: Record<string, unknown>): ProjectGroup {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      name: String(r.name),
+      description: String(r.description ?? ""),
+      color: (r.color ? String(r.color) : "terracotta") as GroupColor,
+      memberIds: r.member_ids_json ? (JSON.parse(String(r.member_ids_json)) as string[]) : [],
+      createdByMemberId: String(r.created_by_member_id),
+      ...(r.archived_at ? { archivedAt: String(r.archived_at) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listGroupsForProject(projectId: string, includeArchived = false): ProjectGroup[] {
+    const rows = (
+      includeArchived
+        ? this.db
+            .prepare("SELECT * FROM project_groups WHERE project_id = ? ORDER BY created_at ASC")
+            .all(projectId)
+        : this.db
+            .prepare(
+              "SELECT * FROM project_groups WHERE project_id = ? AND archived_at IS NULL ORDER BY created_at ASC",
+            )
+            .all(projectId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapGroup(r));
+  }
+
+  getGroup(id: string): ProjectGroup | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM project_groups WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapGroup(r) : undefined;
+  }
+
+  upsertGroup(group: ProjectGroup): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_groups (
+           id, project_id, name, description, color, member_ids_json,
+           created_by_member_id, archived_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           color = excluded.color,
+           member_ids_json = excluded.member_ids_json,
+           archived_at = excluded.archived_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        group.id,
+        group.projectId,
+        group.name,
+        group.description,
+        group.color,
+        JSON.stringify(Array.from(new Set(group.memberIds))),
+        group.createdByMemberId,
+        group.archivedAt ?? null,
+        group.createdAt,
+        group.updatedAt,
+      );
+  }
+
+  // ---- Agents ----
+
+  private mapAgent(r: Record<string, unknown>): StoredAgentIdentity {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      ownerMemberId: String(r.owner_member_id),
+      kind: r.kind as AgentIdentity["kind"],
+      transport: r.transport as AgentIdentity["transport"],
+      autonomyCap: r.autonomy_cap as AutonomyLevel,
+      presence: r.presence as AgentIdentity["presence"],
+      scopes: r.scopes_json
+        ? (JSON.parse(String(r.scopes_json)) as AgentScope[])
+        : [...DEFAULT_AGENT_SCOPES],
+      allowedProjectIds: r.allowed_project_ids_json
+        ? (JSON.parse(String(r.allowed_project_ids_json)) as string[])
+        : [],
+      ...(r.revoked_at ? { revokedAt: String(r.revoked_at) } : {}),
+      ...(r.token_issued_at ? { tokenIssuedAt: String(r.token_issued_at) } : {}),
+      ...(r.webhook_url ? { webhookUrl: String(r.webhook_url) } : {}),
+      ...(r.webhook_secret ? { webhookSecret: String(r.webhook_secret) } : {}),
+      ...(r.last_heartbeat_at ? { lastHeartbeatAt: String(r.last_heartbeat_at) } : {}),
+      token: String(r.token),
+    };
+  }
+
+  listAgents(): StoredAgentIdentity[] {
+    const rows = this.db
+      .prepare("SELECT * FROM agents ORDER BY id ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgent(r));
+  }
+
+  getAgent(id: string): StoredAgentIdentity | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM agents WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapAgent(r) : undefined;
+  }
+
+  getAgentByToken(token: string): StoredAgentIdentity | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM agents WHERE token = ?")
+      .get(token) as Record<string, unknown> | undefined;
+    return r ? this.mapAgent(r) : undefined;
+  }
+
+  upsertAgent(agent: StoredAgentIdentity): void {
+    this.db
+      .prepare(
+        `INSERT INTO agents (
+           id, name, owner_member_id, kind, transport, autonomy_cap, presence,
+           scopes_json, allowed_project_ids_json, revoked_at, token_issued_at,
+           webhook_url, webhook_secret, token, last_heartbeat_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           owner_member_id = excluded.owner_member_id,
+           kind = excluded.kind,
+           transport = excluded.transport,
+           autonomy_cap = excluded.autonomy_cap,
+           presence = excluded.presence,
+           scopes_json = excluded.scopes_json,
+           allowed_project_ids_json = excluded.allowed_project_ids_json,
+           revoked_at = excluded.revoked_at,
+           token_issued_at = excluded.token_issued_at,
+           webhook_url = excluded.webhook_url,
+           webhook_secret = excluded.webhook_secret,
+           token = excluded.token,
+           last_heartbeat_at = excluded.last_heartbeat_at`,
+      )
+      .run(
+        agent.id,
+        agent.name,
+        agent.ownerMemberId,
+        agent.kind,
+        agent.transport,
+        agent.autonomyCap,
+        agent.presence,
+        JSON.stringify(agent.scopes ?? DEFAULT_AGENT_SCOPES),
+        JSON.stringify(agent.allowedProjectIds ?? []),
+        agent.revokedAt ?? null,
+        agent.tokenIssuedAt ?? null,
+        agent.webhookUrl ?? null,
+        agent.webhookSecret ?? null,
+        agent.token,
+        agent.lastHeartbeatAt ?? null,
+      );
+  }
+
+  // ---- WorkNodes ----
+
+  private mapNode(r: Record<string, unknown>): StoredWorkNode {
+    const manualOverride = r.manual_status_override_json
+      ? (JSON.parse(String(r.manual_status_override_json)) as ManualStatusOverride)
+      : undefined;
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      description: String(r.description),
+      track: r.track as ProjectTrack,
+      priority: (r.priority ? String(r.priority) : "P2") as PriorityLevel,
+      ...(r.parent_id ? { parentId: String(r.parent_id) } : {}),
+      linkedParentIds: r.linked_parent_ids_json
+        ? (JSON.parse(String(r.linked_parent_ids_json)) as string[])
+        : [],
+      promotedToCanvas: Boolean(r.promoted_to_canvas),
+      groundedInEventIds: r.grounded_in_event_ids_json
+        ? (JSON.parse(String(r.grounded_in_event_ids_json)) as string[])
+        : [],
+      dependsOn: JSON.parse(String(r.depends_on_json)) as string[],
+      ownerMemberIds: JSON.parse(String(r.owner_member_ids_json)) as string[],
+      groupIds: r.group_ids_json ? (JSON.parse(String(r.group_ids_json)) as string[]) : [],
+      groupVisibility: (r.group_visibility ? String(r.group_visibility) : "project") as NodeGroupVisibility,
+      ...(r.autonomy_override
+        ? { autonomyOverride: r.autonomy_override as AutonomyLevel }
+        : {}),
+      artifactRefs: JSON.parse(String(r.artifact_refs_json)) as ArtifactRef[],
+      ...(manualOverride ? { manualStatusOverride: manualOverride } : {}),
+      threadVersion: Number(r.thread_version),
+      posX: Number(r.pos_x),
+      posY: Number(r.pos_y),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listNodes(projectId: string): StoredWorkNode[] {
+    const rows = this.db
+      .prepare("SELECT * FROM work_nodes WHERE project_id = ? ORDER BY created_at ASC")
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapNode(r));
+  }
+
+  getNode(id: string): StoredWorkNode | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM work_nodes WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapNode(r) : undefined;
+  }
+
+  upsertNode(node: StoredWorkNode): void {
+    this.db
+      .prepare(
+        `INSERT INTO work_nodes (
+           id, project_id, title, description, track, priority, parent_id,
+           linked_parent_ids_json, promoted_to_canvas, grounded_in_event_ids_json,
+           depends_on_json, owner_member_ids_json, group_ids_json, group_visibility, autonomy_override, artifact_refs_json,
+           manual_status_override_json, thread_version, pos_x, pos_y, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           description = excluded.description,
+           track = excluded.track,
+           priority = excluded.priority,
+           parent_id = excluded.parent_id,
+           linked_parent_ids_json = excluded.linked_parent_ids_json,
+           promoted_to_canvas = excluded.promoted_to_canvas,
+           grounded_in_event_ids_json = excluded.grounded_in_event_ids_json,
+           depends_on_json = excluded.depends_on_json,
+           owner_member_ids_json = excluded.owner_member_ids_json,
+           group_ids_json = excluded.group_ids_json,
+           group_visibility = excluded.group_visibility,
+           autonomy_override = excluded.autonomy_override,
+           artifact_refs_json = excluded.artifact_refs_json,
+           manual_status_override_json = excluded.manual_status_override_json,
+           thread_version = excluded.thread_version,
+           pos_x = excluded.pos_x,
+           pos_y = excluded.pos_y,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        node.id,
+        node.projectId,
+        node.title,
+        node.description,
+        node.track,
+        node.priority ?? "P2",
+        node.parentId ?? null,
+        JSON.stringify(node.linkedParentIds ?? []),
+        node.promotedToCanvas ? 1 : 0,
+        JSON.stringify(node.groundedInEventIds ?? []),
+        JSON.stringify(node.dependsOn),
+        JSON.stringify(node.ownerMemberIds),
+        JSON.stringify(node.groupIds ?? []),
+        node.groupVisibility ?? "project",
+        node.autonomyOverride ?? null,
+        JSON.stringify(node.artifactRefs),
+        node.manualStatusOverride ? JSON.stringify(node.manualStatusOverride) : null,
+        node.threadVersion,
+        node.posX,
+        node.posY,
+        node.createdAt,
+        node.updatedAt,
+      );
+  }
+
+  bumpThreadVersion(nodeId: string, nowIso: string): number {
+    this.db
+      .prepare(
+        "UPDATE work_nodes SET thread_version = thread_version + 1, updated_at = ? WHERE id = ?",
+      )
+      .run(nowIso, nodeId);
+    const updated = this.getNode(nodeId);
+    return updated?.threadVersion ?? 1;
+  }
+
+  // ---- ThreadItems ----
+
+  private mapThreadItem(r: Record<string, unknown>): ThreadItem {
+    const payload = JSON.parse(String(r.payload_json)) as Record<string, unknown>;
+    return {
+      id: String(r.id),
+      nodeId: String(r.node_id),
+      kind: r.kind as ThreadItem["kind"],
+      visibility: r.visibility as ThreadItem["visibility"],
+      authorMemberId: String(r.author_member_id),
+      ...(r.author_agent_id ? { authorAgentId: String(r.author_agent_id) } : {}),
+      approvedByOwner: Boolean(r.approved_by_owner),
+      body: String(r.body),
+      chainDepth: Number(r.chain_depth),
+      idempotencyKey: String(r.idempotency_key),
+      ...(payload.request ? { request: payload.request as ThreadItem["request"] } : {}),
+      ...(payload.reply ? { reply: payload.reply as ThreadItem["reply"] } : {}),
+      ...(payload.progress ? { progress: payload.progress as ThreadItem["progress"] } : {}),
+      ...(payload.claim ? { claim: payload.claim as ThreadItem["claim"] } : {}),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  listThreadItemsForProject(projectId: string): ThreadItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ti.* FROM thread_items ti
+         JOIN work_nodes wn ON wn.id = ti.node_id
+         WHERE wn.project_id = ?
+         ORDER BY ti.created_at ASC, ti.rowid ASC`,
+      )
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapThreadItem(r));
+  }
+
+  listThreadItemsForNode(nodeId: string): ThreadItem[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM thread_items WHERE node_id = ? ORDER BY created_at ASC, rowid ASC",
+      )
+      .all(nodeId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapThreadItem(r));
+  }
+
+  getThreadItemByIdempotencyKey(key: string): ThreadItem | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM thread_items WHERE idempotency_key = ?")
+      .get(key) as Record<string, unknown> | undefined;
+    return r ? this.mapThreadItem(r) : undefined;
+  }
+
+  findRequestThreadItem(requestId: string): ThreadItem | undefined {
+    const rows = this.db
+      .prepare("SELECT * FROM thread_items WHERE kind = 'request'")
+      .all() as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      const mapped = this.mapThreadItem(r);
+      if (mapped.request?.requestId === requestId) {
+        return mapped;
+      }
+    }
+    return undefined;
+  }
+
+  insertThreadItem(item: ThreadItem): void {
+    const payload: Record<string, unknown> = {};
+    if (item.request) payload.request = item.request;
+    if (item.reply) payload.reply = item.reply;
+    if (item.progress) payload.progress = item.progress;
+    if (item.claim) payload.claim = item.claim;
+
+    this.db
+      .prepare(
+        `INSERT INTO thread_items (
+           id, node_id, kind, visibility, author_member_id, author_agent_id,
+           approved_by_owner, body, chain_depth, idempotency_key, payload_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        item.id,
+        item.nodeId,
+        item.kind,
+        item.visibility,
+        item.authorMemberId,
+        item.authorAgentId ?? null,
+        item.approvedByOwner ? 1 : 0,
+        item.body,
+        item.chainDepth,
+        item.idempotencyKey,
+        JSON.stringify(payload),
+        item.createdAt,
+      );
+  }
+
+  updateRequestStatus(
+    requestId: string,
+    status: "open" | "triaging" | "assigned" | "resolved",
+    targetMemberIds?: string[],
+  ): void {
+    const existing = this.findRequestThreadItem(requestId);
+    if (!existing || !existing.request) return;
+    const nextRequest = {
+      ...existing.request,
+      status,
+      ...(targetMemberIds ? { targetMemberIds } : {}),
+    };
+    this.db
+      .prepare("UPDATE thread_items SET payload_json = ? WHERE id = ?")
+      .run(JSON.stringify({ request: nextRequest }), existing.id);
+  }
+
+  // ---- Ownership Votes ----
+
+  upsertOwnershipVote(vote: OwnershipVote): void {
+    this.db
+      .prepare(
+        `INSERT INTO ownership_votes (
+           request_id, agent_id, owner_member_id, verdict, confidence, suggested_scope, reason, submitted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(request_id, agent_id) DO UPDATE SET
+           verdict = excluded.verdict,
+           confidence = excluded.confidence,
+           suggested_scope = excluded.suggested_scope,
+           reason = excluded.reason,
+           submitted_at = excluded.submitted_at`,
+      )
+      .run(
+        vote.requestId,
+        vote.agentId,
+        vote.ownerMemberId,
+        vote.verdict,
+        vote.confidence,
+        vote.suggestedScope ?? null,
+        vote.reason,
+        vote.submittedAt,
+      );
+  }
+
+  listOwnershipVotes(requestId: string): OwnershipVote[] {
+    const rows = this.db
+      .prepare("SELECT * FROM ownership_votes WHERE request_id = ? ORDER BY submitted_at ASC")
+      .all(requestId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      requestId: String(r.request_id),
+      agentId: String(r.agent_id),
+      ownerMemberId: String(r.owner_member_id),
+      verdict: r.verdict as OwnershipVote["verdict"],
+      confidence: Number(r.confidence),
+      ...(r.suggested_scope ? { suggestedScope: String(r.suggested_scope) } : {}),
+      reason: String(r.reason),
+      submittedAt: String(r.submitted_at),
+    }));
+  }
+
+  // ---- Unified Elicitations ----
+
+  private mapElicitation(r: Record<string, unknown>): UnifiedElicitation {
+    return {
+      id: String(r.id),
+      requestId: String(r.request_id),
+      nodeId: String(r.node_id),
+      mode: r.mode as UnifiedElicitation["mode"],
+      question: String(r.question),
+      candidates: JSON.parse(String(r.candidates_json)),
+      offlineHints: JSON.parse(String(r.offline_hints_json)),
+      status: r.status as UnifiedElicitation["status"],
+      ...(r.resolved_by_member_id
+        ? { resolvedByMemberId: String(r.resolved_by_member_id) }
+        : {}),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  upsertElicitation(el: UnifiedElicitation): void {
+    this.db
+      .prepare(
+        `INSERT INTO unified_elicitations (
+           id, request_id, node_id, mode, question, candidates_json, offline_hints_json,
+           status, resolved_by_member_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(request_id) DO UPDATE SET
+           mode = excluded.mode,
+           question = excluded.question,
+           candidates_json = excluded.candidates_json,
+           offline_hints_json = excluded.offline_hints_json,
+           status = excluded.status,
+           resolved_by_member_id = excluded.resolved_by_member_id`,
+      )
+      .run(
+        el.id,
+        el.requestId,
+        el.nodeId,
+        el.mode,
+        el.question,
+        JSON.stringify(el.candidates),
+        JSON.stringify(el.offlineHints),
+        el.status,
+        el.resolvedByMemberId ?? null,
+        el.createdAt,
+      );
+  }
+
+  getElicitation(id: string): UnifiedElicitation | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM unified_elicitations WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapElicitation(r) : undefined;
+  }
+
+  listElicitationsForProject(projectId: string): UnifiedElicitation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ue.* FROM unified_elicitations ue
+         JOIN work_nodes wn ON wn.id = ue.node_id
+         WHERE wn.project_id = ?
+         ORDER BY ue.created_at DESC`,
+      )
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapElicitation(r));
+  }
+
+  // ---- Private Drafts (Strictly Owner Scoped!) ----
+
+  private mapDraft(r: Record<string, unknown>): PrivateDraft {
+    return {
+      id: String(r.id),
+      nodeId: String(r.node_id),
+      ...(r.request_id ? { requestId: String(r.request_id) } : {}),
+      ownerMemberId: String(r.owner_member_id),
+      agentId: String(r.agent_id),
+      actionType: r.action_type as PrivateDraft["actionType"],
+      ...(r.completion_percent !== null && r.completion_percent !== undefined
+        ? { completionPercent: Number(r.completion_percent) }
+        : {}),
+      confidence: Number(r.confidence),
+      evidence: JSON.parse(String(r.evidence_json)),
+      questionsForOwner: JSON.parse(String(r.questions_json)),
+      ...(r.proposed_reply_body
+        ? { proposedReplyBody: String(r.proposed_reply_body) }
+        : {}),
+      marksNodeComplete: Boolean(r.marks_node_complete),
+      proposedRequests: JSON.parse(String(r.proposed_requests_json)),
+      riskFlags: JSON.parse(String(r.risk_flags_json)),
+      baseThreadVersion: Number(r.base_thread_version),
+      chainDepth: Number(r.chain_depth),
+      status: r.status as PrivateDraft["status"],
+      createdAt: String(r.created_at),
+    };
+  }
+
+  upsertDraft(draft: PrivateDraft): void {
+    this.db
+      .prepare(
+        `INSERT INTO private_drafts (
+           id, node_id, request_id, owner_member_id, agent_id, action_type,
+           completion_percent, confidence, evidence_json, questions_json,
+           proposed_reply_body, marks_node_complete, proposed_requests_json,
+           risk_flags_json, base_thread_version, chain_depth, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           proposed_reply_body = excluded.proposed_reply_body,
+           proposed_requests_json = excluded.proposed_requests_json,
+           status = excluded.status`,
+      )
+      .run(
+        draft.id,
+        draft.nodeId,
+        draft.requestId ?? null,
+        draft.ownerMemberId,
+        draft.agentId,
+        draft.actionType,
+        draft.completionPercent ?? null,
+        draft.confidence,
+        JSON.stringify(draft.evidence),
+        JSON.stringify(draft.questionsForOwner),
+        draft.proposedReplyBody ?? null,
+        draft.marksNodeComplete ? 1 : 0,
+        JSON.stringify(draft.proposedRequests),
+        JSON.stringify(draft.riskFlags),
+        draft.baseThreadVersion,
+        draft.chainDepth,
+        draft.status,
+        draft.createdAt,
+      );
+  }
+
+  getDraft(id: string): PrivateDraft | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM private_drafts WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapDraft(r) : undefined;
+  }
+
+  /** Used ONLY internally by status derivation (counts pending drafts without exposing private text). */
+  listAllDraftsForProjectInternal(projectId: string): PrivateDraft[] {
+    const rows = this.db
+      .prepare(
+        `SELECT pd.* FROM private_drafts pd
+         JOIN work_nodes wn ON wn.id = pd.node_id
+         WHERE wn.project_id = ?
+         ORDER BY pd.created_at DESC`,
+      )
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapDraft(r));
+  }
+
+  /** Strict owner-scoped draft reader for API & UI responses. */
+  listOwnerDrafts(projectId: string, ownerMemberId: string): PrivateDraft[] {
+    const rows = this.db
+      .prepare(
+        `SELECT pd.* FROM private_drafts pd
+         JOIN work_nodes wn ON wn.id = pd.node_id
+         WHERE wn.project_id = ? AND pd.owner_member_id = ?
+         ORDER BY pd.created_at DESC`,
+      )
+      .all(projectId, ownerMemberId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapDraft(r));
+  }
+
+  // ---- Worktrees ----
+
+  upsertWorktree(wt: WorktreeSnapshot): void {
+    this.db
+      .prepare(
+        `INSERT INTO worktree_snapshots (
+           agent_id, owner_member_id, node_id, repo_name, branch, worktree_path,
+           changed_files_json, latest_commit, test_status, github_pr_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id, repo_name, branch) DO UPDATE SET
+           node_id = excluded.node_id,
+           worktree_path = excluded.worktree_path,
+           changed_files_json = excluded.changed_files_json,
+           latest_commit = excluded.latest_commit,
+           test_status = excluded.test_status,
+           github_pr_json = COALESCE(excluded.github_pr_json, worktree_snapshots.github_pr_json),
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        wt.agentId,
+        wt.ownerMemberId,
+        wt.nodeId,
+        wt.repoName,
+        wt.branch,
+        wt.worktreePath,
+        JSON.stringify(wt.changedFiles),
+        wt.latestCommit ?? null,
+        wt.testStatus,
+        wt.githubPr ? JSON.stringify(wt.githubPr) : null,
+        wt.updatedAt,
+      );
+  }
+
+  listWorktreesForProject(projectId: string): WorktreeSnapshot[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ws.* FROM worktree_snapshots ws
+         JOIN work_nodes wn ON wn.id = ws.node_id
+         WHERE wn.project_id = ?
+         ORDER BY ws.updated_at DESC`,
+      )
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      agentId: String(r.agent_id),
+      ownerMemberId: String(r.owner_member_id),
+      nodeId: String(r.node_id),
+      repoName: String(r.repo_name),
+      branch: String(r.branch),
+      worktreePath: String(r.worktree_path),
+      changedFiles: JSON.parse(String(r.changed_files_json)),
+      ...(r.latest_commit ? { latestCommit: String(r.latest_commit) } : {}),
+      testStatus: r.test_status as WorktreeSnapshot["testStatus"],
+      ...(r.github_pr_json
+        ? { githubPr: JSON.parse(String(r.github_pr_json)) as GitHubPrInfo }
+        : {}),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  // ---- Webhook Delivery Logs ----
+
+  insertWebhookDelivery(log: WebhookDeliveryLog): void {
+    this.db
+      .prepare(
+        `INSERT INTO webhook_deliveries (id, agent_id, event_type, target_url, status_code, ok, error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        log.id,
+        log.agentId,
+        log.eventType,
+        log.targetUrl,
+        log.statusCode ?? null,
+        log.ok ? 1 : 0,
+        log.error ?? null,
+        log.createdAt,
+      );
+  }
+
+  listRecentWebhookDeliveries(limit = 20): WebhookDeliveryLog[] {
+    const rows = this.db
+      .prepare("SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      eventType: String(r.event_type),
+      targetUrl: String(r.target_url),
+      ...(r.status_code !== null && r.status_code !== undefined
+        ? { statusCode: Number(r.status_code) }
+        : {}),
+      ok: Boolean(r.ok),
+      ...(r.error ? { error: String(r.error) } : {}),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // ---- MCP Invocation Audit Logs ----
+
+  insertAuditLog(entry: McpAuditLogEntry): void {
+    this.db
+      .prepare(
+        `INSERT INTO mcp_audit_logs (
+           id, agent_id, agent_name, member_id, method, target, project_id, node_id,
+           status, summary, duration_ms, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.id,
+        entry.agentId,
+        entry.agentName,
+        entry.memberId,
+        entry.method,
+        entry.target,
+        entry.projectId ?? null,
+        entry.nodeId ?? null,
+        entry.status,
+        entry.summary,
+        entry.durationMs,
+        entry.createdAt,
+      );
+  }
+
+  listAuditLogs(options: { agentId?: string; status?: McpAuditStatus; limit?: number } = {}): McpAuditLogEntry[] {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (options.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(options.agentId);
+    }
+    if (options.status) {
+      clauses.push("status = ?");
+      params.push(options.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM mcp_audit_logs ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      agentName: String(r.agent_name),
+      memberId: String(r.member_id),
+      method: r.method as McpAuditLogEntry["method"],
+      target: String(r.target),
+      ...(r.project_id ? { projectId: String(r.project_id) } : {}),
+      ...(r.node_id ? { nodeId: String(r.node_id) } : {}),
+      status: r.status as McpAuditStatus,
+      summary: String(r.summary),
+      durationMs: Number(r.duration_ms),
+      createdAt: String(r.created_at),
+    }));
+  }
+}

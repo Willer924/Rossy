@@ -1,0 +1,6 @@
+# Python 3.10+ recommended for LangGraph + MCP client integration
+langgraph>=0.3.0
+langchain-mcp-adapters>=0.1.0
+httpx>=0.28.0
+fastapi>=0.115.0
+uvicorn>=0.34.0

@@ -1,0 +1,552 @@
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
+}
+
+export interface McpResourceDefinition {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+}
+
+export interface McpResourceTemplateDefinition {
+  uriTemplate: string;
+  name: string;
+  description: string;
+  mimeType: string;
+}
+
+export interface McpPromptDefinition {
+  name: string;
+  description: string;
+  arguments?: Array<{
+    name: string;
+    description: string;
+    required?: boolean;
+  }>;
+}
+
+export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "rossy_list_projects_and_nodes",
+    description:
+      "List accessible Rossy projects and their Dual-Track (engineering / general) WorkNode DAG with automatically inferred statuses, priorities (P0-P3), and shared sub-node links.",
+    annotations: {
+      title: "List Projects & Workflow DAG",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: {
+          type: "string",
+          description: "Optional project ID to inspect a single project's DAG.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_read_feed",
+    description:
+      "Read incremental public comments, requests, replies, and unified elicitations using an incremental cursor and tiered context depth.",
+    annotations: {
+      title: "Read Incremental Feed",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        nodeId: { type: "string" },
+        sinceEventId: {
+          type: "string",
+          description: "Incremental cursor to avoid re-reading historical comments.",
+        },
+        detailLevel: {
+          type: "string",
+          enum: ["L0_overview", "L1_node_summary", "L2_full_thread"],
+          default: "L1_node_summary",
+        },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_get_my_inbox",
+    description:
+      "Fetch open requests, pending ownership triage items, and active blockers relevant to this Agent's human member.",
+    annotations: {
+      title: "Get Member Inbox",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        includeUnassigned: { type: "boolean", default: true },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_search_workspace",
+    description:
+      "Multi-facet search across Rossy nodes and sub-requests by keyword, priority (P0-P3 or P0_P1), member, time window (today / 7d / stale_48h), track, or inferred status.",
+    annotations: {
+      title: "Search Workspace (Multi-Facet)",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        q: { type: "string", description: "Keyword matched against titles, descriptions, and thread comments." },
+        priority: {
+          type: "string",
+          enum: ["all", "P0_P1", "P0", "P1", "P2", "P3"],
+          default: "all",
+        },
+        memberId: { type: "string" },
+        timeRange: {
+          type: "string",
+          enum: ["all", "today", "7d", "stale_48h"],
+          default: "all",
+        },
+        track: {
+          type: "string",
+          enum: ["all", "engineering", "general"],
+          default: "all",
+        },
+        status: {
+          type: "string",
+          enum: [
+            "all",
+            "blocked",
+            "needs_clarification",
+            "pending_owner_confirm",
+            "completed",
+            "active",
+            "unassigned",
+            "idle",
+          ],
+          default: "all",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_vote_ownership",
+    description:
+      "Submit a SILENT ownership assessment during Rossy's triage window. Never post ownership questions directly in public comments—always vote here so Rossy can coalesce ambiguity into ONE unified clarification card.",
+    annotations: {
+      title: "Vote on Request Ownership (Silent)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        requestId: { type: "string" },
+        verdict: {
+          type: "string",
+          enum: ["mine", "not_mine", "unsure", "partial"],
+        },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        suggestedScope: {
+          type: "string",
+          description: "Optional sub-scope when verdict is 'partial' or 'mine'.",
+        },
+        reason: { type: "string" },
+      },
+      required: ["requestId", "verdict", "confidence", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_claim_or_assign",
+    description:
+      "Claim a node for the current member, preview explainable member assignment recommendations (workflow + live Worktree + workload), assign directly, or route to silent multi-agent triage.",
+    annotations: {
+      title: "Claim, Recommend, or Assign Node",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        mode: {
+          type: "string",
+          enum: ["recommend", "claim", "assign", "triage"],
+          description: "Use 'recommend' first when ownership is unclear; 'claim' to self-claim; 'triage' to trigger team silent triage.",
+        },
+        memberIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Target member IDs when mode is 'assign'.",
+        },
+      },
+      required: ["nodeId", "mode"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_create_or_link_subrequest",
+    description:
+      "Create a grounded sub-request under a parent node OR link an existing node as a shared multi-parent DAG sub-request. Enforces Rossy's 4-layer anti-duplicate & anti-hallucination guard (pre-write semantic dedup, mandatory groundedInEventIds, depth/fan-out caps, cycle rejection).",
+    annotations: {
+      title: "Create or Shared-Link Sub-Request",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        parentNodeId: { type: "string" },
+        existingSubNodeId: {
+          type: "string",
+          description: "If set, links this existing node as a shared DAG sub-node instead of creating a duplicate.",
+        },
+        title: {
+          type: "string",
+          description: "Required when creating a new sub-request node.",
+        },
+        description: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["P0", "P1", "P2", "P3"],
+          default: "P2",
+        },
+        targetMemberIds: { type: "array", items: { type: "string" } },
+        blocking: { type: "boolean", default: false },
+        groundedInEventIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Required source thread item/event IDs proving this sub-request is grounded in real context.",
+        },
+      },
+      required: ["parentNodeId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_report_progress",
+    description:
+      "Report live progress, artifact links (general track), Git worktree telemetry, and GitHub PR / CI status (engineering track) to automatically update inferred node progress.",
+    annotations: {
+      title: "Report Progress, Worktree & GitHub PR",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        completionPercent: { type: "number", minimum: 0, maximum: 100 },
+        summary: { type: "string" },
+        blockingIssue: { type: "string" },
+        worktree: {
+          type: "object",
+          properties: {
+            repoName: { type: "string" },
+            branch: { type: "string" },
+            worktreePath: { type: "string" },
+            changedFiles: { type: "array", items: { type: "string" } },
+            latestCommit: { type: "string" },
+            testStatus: { type: "string", enum: ["unknown", "passing", "failing"] },
+            githubPr: {
+              type: "object",
+              properties: {
+                repo: { type: "string" },
+                number: { type: "integer" },
+                title: { type: "string" },
+                url: { type: "string" },
+                state: { type: "string", enum: ["OPEN", "MERGED", "CLOSED"] },
+                reviewDecision: {
+                  type: ["string", "null"],
+                  enum: ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", null],
+                },
+                ciStatus: {
+                  type: "string",
+                  enum: ["passing", "failing", "pending", "unknown"],
+                },
+                mergeable: {
+                  type: "string",
+                  enum: ["MERGEABLE", "CONFLICTING", "UNKNOWN"],
+                },
+                failingChecks: { type: "array", items: { type: "string" } },
+              },
+              required: ["repo", "number", "title", "url", "state", "ciStatus"],
+            },
+          },
+          required: ["repoName", "branch", "worktreePath", "changedFiles", "testStatus"],
+        },
+      },
+      required: ["nodeId", "completionPercent", "summary"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_submit_reply",
+    description:
+      "Submit a completion assessment & reply to a Request. Rossy's Dual-Track Autonomy Gate automatically publishes directly (L3 general track when safe & confident) or creates a private pre-flight draft asking the member first (L1/L2 engineering track, risk flags, or member questions).",
+    annotations: {
+      title: "Submit Completion Reply (Autonomy Gated)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        inReplyToRequestId: { type: "string" },
+        body: { type: "string" },
+        completionPercent: { type: "number", minimum: 0, maximum: 100 },
+        marksNodeComplete: { type: "boolean", default: false },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        evidence: { type: "array", items: { type: "string" } },
+        questionsForOwner: {
+          type: "array",
+          items: { type: "string" },
+          description: "Private questions to ask the member before posting publicly.",
+        },
+        riskFlags: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: [
+              "external_commitment",
+              "budget_or_spend",
+              "irreversible_action",
+              "policy_or_legal",
+              "cross_team_escalation",
+              "production_deploy",
+            ],
+          },
+        },
+        baseThreadVersion: { type: "integer", minimum: 0 },
+        idempotencyKey: { type: "string" },
+      },
+      required: ["nodeId", "body", "confidence", "baseThreadVersion", "idempotencyKey"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_submit_request",
+    description:
+      "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Governed by Dual-Track Autonomy Gate and Loop Guard.",
+    annotations: {
+      title: "Submit Follow-up Request",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["P0", "P1", "P2", "P3"],
+          default: "P2",
+        },
+        targetMemberIds: { type: "array", items: { type: "string" } },
+        blocking: { type: "boolean", default: false },
+        acceptanceCriteria: { type: "array", items: { type: "string" } },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        questionsForOwner: { type: "array", items: { type: "string" } },
+        riskFlags: { type: "array", items: { type: "string" } },
+        baseThreadVersion: { type: "integer", minimum: 0 },
+        idempotencyKey: { type: "string" },
+      },
+      required: ["nodeId", "title", "body", "confidence", "baseThreadVersion", "idempotencyKey"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_answer_elicitation",
+    description:
+      "Submit the member's confirmed decision to resolve an open Unified Elicitation card.",
+    annotations: {
+      title: "Resolve Unified Elicitation",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        elicitationId: { type: "string" },
+        assignedMemberIds: { type: "array", items: { type: "string" } },
+        splitPlan: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              memberId: { type: "string" },
+              scope: { type: "string" },
+            },
+            required: ["memberId", "scope"],
+          },
+        },
+        note: { type: "string" },
+      },
+      required: ["elicitationId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_check_file_conflicts",
+    description:
+      "Engineering track helper: check whether files modified in the current worktree overlap with other teammates' active worktrees.",
+    annotations: {
+      title: "Check Worktree File Conflicts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        repoName: { type: "string" },
+        changedFiles: { type: "array", items: { type: "string" } },
+      },
+      required: ["projectId", "repoName", "changedFiles"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_get_owner_drafts",
+    description:
+      "Private member tool: inspect pending pre-flight drafts awaiting confirmation from this Agent's human member.",
+    annotations: {
+      title: "Inspect Private Pre-Flight Drafts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export const ROSSY_MCP_RESOURCES: McpResourceDefinition[] = [
+  {
+    uri: "rossy://projects/overview",
+    name: "Rossy Projects L0 Overview",
+    description:
+      "Compressed rolling summary of projects, dual-track nodes, priorities, and member responsibility manifests.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "rossy://me/inbox",
+    name: "My Member Inbox & Private Drafts",
+    description:
+      "Current member's assigned queue, pending requests, open elicitations, and strictly isolated private drafts.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "rossy://engineering/worktrees",
+    name: "Live Worktrees, GitHub PRs & Conflict Advisories",
+    description:
+      "Active engineering worktree branches, linked GitHub PR CI/review status, changed file paths, and collision warnings.",
+    mimeType: "application/json",
+  },
+];
+
+export const ROSSY_MCP_RESOURCE_TEMPLATES: McpResourceTemplateDefinition[] = [
+  {
+    uriTemplate: "rossy://nodes/{nodeId}/context",
+    name: "Single Node Full Context Bundle",
+    description:
+      "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
+    mimeType: "application/json",
+  },
+];
+
+export const ROSSY_MCP_PROMPTS: McpPromptDefinition[] = [
+  {
+    name: "rossy_triage_inbox",
+    description:
+      "Inspect unassigned incoming Requests and silently submit calibrated ownership votes without spamming public comments.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Optional target project ID (defaults to primary project).",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "rossy_complete_and_handoff",
+    description:
+      "Verify acceptance criteria, check Worktree conflicts & GitHub PR CI status, and submit a dual-track completion reply (L2 private pre-flight or L3 auto-publish).",
+    arguments: [
+      {
+        name: "nodeId",
+        description: "Target WorkNode ID being completed.",
+        required: true,
+      },
+    ],
+  },
+  {
+    name: "rossy_daily_standup_brief",
+    description:
+      "Generate a concise collaboration brief covering P0/P1 blockers, items stale >48h, open elicitations, and GitHub CI failures.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Optional target project ID.",
+        required: false,
+      },
+    ],
+  },
+];

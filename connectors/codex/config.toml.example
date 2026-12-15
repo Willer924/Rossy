@@ -1,0 +1,14 @@
+# 将以下配置合并到 ~/.codex/config.toml
+# 后续 Rossy 桌面端会提供「一键写入配置」，无需手动修改。
+
+[mcp_servers.rossy]
+command = "node"
+args = ["/Users/willer/special/Rossy/packages/mcp-server/src/index.ts"]
+
+[mcp_servers.rossy.env]
+ROSSY_SERVER_URL = "http://localhost:4310"
+ROSSY_AGENT_ID = "ag_my_codex"
+ROSSY_AGENT_TOKEN = "replace-with-scoped-agent-token"
+
+# 提示：Tier-1 后台无头研判时，Rossy 桌面守护进程可直接调用：
+# codex exec "请使用 rossy_read_feed 查看 Request <id> 并调用 rossy_vote_ownership 完成静默归属投票"

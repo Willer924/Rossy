@@ -1,0 +1,12 @@
+{$ROSSY_DOMAIN} {
+	encode zstd gzip
+
+	# SSE & Streamable HTTP MCP require immediate flushing (zero response buffering)
+	reverse_proxy rossy:4310 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

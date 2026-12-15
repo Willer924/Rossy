@@ -1,0 +1,460 @@
+export type ProjectTrack = "engineering" | "general";
+
+export type PriorityLevel = "P0" | "P1" | "P2" | "P3";
+
+export type WorkspaceRole = "admin" | "member";
+
+export type GroupColor =
+  | "terracotta"
+  | "sage"
+  | "ochre"
+  | "slate"
+  | "plum"
+  | "stone";
+
+export type NodeGroupVisibility = "project" | "group_only";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface ProjectGroup {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string;
+  color: GroupColor;
+  memberIds: string[];
+  createdByMemberId: string;
+  archivedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceInvite {
+  code: string;
+  workspaceId: string;
+  role: WorkspaceRole;
+  projectIds: string[];
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  createdByMemberId: string;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+export interface AuthenticatedUser {
+  member: Member;
+  workspace: Workspace;
+  authMode: "strict" | "demo";
+  sessionId: string;
+}
+
+export interface AuthStatusResponse {
+  authMode: "strict" | "demo";
+  initialized: boolean;
+  requiresBootstrapToken: boolean;
+  workspace: Workspace | null;
+  demoAccounts?: Array<{
+    memberId: string;
+    email: string;
+    displayName: string;
+    workspaceRole: WorkspaceRole;
+    defaultPassword: string;
+  }>;
+}
+
+export interface SavedAccountProfile {
+  id: string;
+  serverUrl: string;
+  workspaceId: string;
+  workspaceName: string;
+  memberId: string;
+  email: string;
+  displayName: string;
+  workspaceRole: WorkspaceRole;
+  githubLogin?: string;
+  sessionToken: string;
+  authMode: "strict" | "demo";
+  addedAt: string;
+}
+
+export type AutonomyLevel =
+  | "L1_STRICT_DRAFT"
+  | "L2_SEMI_AUTO"
+  | "L3_AUTONOMOUS";
+
+export type AgentKind =
+  | "codex"
+  | "antigravity"
+  | "workbuddy"
+  | "openclaw"
+  | "langgraph"
+  | "custom";
+
+export type AgentScope =
+  | "read"
+  | "triage"
+  | "write_progress"
+  | "write_collab"
+  | "owner_private";
+
+export type McpAuditStatus =
+  | "ok"
+  | "denied_revoked"
+  | "denied_scope"
+  | "denied_project"
+  | "error";
+
+export type InferredNodeStatus =
+  | "blocked"
+  | "needs_clarification"
+  | "pending_owner_confirm"
+  | "completed"
+  | "active"
+  | "unassigned"
+  | "idle";
+
+export interface ArtifactRef {
+  id: string;
+  kind: string;
+  title: string;
+  uri: string;
+  updatedAt: string;
+}
+
+export interface Project {
+  id: string;
+  workspaceId?: string;
+  name: string;
+  description: string;
+  defaultTrack: ProjectTrack;
+  maxAutoHops: number;
+  repoUrls: string[];
+  adminMemberIds?: string[];
+  memberIds?: string[];
+  createdAt: string;
+}
+
+export interface Member {
+  id: string;
+  displayName: string;
+  email?: string;
+  workspaceRole?: WorkspaceRole;
+  githubLogin?: string;
+  defaultAutonomy: AutonomyLevel;
+  manifest: {
+    roles: string[];
+    keywords: string[];
+    ownedPaths: string[];
+    summary: string;
+  };
+  createdAt?: string;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  ownerMemberId: string;
+  kind: AgentKind;
+  transport: string;
+  autonomyCap: AutonomyLevel;
+  presence: "online" | "idle" | "offline";
+  scopes: AgentScope[];
+  allowedProjectIds: string[];
+  revokedAt?: string;
+  tokenIssuedAt?: string;
+  webhookUrl?: string;
+  lastHeartbeatAt?: string;
+}
+
+export interface McpAuditLogEntry {
+  id: string;
+  agentId: string;
+  agentName: string;
+  memberId: string;
+  method: "tools/call" | "resources/read" | "prompts/get";
+  target: string;
+  projectId?: string;
+  nodeId?: string;
+  status: McpAuditStatus;
+  summary: string;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface DerivedNodeState {
+  status: InferredNodeStatus;
+  isManualOverride: boolean;
+  reasons: string[];
+  openRequestIds: string[];
+  openElicitationIds: string[];
+  pendingOwnerDraftCount: number;
+  completionPercent: number;
+}
+
+export interface EnrichedWorkNode {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  track: ProjectTrack;
+  priority: PriorityLevel;
+  parentId?: string;
+  linkedParentIds: string[];
+  promotedToCanvas: boolean;
+  groundedInEventIds: string[];
+  dependsOn: string[];
+  ownerMemberIds: string[];
+  groupIds: string[];
+  groupVisibility: NodeGroupVisibility;
+  autonomyOverride?: AutonomyLevel;
+  artifactRefs: ArtifactRef[];
+  threadVersion: number;
+  posX: number;
+  posY: number;
+  derivedState: DerivedNodeState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadItem {
+  id: string;
+  nodeId: string;
+  kind:
+    | "comment"
+    | "request"
+    | "reply"
+    | "elicitation"
+    | "elicitation_answer"
+    | "claim"
+    | "progress_signal"
+    | "status_override";
+  visibility: "public" | "owner_private";
+  authorMemberId: string;
+  authorAgentId?: string;
+  approvedByOwner: boolean;
+  body: string;
+  chainDepth: number;
+  request?: {
+    requestId: string;
+    targetMemberIds: string[];
+    priority?: PriorityLevel;
+    blocking: boolean;
+    acceptanceCriteria: string[];
+    status: "open" | "triaging" | "assigned" | "resolved";
+    primaryParentRequestId?: string;
+    linkedParentRequestIds?: string[];
+    groundedInEventIds?: string[];
+  };
+  reply?: {
+    inReplyToRequestId?: string;
+    completionPercent?: number;
+    marksNodeComplete?: boolean;
+    evidence: string[];
+  };
+  progress?: {
+    completionPercent: number;
+    summary: string;
+    blockingIssue?: string;
+  };
+  createdAt: string;
+}
+
+export interface ElicitationCandidate {
+  memberId: string;
+  agentId?: string;
+  verdict: "mine" | "not_mine" | "unsure" | "partial";
+  confidence: number;
+  suggestedScope?: string;
+  reason: string;
+}
+
+export interface UnifiedElicitation {
+  id: string;
+  requestId: string;
+  nodeId: string;
+  mode: "confirm_split" | "resolve_ambiguity" | "unclaimed_request";
+  question: string;
+  candidates: ElicitationCandidate[];
+  offlineHints: Array<{
+    memberId: string;
+    matchedTerms: string[];
+    reason: string;
+  }>;
+  status: "open" | "resolved";
+  resolvedByMemberId?: string;
+  createdAt: string;
+}
+
+export interface ProposedDownstreamRequest {
+  title: string;
+  body: string;
+  targetMemberIds: string[];
+  track?: ProjectTrack;
+  blocking: boolean;
+  acceptanceCriteria: string[];
+}
+
+export interface PrivateDraft {
+  id: string;
+  nodeId: string;
+  requestId?: string;
+  ownerMemberId: string;
+  agentId: string;
+  actionType: "reply" | "request" | "reply_and_request";
+  completionPercent?: number;
+  confidence: number;
+  evidence: string[];
+  questionsForOwner: string[];
+  proposedReplyBody?: string;
+  marksNodeComplete?: boolean;
+  proposedRequests: ProposedDownstreamRequest[];
+  riskFlags: string[];
+  baseThreadVersion: number;
+  chainDepth: number;
+  status: "pending_owner" | "approved" | "edited_and_sent" | "dismissed" | "stale";
+  createdAt: string;
+}
+
+export interface GitHubPrInfo {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  reviewDecision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  ciStatus: "passing" | "failing" | "pending" | "unknown";
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  failingChecks?: string[];
+  updatedAt?: string;
+}
+
+export interface WorktreeSnapshot {
+  agentId: string;
+  ownerMemberId: string;
+  nodeId: string;
+  repoName: string;
+  branch: string;
+  worktreePath: string;
+  changedFiles: string[];
+  latestCommit?: string;
+  testStatus: "unknown" | "passing" | "failing";
+  githubPr?: GitHubPrInfo;
+  updatedAt: string;
+}
+
+export interface FileConflictAdvisory {
+  repoName: string;
+  filePath: string;
+  participants: Array<{
+    memberId: string;
+    agentId: string;
+    nodeId: string;
+    branch: string;
+  }>;
+  severity: "warning" | "high";
+}
+
+export interface WebhookDeliveryLog {
+  id: string;
+  agentId: string;
+  eventType: string;
+  targetUrl: string;
+  statusCode?: number;
+  ok: boolean;
+  error?: string;
+  createdAt: string;
+}
+
+export interface ProjectSnapshot {
+  workspace?: Workspace;
+  project: Project;
+  members: Member[];
+  groups: ProjectGroup[];
+  agents: AgentInfo[];
+  nodes: EnrichedWorkNode[];
+  threadItems: ThreadItem[];
+  elicitations: UnifiedElicitation[];
+  ownerDrafts: PrivateDraft[];
+  worktrees: WorktreeSnapshot[];
+  conflicts: FileConflictAdvisory[];
+  recentWebhooks: WebhookDeliveryLog[];
+  recentAuditLogs: McpAuditLogEntry[];
+}
+
+export interface DetectedLocalAgent {
+  kind: AgentKind;
+  displayName: string;
+  installed: boolean;
+  rossyConfigured: boolean;
+  configPath: string;
+  skillPath: string;
+  note: string;
+}
+
+export interface LocalWorktreeEntry {
+  repoName: string;
+  branch: string;
+  worktreePath: string;
+  changedFiles: string[];
+  latestCommit: string;
+}
+
+export interface GitHubCliStatus {
+  installed: boolean;
+  authenticated: boolean;
+  account: string;
+  note: string;
+}
+
+export interface LocalGitHubPrEntry {
+  repo: string;
+  branch: string;
+  worktreePath: string;
+  changedFiles: string[];
+  latestCommit: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  reviewDecision?: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  ciStatus: "passing" | "failing" | "pending" | "unknown";
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  failingChecks: string[];
+}
+
+export interface SimilarItemMatch {
+  nodeId: string;
+  title: string;
+  score: number;
+  isSubNode: boolean;
+  parentIds: string[];
+  severity: "block" | "warn";
+  reason: string;
+}
+
+export interface MemberAssignRecommendation {
+  memberId: string;
+  displayName: string;
+  agentName?: string;
+  agentKind?: AgentKind;
+  online: boolean;
+  score: number;
+  reasons: string[];
+}
+
+export interface WorkflowFilterState {
+  q: string;
+  memberId: string;
+  groupId: string;
+  priority: PriorityLevel | "P0_P1" | "all";
+  timeRange: "all" | "today" | "7d" | "stale_48h";
+  track: ProjectTrack | "all";
+  onlyMine: boolean;
+}

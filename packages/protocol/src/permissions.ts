@@ -1,0 +1,195 @@
+import {
+  DEFAULT_AGENT_SCOPES,
+  type AgentIdentity,
+  type AgentScope,
+  type McpAuditStatus,
+  type Member,
+  type Project,
+  type ProjectGroup,
+  type WorkNode,
+} from "./types.ts";
+
+export interface AgentAccessDecision {
+  allowed: boolean;
+  status: McpAuditStatus;
+  requiredScope?: AgentScope;
+  reason: string;
+  httpStatus: number;
+}
+
+/**
+ * Maps every Rossy MCP tool to the minimum fine-grained AgentScope required.
+ */
+export function requiredScopeForMcpTool(
+  toolName: string,
+  args: Record<string, unknown> = {},
+): AgentScope {
+  switch (toolName) {
+    case "rossy_list_projects_and_nodes":
+    case "rossy_read_feed":
+    case "rossy_get_my_inbox":
+    case "rossy_search_workspace":
+    case "rossy_check_file_conflicts":
+      return "read";
+    case "rossy_get_owner_drafts":
+      return "owner_private";
+    case "rossy_vote_ownership":
+      return "triage";
+    case "rossy_claim_or_assign":
+      return args.mode === "recommend" ? "read" : "write_collab";
+    case "rossy_report_progress":
+      return "write_progress";
+    case "rossy_create_or_link_subrequest":
+    case "rossy_submit_reply":
+    case "rossy_submit_request":
+    case "rossy_answer_elicitation":
+      return "write_collab";
+    default:
+      return "write_collab";
+  }
+}
+
+export function requiredScopeForMcpResource(uri: string): AgentScope {
+  if (uri === "rossy://me/inbox") {
+    return "read";
+  }
+  return "read";
+}
+
+/**
+ * Deterministically enforces:
+ * 1. Immediate token revocation (`revokedAt`) -> 401
+ * 2. Fine-grained capability scope (`scopes`) -> 403
+ * 3. Optional project allow-list (`allowedProjectIds`) -> 403
+ */
+export function evaluateAgentAccess(input: {
+  agent?: AgentIdentity;
+  requiredScope: AgentScope;
+  projectId?: string;
+}): AgentAccessDecision {
+  const { agent, requiredScope, projectId } = input;
+  if (!agent) {
+    return {
+      allowed: true,
+      status: "ok",
+      requiredScope,
+      reason: "Human session fallback",
+      httpStatus: 200,
+    };
+  }
+
+  if (agent.revokedAt) {
+    return {
+      allowed: false,
+      status: "denied_revoked",
+      requiredScope,
+      reason: `Agent「${agent.name}」的访问令牌已于 ${agent.revokedAt} 吊销，请重新签发令牌`,
+      httpStatus: 401,
+    };
+  }
+
+  const effectiveScopes = agent.scopes && agent.scopes.length > 0
+    ? agent.scopes
+    : DEFAULT_AGENT_SCOPES;
+
+  if (!effectiveScopes.includes(requiredScope)) {
+    return {
+      allowed: false,
+      status: "denied_scope",
+      requiredScope,
+      reason: `权限不足：Agent「${agent.name}」缺少「${requiredScope}」权限，已拦截本次调用`,
+      httpStatus: 403,
+    };
+  }
+
+  if (
+    projectId &&
+    agent.allowedProjectIds &&
+    agent.allowedProjectIds.length > 0 &&
+    !agent.allowedProjectIds.includes(projectId)
+  ) {
+    return {
+      allowed: false,
+      status: "denied_project",
+      requiredScope,
+      reason: `项目越权拦截：Agent「${agent.name}」仅被授权访问项目 ${agent.allowedProjectIds.join("、")}`,
+      httpStatus: 403,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: "ok",
+    requiredScope,
+    reason: "Authorized",
+    httpStatus: 200,
+  };
+}
+
+// ---- Workspace / Project / Peer Group Authorization Helpers ----
+
+export function isWorkspaceAdmin(member?: Pick<Member, "workspaceRole">): boolean {
+  return member?.workspaceRole === "admin";
+}
+
+export function isProjectAdmin(
+  project: Pick<Project, "adminMemberIds">,
+  member?: Pick<Member, "id" | "workspaceRole">,
+): boolean {
+  if (!member) return false;
+  if (isWorkspaceAdmin(member)) return true;
+  return Boolean(project.adminMemberIds?.includes(member.id));
+}
+
+export function canViewProject(
+  project: Pick<Project, "adminMemberIds" | "memberIds">,
+  member?: Pick<Member, "id" | "workspaceRole">,
+): boolean {
+  if (!member) return true;
+  if (isProjectAdmin(project, member)) return true;
+  if (!project.memberIds || project.memberIds.length === 0) return true;
+  return project.memberIds.includes(member.id);
+}
+
+/**
+ * Evaluates lightweight node visibility:
+ * - Default ("project"): visible to any project member.
+ * - "group_only": visible to node owners, any peer in the node's assigned groups, project admins, and workspace admins.
+ */
+export function canViewNode(input: {
+  node: Pick<WorkNode, "ownerMemberIds" | "groupIds" | "groupVisibility">;
+  project: Pick<Project, "adminMemberIds">;
+  groups: ProjectGroup[];
+  viewer?: Pick<Member, "id" | "workspaceRole">;
+}): boolean {
+  const { node, project, groups, viewer } = input;
+  if (node.groupVisibility !== "group_only") return true;
+  if (!viewer) return false;
+  if (isProjectAdmin(project, viewer)) return true;
+  if (node.ownerMemberIds.includes(viewer.id)) return true;
+  const nodeGroupIds = node.groupIds ?? [];
+  if (nodeGroupIds.length === 0) return true;
+  return groups.some(
+    (g) => !g.archivedAt && nodeGroupIds.includes(g.id) && g.memberIds.includes(viewer.id),
+  );
+}
+
+export function canEditPeerGroup(
+  group: Pick<ProjectGroup, "memberIds" | "createdByMemberId">,
+  project: Pick<Project, "adminMemberIds">,
+  actor?: Pick<Member, "id" | "workspaceRole">,
+): boolean {
+  if (!actor) return false;
+  if (isProjectAdmin(project, actor)) return true;
+  return group.memberIds.includes(actor.id) || group.createdByMemberId === actor.id;
+}
+
+export function canArchivePeerGroup(
+  group: Pick<ProjectGroup, "createdByMemberId">,
+  project: Pick<Project, "adminMemberIds">,
+  actor?: Pick<Member, "id" | "workspaceRole">,
+): boolean {
+  if (!actor) return false;
+  if (isProjectAdmin(project, actor)) return true;
+  return group.createdByMemberId === actor.id;
+}

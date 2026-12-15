@@ -1,0 +1,857 @@
+#!/usr/bin/env node
+
+// src/index.ts
+import { realpathSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+// src/tools.ts
+var ROSSY_MCP_TOOLS = [
+  {
+    name: "rossy_list_projects_and_nodes",
+    description: "List accessible Rossy projects and their Dual-Track (engineering / general) WorkNode DAG with automatically inferred statuses, priorities (P0-P3), and shared sub-node links.",
+    annotations: {
+      title: "List Projects & Workflow DAG",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: {
+          type: "string",
+          description: "Optional project ID to inspect a single project's DAG."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_read_feed",
+    description: "Read incremental public comments, requests, replies, and unified elicitations using an incremental cursor and tiered context depth.",
+    annotations: {
+      title: "Read Incremental Feed",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        nodeId: { type: "string" },
+        sinceEventId: {
+          type: "string",
+          description: "Incremental cursor to avoid re-reading historical comments."
+        },
+        detailLevel: {
+          type: "string",
+          enum: ["L0_overview", "L1_node_summary", "L2_full_thread"],
+          default: "L1_node_summary"
+        }
+      },
+      required: ["projectId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_get_my_inbox",
+    description: "Fetch open requests, pending ownership triage items, and active blockers relevant to this Agent's human member.",
+    annotations: {
+      title: "Get Member Inbox",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        includeUnassigned: { type: "boolean", default: true }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_search_workspace",
+    description: "Multi-facet search across Rossy nodes and sub-requests by keyword, priority (P0-P3 or P0_P1), member, time window (today / 7d / stale_48h), track, or inferred status.",
+    annotations: {
+      title: "Search Workspace (Multi-Facet)",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        q: { type: "string", description: "Keyword matched against titles, descriptions, and thread comments." },
+        priority: {
+          type: "string",
+          enum: ["all", "P0_P1", "P0", "P1", "P2", "P3"],
+          default: "all"
+        },
+        memberId: { type: "string" },
+        timeRange: {
+          type: "string",
+          enum: ["all", "today", "7d", "stale_48h"],
+          default: "all"
+        },
+        track: {
+          type: "string",
+          enum: ["all", "engineering", "general"],
+          default: "all"
+        },
+        status: {
+          type: "string",
+          enum: [
+            "all",
+            "blocked",
+            "needs_clarification",
+            "pending_owner_confirm",
+            "completed",
+            "active",
+            "unassigned",
+            "idle"
+          ],
+          default: "all"
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_vote_ownership",
+    description: "Submit a SILENT ownership assessment during Rossy's triage window. Never post ownership questions directly in public comments\u2014always vote here so Rossy can coalesce ambiguity into ONE unified clarification card.",
+    annotations: {
+      title: "Vote on Request Ownership (Silent)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        requestId: { type: "string" },
+        verdict: {
+          type: "string",
+          enum: ["mine", "not_mine", "unsure", "partial"]
+        },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        suggestedScope: {
+          type: "string",
+          description: "Optional sub-scope when verdict is 'partial' or 'mine'."
+        },
+        reason: { type: "string" }
+      },
+      required: ["requestId", "verdict", "confidence", "reason"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_claim_or_assign",
+    description: "Claim a node for the current member, preview explainable member assignment recommendations (workflow + live Worktree + workload), assign directly, or route to silent multi-agent triage.",
+    annotations: {
+      title: "Claim, Recommend, or Assign Node",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        mode: {
+          type: "string",
+          enum: ["recommend", "claim", "assign", "triage"],
+          description: "Use 'recommend' first when ownership is unclear; 'claim' to self-claim; 'triage' to trigger team silent triage."
+        },
+        memberIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Target member IDs when mode is 'assign'."
+        }
+      },
+      required: ["nodeId", "mode"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_create_or_link_subrequest",
+    description: "Create a grounded sub-request under a parent node OR link an existing node as a shared multi-parent DAG sub-request. Enforces Rossy's 4-layer anti-duplicate & anti-hallucination guard (pre-write semantic dedup, mandatory groundedInEventIds, depth/fan-out caps, cycle rejection).",
+    annotations: {
+      title: "Create or Shared-Link Sub-Request",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        parentNodeId: { type: "string" },
+        existingSubNodeId: {
+          type: "string",
+          description: "If set, links this existing node as a shared DAG sub-node instead of creating a duplicate."
+        },
+        title: {
+          type: "string",
+          description: "Required when creating a new sub-request node."
+        },
+        description: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["P0", "P1", "P2", "P3"],
+          default: "P2"
+        },
+        targetMemberIds: { type: "array", items: { type: "string" } },
+        blocking: { type: "boolean", default: false },
+        groundedInEventIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Required source thread item/event IDs proving this sub-request is grounded in real context."
+        }
+      },
+      required: ["parentNodeId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_report_progress",
+    description: "Report live progress, artifact links (general track), Git worktree telemetry, and GitHub PR / CI status (engineering track) to automatically update inferred node progress.",
+    annotations: {
+      title: "Report Progress, Worktree & GitHub PR",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        completionPercent: { type: "number", minimum: 0, maximum: 100 },
+        summary: { type: "string" },
+        blockingIssue: { type: "string" },
+        worktree: {
+          type: "object",
+          properties: {
+            repoName: { type: "string" },
+            branch: { type: "string" },
+            worktreePath: { type: "string" },
+            changedFiles: { type: "array", items: { type: "string" } },
+            latestCommit: { type: "string" },
+            testStatus: { type: "string", enum: ["unknown", "passing", "failing"] },
+            githubPr: {
+              type: "object",
+              properties: {
+                repo: { type: "string" },
+                number: { type: "integer" },
+                title: { type: "string" },
+                url: { type: "string" },
+                state: { type: "string", enum: ["OPEN", "MERGED", "CLOSED"] },
+                reviewDecision: {
+                  type: ["string", "null"],
+                  enum: ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", null]
+                },
+                ciStatus: {
+                  type: "string",
+                  enum: ["passing", "failing", "pending", "unknown"]
+                },
+                mergeable: {
+                  type: "string",
+                  enum: ["MERGEABLE", "CONFLICTING", "UNKNOWN"]
+                },
+                failingChecks: { type: "array", items: { type: "string" } }
+              },
+              required: ["repo", "number", "title", "url", "state", "ciStatus"]
+            }
+          },
+          required: ["repoName", "branch", "worktreePath", "changedFiles", "testStatus"]
+        }
+      },
+      required: ["nodeId", "completionPercent", "summary"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_submit_reply",
+    description: "Submit a completion assessment & reply to a Request. Rossy's Dual-Track Autonomy Gate automatically publishes directly (L3 general track when safe & confident) or creates a private pre-flight draft asking the member first (L1/L2 engineering track, risk flags, or member questions).",
+    annotations: {
+      title: "Submit Completion Reply (Autonomy Gated)",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        inReplyToRequestId: { type: "string" },
+        body: { type: "string" },
+        completionPercent: { type: "number", minimum: 0, maximum: 100 },
+        marksNodeComplete: { type: "boolean", default: false },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        evidence: { type: "array", items: { type: "string" } },
+        questionsForOwner: {
+          type: "array",
+          items: { type: "string" },
+          description: "Private questions to ask the member before posting publicly."
+        },
+        riskFlags: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: [
+              "external_commitment",
+              "budget_or_spend",
+              "irreversible_action",
+              "policy_or_legal",
+              "cross_team_escalation",
+              "production_deploy"
+            ]
+          }
+        },
+        baseThreadVersion: { type: "integer", minimum: 0 },
+        idempotencyKey: { type: "string" }
+      },
+      required: ["nodeId", "body", "confidence", "baseThreadVersion", "idempotencyKey"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_submit_request",
+    description: "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Governed by Dual-Track Autonomy Gate and Loop Guard.",
+    annotations: {
+      title: "Submit Follow-up Request",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["P0", "P1", "P2", "P3"],
+          default: "P2"
+        },
+        targetMemberIds: { type: "array", items: { type: "string" } },
+        blocking: { type: "boolean", default: false },
+        acceptanceCriteria: { type: "array", items: { type: "string" } },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        questionsForOwner: { type: "array", items: { type: "string" } },
+        riskFlags: { type: "array", items: { type: "string" } },
+        baseThreadVersion: { type: "integer", minimum: 0 },
+        idempotencyKey: { type: "string" }
+      },
+      required: ["nodeId", "title", "body", "confidence", "baseThreadVersion", "idempotencyKey"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_answer_elicitation",
+    description: "Submit the member's confirmed decision to resolve an open Unified Elicitation card.",
+    annotations: {
+      title: "Resolve Unified Elicitation",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        elicitationId: { type: "string" },
+        assignedMemberIds: { type: "array", items: { type: "string" } },
+        splitPlan: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              memberId: { type: "string" },
+              scope: { type: "string" }
+            },
+            required: ["memberId", "scope"]
+          }
+        },
+        note: { type: "string" }
+      },
+      required: ["elicitationId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_check_file_conflicts",
+    description: "Engineering track helper: check whether files modified in the current worktree overlap with other teammates' active worktrees.",
+    annotations: {
+      title: "Check Worktree File Conflicts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        repoName: { type: "string" },
+        changedFiles: { type: "array", items: { type: "string" } }
+      },
+      required: ["projectId", "repoName", "changedFiles"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_get_owner_drafts",
+    description: "Private member tool: inspect pending pre-flight drafts awaiting confirmation from this Agent's human member.",
+    annotations: {
+      title: "Inspect Private Pre-Flight Drafts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" }
+      },
+      additionalProperties: false
+    }
+  }
+];
+var ROSSY_MCP_RESOURCES = [
+  {
+    uri: "rossy://projects/overview",
+    name: "Rossy Projects L0 Overview",
+    description: "Compressed rolling summary of projects, dual-track nodes, priorities, and member responsibility manifests.",
+    mimeType: "application/json"
+  },
+  {
+    uri: "rossy://me/inbox",
+    name: "My Member Inbox & Private Drafts",
+    description: "Current member's assigned queue, pending requests, open elicitations, and strictly isolated private drafts.",
+    mimeType: "application/json"
+  },
+  {
+    uri: "rossy://engineering/worktrees",
+    name: "Live Worktrees, GitHub PRs & Conflict Advisories",
+    description: "Active engineering worktree branches, linked GitHub PR CI/review status, changed file paths, and collision warnings.",
+    mimeType: "application/json"
+  }
+];
+var ROSSY_MCP_RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: "rossy://nodes/{nodeId}/context",
+    name: "Single Node Full Context Bundle",
+    description: "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
+    mimeType: "application/json"
+  }
+];
+var ROSSY_MCP_PROMPTS = [
+  {
+    name: "rossy_triage_inbox",
+    description: "Inspect unassigned incoming Requests and silently submit calibrated ownership votes without spamming public comments.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Optional target project ID (defaults to primary project).",
+        required: false
+      }
+    ]
+  },
+  {
+    name: "rossy_complete_and_handoff",
+    description: "Verify acceptance criteria, check Worktree conflicts & GitHub PR CI status, and submit a dual-track completion reply (L2 private pre-flight or L3 auto-publish).",
+    arguments: [
+      {
+        name: "nodeId",
+        description: "Target WorkNode ID being completed.",
+        required: true
+      }
+    ]
+  },
+  {
+    name: "rossy_daily_standup_brief",
+    description: "Generate a concise collaboration brief covering P0/P1 blockers, items stale >48h, open elicitations, and GitHub CI failures.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Optional target project ID.",
+        required: false
+      }
+    ]
+  }
+];
+
+// src/index.ts
+var PROTOCOL_VERSION = "2025-03-26";
+function buildPromptMessages(name, args) {
+  if (name === "rossy_triage_inbox") {
+    const projectHint = typeof args.projectId === "string" ? `\uFF08\u9879\u76EE ${args.projectId}\uFF09` : "";
+    return {
+      description: "\u9759\u9ED8\u5DE1\u68C0\u6536\u4EF6\u7BB1\u5E76\u63D0\u4EA4\u5F52\u5C5E\u7814\u5224\u6295\u7968",
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `\u8BF7\u6267\u884C Rossy \u9759\u9ED8\u5F52\u5C5E\u5DE1\u68C0${projectHint}\uFF1A
+1. \u5148\u8BFB\u53D6\u8D44\u6E90 rossy://me/inbox \u6216\u8C03\u7528 rossy_get_my_inbox(includeUnassigned=true)\u3002
+2. \u5BF9\u6BCF\u6761\u672A\u6307\u5B9A\u8D1F\u8D23\u4EBA\u7684 triaging Request\uFF0C\u7ED3\u5408\u6240\u5C5E\u6210\u5458\u7684\u804C\u8D23\u753B\u50CF\u4E0E\u6D3B\u8DC3 Worktree \u5BA2\u89C2\u7814\u5224\u3002
+3. \u8C03\u7528 rossy_vote_ownership \u63D0\u4EA4\u9759\u9ED8\u6295\u7968\uFF08mine / not_mine / partial / unsure\uFF09\uFF0C\u4E25\u7981\u76F4\u63A5\u5728\u516C\u5171\u8BC4\u8BBA\u533A\u53D1\u95EE\u5237\u5C4F\u3002
+4. \u6C47\u603B\u9700\u8981\u672C\u4EBA\u62CD\u677F\u7684\u7EDF\u4E00\u6F84\u6E05\u5361\u4E0E\u79C1\u5BC6\u9884\u68C0\u8349\u7A3F\u3002`
+          }
+        }
+      ]
+    };
+  }
+  if (name === "rossy_complete_and_handoff") {
+    const nodeId = typeof args.nodeId === "string" ? args.nodeId : "<nodeId>";
+    return {
+      description: "\u5B8C\u5DE5\u6838\u9A8C\u3001\u51B2\u7A81\u4E0E PR \u68C0\u67E5\u3001\u53CC\u8F68\u6C47\u62A5\u4E0E\u4E0B\u6E38\u63A5\u529B",
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `\u8BF7\u4E3A\u8282\u70B9 ${nodeId} \u6267\u884C Rossy \u5B8C\u5DE5\u4E0E\u63A5\u529B\u6D41\u7A0B\uFF1A
+1. \u8BFB\u53D6\u8D44\u6E90 rossy://nodes/${nodeId}/context \u83B7\u53D6\u5B8C\u6574\u4E0A\u4E0B\u6587\u3001\u9A8C\u6536\u6807\u51C6\u4E0E\u5F53\u524D threadVersion\u3002
+2. \u82E5\u4E3A\u7814\u53D1\u8F68\u8282\u70B9\uFF0C\u5148\u8C03\u7528 rossy_check_file_conflicts \u786E\u8BA4\u65E0\u70ED\u70B9\u51B2\u7A81\uFF0C\u5E76\u901A\u8FC7 rossy_report_progress \u540C\u6B65\u6700\u65B0 Worktree \u4E0E GitHub PR / CI \u72B6\u6001\u3002
+3. \u9010\u6761\u6838\u5BF9\u9A8C\u6536\u6807\u51C6\u4E0E\u5BA2\u89C2\u8BC1\u636E\uFF0C\u8C03\u7528 rossy_submit_reply \u63D0\u4EA4\u5B8C\u5DE5\u6C47\u62A5\uFF1B\u5982\u6709\u62FF\u4E0D\u51C6\u7684\u7EC6\u8282\u5199\u5165 questionsForOwner\uFF0C\u6D89\u53CA\u9AD8\u98CE\u9669\u5199\u5165 riskFlags\u3002
+4. \u5982\u9700\u62C6\u51FA\u4E0B\u6E38\u5B50\u9879\uFF0C\u52A1\u5FC5\u4F7F\u7528 rossy_create_or_link_subrequest \u5E76\u63D0\u4F9B groundedInEventIds\uFF0C\u82E5\u547D\u4E2D\u76F8\u4F3C\u9879\u4F18\u5148\u5171\u4EAB\u6302\u8F7D\u3002`
+          }
+        }
+      ]
+    };
+  }
+  if (name === "rossy_daily_standup_brief") {
+    const projectHint = typeof args.projectId === "string" ? `\uFF08\u9879\u76EE ${args.projectId}\uFF09` : "";
+    return {
+      description: "\u751F\u6210\u4ECA\u65E5 P0/P1 \u963B\u585E\u3001\u5361\u6EDE >48h \u4E0E\u51B2\u7A81\u534F\u4F5C\u7B80\u62A5",
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `\u8BF7\u57FA\u4E8E Rossy \u751F\u6210\u4ECA\u65E5\u9879\u76EE\u534F\u4F5C\u7B80\u62A5${projectHint}\uFF1A
+1. \u8BFB\u53D6 rossy://projects/overview \u4E0E rossy://engineering/worktrees\u3002
+2. \u8C03\u7528 rossy_search_workspace \u5206\u522B\u7B5B\u51FA priority=P0_P1 \u4E0E timeRange=stale_48h \u7684\u8282\u70B9\u3002
+3. \u8F93\u51FA\u6781\u7B80\u4E09\u6BB5\u7B80\u62A5\uFF1A\u2460 P0/P1 \u4E0E GitHub CI \u963B\u585E\u9879\uFF1B\u2461 \u5361\u6EDE >48h \u98CE\u9669\u9879\uFF1B\u2462 \u9700\u4EBA\u5DE5\u786E\u8BA4\u7684\u7EDF\u4E00\u6F84\u6E05\u5361\u4E0E\u70ED\u70B9\u51B2\u7A81\u3002`
+          }
+        }
+      ]
+    };
+  }
+  return null;
+}
+async function postBridge(options, path, payload) {
+  const res = await fetch(`${options.serverUrl.replace(/\/$/, "")}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...options.apiToken ? { authorization: `Bearer ${options.apiToken}` } : {},
+      ...options.agentId ? { "x-rossy-agent-id": options.agentId } : {}
+    },
+    body: JSON.stringify(payload)
+  });
+  return { ok: res.ok, status: res.status, text: await res.text() };
+}
+async function handleJsonRpcRequest(req, options = {}) {
+  if (req.id === void 0) {
+    return null;
+  }
+  switch (req.method) {
+    case "initialize":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: true, listChanged: false },
+            prompts: { listChanged: false }
+          },
+          serverInfo: {
+            name: "rossy-mcp-server",
+            version: "0.2.0"
+          }
+        }
+      };
+    case "ping":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {}
+      };
+    case "tools/list":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          tools: ROSSY_MCP_TOOLS
+        }
+      };
+    case "resources/list":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          resources: ROSSY_MCP_RESOURCES
+        }
+      };
+    case "resources/templates/list":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          resourceTemplates: ROSSY_MCP_RESOURCE_TEMPLATES
+        }
+      };
+    case "resources/read": {
+      const uri = typeof req.params?.uri === "string" ? req.params.uri : "";
+      if (!uri) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32602, message: "Missing resource uri" }
+        };
+      }
+      if (options.mockMode || !options.serverUrl) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: "application/json",
+                text: JSON.stringify(
+                  {
+                    mode: "mock",
+                    uri,
+                    hint: "Set ROSSY_SERVER_URL to read live Rossy workspace resources."
+                  },
+                  null,
+                  2
+                )
+              }
+            ]
+          }
+        };
+      }
+      try {
+        const res = await postBridge(options, "/api/v1/mcp/resources/read", { uri });
+        if (!res.ok) {
+          return {
+            jsonrpc: "2.0",
+            id: req.id,
+            error: { code: -32002, message: res.text || `Failed to read resource: ${uri}` }
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: "application/json",
+                text: res.text
+              }
+            ]
+          }
+        };
+      } catch (err) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32e3,
+            message: `Failed to reach Rossy Sync Server: ${err instanceof Error ? err.message : String(err)}`
+          }
+        };
+      }
+    }
+    case "prompts/list":
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          prompts: ROSSY_MCP_PROMPTS
+        }
+      };
+    case "prompts/get": {
+      const promptName = typeof req.params?.name === "string" ? req.params.name : "";
+      const promptArgs = req.params?.arguments && typeof req.params.arguments === "object" ? req.params.arguments : {};
+      const built = buildPromptMessages(promptName, promptArgs);
+      if (!built) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32602, message: `Unknown Rossy MCP prompt: ${promptName}` }
+        };
+      }
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: built
+      };
+    }
+    case "tools/call": {
+      const toolName = typeof req.params?.name === "string" ? req.params.name : "";
+      const args = req.params?.arguments && typeof req.params.arguments === "object" ? req.params.arguments : {};
+      const knownTool = ROSSY_MCP_TOOLS.find((t) => t.name === toolName);
+      if (!knownTool) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32602,
+            message: `Unknown Rossy MCP tool: ${toolName}`
+          }
+        };
+      }
+      if (options.mockMode || !options.serverUrl) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    mode: "mock",
+                    tool: toolName,
+                    receivedArguments: args,
+                    hint: "Set ROSSY_SERVER_URL and ROSSY_AGENT_TOKEN once Sync Server is running."
+                  },
+                  null,
+                  2
+                )
+              }
+            ]
+          }
+        };
+      }
+      try {
+        const res = await postBridge(
+          options,
+          `/api/v1/mcp/tools/${encodeURIComponent(toolName)}`,
+          args
+        );
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            isError: !res.ok,
+            content: [{ type: "text", text: res.text }]
+          }
+        };
+      } catch (err) {
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Failed to reach Rossy Sync Server: ${err instanceof Error ? err.message : String(err)}`
+              }
+            ]
+          }
+        };
+      }
+    }
+    default:
+      return {
+        jsonrpc: "2.0",
+        id: req.id,
+        error: {
+          code: -32601,
+          message: `Method not found: ${req.method}`
+        }
+      };
+  }
+}
+function startStdioServer() {
+  const options = {
+    ...process.env.ROSSY_SERVER_URL ? { serverUrl: process.env.ROSSY_SERVER_URL } : {},
+    ...process.env.ROSSY_AGENT_TOKEN ? { apiToken: process.env.ROSSY_AGENT_TOKEN } : {},
+    ...process.env.ROSSY_AGENT_ID ? { agentId: process.env.ROSSY_AGENT_ID } : {},
+    mockMode: process.argv.includes("--mock") || !process.env.ROSSY_SERVER_URL
+  };
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const parsed = JSON.parse(trimmed);
+      const response = await handleJsonRpcRequest(parsed, options);
+      if (response) {
+        process.stdout.write(`${JSON.stringify(response)}
+`);
+      }
+    } catch (err) {
+      const errorResponse = {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32700,
+          message: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`
+        }
+      };
+      process.stdout.write(`${JSON.stringify(errorResponse)}
+`);
+    }
+  });
+}
+function isDirectCliInvocation() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return import.meta.url === `file://${entry}`;
+  }
+}
+if (isDirectCliInvocation()) {
+  if (process.argv.includes("--version") || process.argv.includes("-v")) {
+    process.stdout.write("rossy-mcp 0.2.0 (MCP 2025-03-26)\n");
+    process.exit(0);
+  }
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(
+      [
+        "Usage: rossy-mcp [--mock] [--version]",
+        "",
+        "Environment variables:",
+        "  ROSSY_SERVER_URL   Rossy Sync Server URL (e.g. http://127.0.0.1:4310)",
+        "  ROSSY_AGENT_TOKEN  Scoped Bearer token issued by Rossy Desktop / Sync Server",
+        "  ROSSY_AGENT_ID     Registered Agent ID",
+        ""
+      ].join("\n")
+    );
+    process.exit(0);
+  }
+  startStdioServer();
+}
+export {
+  handleJsonRpcRequest
+};

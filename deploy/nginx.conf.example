@@ -1,0 +1,49 @@
+# ==============================================================================
+# Rossy Sync Server — Nginx Reverse Proxy Template (for servers with existing Nginx)
+# Place into /etc/nginx/conf.d/rossy.conf, replace domain & SSL paths, then reload:
+#   sudo nginx -t && sudo nginx -s reload
+# ==============================================================================
+server {
+    listen 80;
+    server_name rossy.yourteam.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name rossy.yourteam.com;
+
+    ssl_certificate     /etc/letsencrypt/live/rossy.yourteam.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/rossy.yourteam.com/privkey.pem;
+
+    client_max_body_size 16m;
+
+    # SSE Realtime Events & Streamable HTTP MCP (MUST disable proxy_buffering!)
+    location ~ ^/(api/v1/events|mcp)$ {
+        proxy_pass http://127.0.0.1:4310;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header X-Accel-Buffering no;
+    }
+
+    # REST API, GitHub Webhooks & Built-In Web Companion SPA
+    location / {
+        proxy_pass http://127.0.0.1:4310;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+}

@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rossy · 4 套高审美 UI 设计方案对比预览（参考 getdesign.md DESIGN.md 哲学）</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      background: #141413;
+      color: #F4F3EE;
+      min-height: 100vh;
+      padding: 28px 32px 48px;
+    }
+    .gallery-header {
+      max-width: 1280px;
+      margin: 0 auto 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .gallery-header h1 {
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .gallery-header p {
+      margin-top: 6px;
+      font-size: 13px;
+      color: #9E9B92;
+    }
+    .switcher {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .switcher button {
+      border: 1px solid rgba(255,255,255,0.12);
+      background: #1E1E1C;
+      color: #D6D3C9;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .switcher button:hover {
+      border-color: rgba(255,255,255,0.3);
+      color: #fff;
+    }
+    .switcher button.active {
+      background: #F4F3EE;
+      color: #141413;
+      border-color: #F4F3EE;
+    }
+    .meta-bar {
+      max-width: 1280px;
+      margin: 0 auto 16px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.08);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+    }
+    .meta-bar .desc { color: #C9C6BC; line-height: 1.5; }
+    .swatches { display: flex; align-items: center; gap: 6px; }
+    .swatch {
+      width: 18px; height: 18px; border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.22);
+    }
+
+    /* ================= STAGE CONTAINER ================= */
+    .stage {
+      max-width: 1280px;
+      margin: 0 auto;
+      border-radius: 16px;
+      overflow: hidden;
+      height: 700px;
+      display: flex;
+      flex-direction: column;
+      transition: all 0.25s ease;
+      box-shadow: 0 32px 80px rgba(0,0,0,0.45);
+    }
+
+    /* ================= THEME A: WARM EDITORIAL (Claude x Craft) ================= */
+    .theme-a {
+      --bg-canvas: #FAF9F5;
+      --bg-chrome: #F4F2EC;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F2EFE7;
+      --border: #E6E1D6;
+      --border-strong: #D4CEC0;
+      --text-primary: #1B1A18;
+      --text-secondary: #68645B;
+      --text-muted: #989388;
+      --accent: #C96442;
+      --accent-soft: #F9EAE4;
+      --accent-text: #FFFFFF;
+      --ok: #2E6F4E;
+      --ok-soft: #EAF4EE;
+      --warn: #A86814;
+      --warn-soft: #FBF2E1;
+      --font-display: "Newsreader", "Songti SC", Georgia, serif;
+      --font-sans: "Inter", -apple-system, "PingFang SC", sans-serif;
+      --font-mono: "Geist Mono", "SF Mono", monospace;
+      --radius-card: 14px;
+      --radius-btn: 9px;
+      --shadow-card: 0 1px 2px rgba(27,26,24,0.04);
+      --grid-dot: #DDD7CA;
+    }
+
+    /* ================= THEME B: SWISS PRECISION PAPER (Vercel Geist x Notion) ================= */
+    .theme-b {
+      --bg-canvas: #FAFAFA;
+      --bg-chrome: #FFFFFF;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F4F4F5;
+      --border: #E5E5E5;
+      --border-strong: #171717;
+      --text-primary: #0A0A0A;
+      --text-secondary: #525252;
+      --text-muted: #8A8A8A;
+      --accent: #111111;
+      --accent-soft: #F0F0F0;
+      --accent-text: #FFFFFF;
+      --ok: #15803D;
+      --ok-soft: #F0FDF4;
+      --warn: #B45309;
+      --warn-soft: #FFFBEB;
+      --font-display: "Geist", "Inter", -apple-system, "PingFang SC", sans-serif;
+      --font-sans: "Geist", "Inter", -apple-system, "PingFang SC", sans-serif;
+      --font-mono: "Geist Mono", "SF Mono", monospace;
+      --radius-card: 8px;
+      --radius-btn: 6px;
+      --shadow-card: 0 1px 2px rgba(0,0,0,0.03);
+      --grid-dot: #E4E4E7;
+    }
+
+    /* ================= THEME C: MONOCHROME OBSIDIAN (Linear x Raycast Pure Neutral) ================= */
+    .theme-c {
+      --bg-canvas: #0D0D0E;
+      --bg-chrome: #111113;
+      --bg-card: #161619;
+      --bg-subtle: #1D1D21;
+      --border: rgba(255,255,255,0.08);
+      --border-strong: rgba(255,255,255,0.22);
+      --text-primary: #F3F3F5;
+      --text-secondary: #9A9AA3;
+      --text-muted: #65656E;
+      --accent: #F3F3F5;
+      --accent-soft: rgba(255,255,255,0.08);
+      --accent-text: #0D0D0E;
+      --ok: #4ADE80;
+      --ok-soft: rgba(74,222,128,0.1);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251,191,36,0.1);
+      --font-display: "Inter", -apple-system, "PingFang SC", sans-serif;
+      --font-sans: "Inter", -apple-system, "PingFang SC", sans-serif;
+      --font-mono: "Geist Mono", "SF Mono", monospace;
+      --radius-card: 10px;
+      --radius-btn: 7px;
+      --shadow-card: 0 1px 0 rgba(255,255,255,0.04) inset, 0 8px 24px rgba(0,0,0,0.35);
+      --grid-dot: rgba(255,255,255,0.09);
+    }
+
+    /* ================= THEME D: MACOS NATIVE TACTILE (Apple x Things 3 x Superlist) ================= */
+    .theme-d {
+      --bg-canvas: #F3F5F8;
+      --bg-chrome: rgba(246, 247, 250, 0.88);
+      --bg-card: #FFFFFF;
+      --bg-subtle: #ECEFF4;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(0, 122, 255, 0.45);
+      --text-primary: #111827;
+      --text-secondary: #5B6475;
+      --text-muted: #8C95A6;
+      --accent: #007AFF;
+      --accent-soft: rgba(0, 122, 255, 0.1);
+      --accent-text: #FFFFFF;
+      --ok: #16A34A;
+      --ok-soft: rgba(22, 163, 74, 0.1);
+      --warn: #D97706;
+      --warn-soft: rgba(217, 119, 6, 0.1);
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      --font-mono: "SF Mono", "Geist Mono", monospace;
+      --radius-card: 16px;
+      --radius-btn: 10px;
+      --shadow-card: 0 1px 2px rgba(15,23,42,0.04), 0 10px 28px rgba(15,23,42,0.05);
+      --grid-dot: rgba(15, 23, 42, 0.1);
+    }
+
+    /* ================= APP MOCKUP LAYOUT ================= */
+    .app-shell {
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+    }
+    .topbar {
+      height: 52px;
+      background: var(--bg-chrome);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      flex-shrink: 0;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .traffic-lights {
+      display: flex; gap: 7px; margin-right: 6px;
+    }
+    .tl { width: 11px; height: 11px; border-radius: 50%; opacity: 0.78; }
+    .tl.r { background: #FF5F57; }
+    .tl.y { background: #FEBC2E; }
+    .tl.g { background: #28C840; }
+    .brand {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .sep { width: 1px; height: 16px; background: var(--border); }
+    .project-name {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .nav-tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: var(--radius-btn);
+    }
+    .nav-tab {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: calc(var(--radius-btn) - 2px);
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+    .nav-tab.active {
+      background: var(--bg-card);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-card);
+    }
+    .pill-btn {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 11px;
+      border-radius: var(--radius-btn);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill-btn.primary {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+    }
+    .dot {
+      width: 6px; height: 6px; border-radius: 50%; display: inline-block;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.accent { background: var(--accent); }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 410px;
+      min-height: 0;
+    }
+
+    /* Canvas pane */
+    .canvas-pane {
+      position: relative;
+      padding: 28px;
+      background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+      overflow: hidden;
+    }
+    .canvas-caption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+    .canvas-caption h2 {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+    }
+    .canvas-caption span {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .dag-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      position: relative;
+    }
+    .node-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .node-card.selected {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-card);
+    }
+    .node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+    .track-label {
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.01em;
+    }
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .node-title {
+      font-family: var(--font-display);
+      font-size: 15.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+    .node-desc {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+    .node-mono-box {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 8px 10px;
+      border-radius: calc(var(--radius-btn) - 1px);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .node-alert {
+      font-size: 11.5px;
+      padding: 7px 10px;
+      border-radius: calc(var(--radius-btn) - 1px);
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-weight: 500;
+    }
+    .node-foot {
+      margin-top: 2px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .mono-num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Right Inspector Drawer */
+    .drawer {
+      background: var(--bg-chrome);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .drawer-head {
+      padding: 18px 20px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-head h3 {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 600;
+      margin-top: 6px;
+    }
+    .drawer-reason {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .elicitation-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warn);
+      border-radius: var(--radius-card);
+      padding: 14px;
+      box-shadow: var(--shadow-card);
+    }
+    .elicitation-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--warn);
+      margin-bottom: 6px;
+    }
+    .elicitation-text {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+    .cand-row {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius-btn);
+      background: var(--bg-subtle);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .cand-row strong { color: var(--text-primary); font-weight: 600; }
+    .elicitation-actions {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .preflight-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-card);
+      padding: 14px;
+      box-shadow: var(--shadow-card);
+    }
+    .preflight-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.01em;
+      margin-bottom: 6px;
+    }
+    .preflight-q {
+      font-size: 12px;
+      color: var(--text-primary);
+      line-height: 1.55;
+      margin-bottom: 10px;
+    }
+    .preflight-draft {
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      padding: 9px 11px;
+      border-radius: var(--radius-btn);
+      line-height: 1.55;
+    }
+
+    .thread-msg {
+      padding: 12px 14px;
+      border-radius: var(--radius-card);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .thread-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+    .thread-meta strong { color: var(--text-primary); font-weight: 600; }
+    .drawer-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+    .fake-input {
+      flex: 1;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      border-radius: var(--radius-btn);
+      padding: 8px 11px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="gallery-header">
+    <div>
+      <h1>Rossy · 4 套高审美 UI 设计方案实时对比</h1>
+      <p>完全摒弃“深蓝 + 霓虹紫青 AI 套壳味”，参考 getdesign.md 顶级真实产品 DESIGN.md 体系定制。点击下方按钮秒切风格：</p>
+    </div>
+    <div class="switcher" id="switcher">
+      <button class="active" data-theme="a">A · 暖纸编辑室 (Claude × Craft)</button>
+      <button data-theme="b">B · 瑞士极简白纸 (Vercel × Notion)</button>
+      <button data-theme="c">C · 极简纯黑曜石 (Linear × Raycast)</button>
+      <button data-theme="d">D · macOS 原生质感 (Apple × Things)</button>
+    </div>
+  </div>
+
+  <div class="meta-bar">
+    <div class="desc" id="theme-desc"></div>
+    <div class="swatches" id="theme-swatches"></div>
+  </div>
+
+  <div class="stage theme-a" id="stage">
+    <div class="app-shell">
+      <div class="topbar">
+        <div class="topbar-left">
+          <div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
+          <span class="brand">Rossy</span>
+          <span class="sep"></span>
+          <span class="project-name">Q1 双轨协作上线计划</span>
+          <div class="nav-tabs">
+            <span class="nav-tab active">Workflow</span>
+            <span class="nav-tab">Worktree 雷达</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="pill-btn">后端小王</span>
+          <span class="pill-btn"><span class="dot accent"></span>私密预检 · 1</span>
+          <span class="pill-btn">Agent 桥接 (4/5)</span>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <div class="canvas-pane">
+          <div class="canvas-caption">
+            <h2>实时双轨进度图</h2>
+            <span>状态由评论流与 Worktree 自动推导 · 零手动维护</span>
+          </div>
+
+          <div class="dag-grid">
+            <div class="node-card">
+              <div class="node-top">
+                <span class="track-label">GENERAL · L3 AUTO</span>
+                <span class="status-chip"><span class="dot ok"></span>已完成</span>
+              </div>
+              <div class="node-title">需求定稿与验收标准</div>
+              <div class="node-desc">WorkBuddy 已汇总评审结论并自动向下游研发节点同步验收条件。</div>
+              <div class="node-mono-box">
+                <span>PRD_v2.docx</span>
+                <span>自动推进</span>
+              </div>
+              <div class="node-foot">
+                <span>产品小陈 · WorkBuddy</span>
+                <span class="mono-num">100%</span>
+              </div>
+            </div>
+
+            <div class="node-card selected">
+              <div class="node-top">
+                <span class="track-label">ENGINEERING · WORKTREE</span>
+                <span class="status-chip"><span class="dot accent"></span>待本人确认</span>
+              </div>
+              <div class="node-title">Token 刷新宽限期接口</div>
+              <div class="node-desc">Codex 已跑通 14/14 单测并起草完工回复，等待本人确认字段单位。</div>
+              <div class="node-mono-box">
+                <span>feat/auth-refresh</span>
+                <span>14/14 passing</span>
+              </div>
+              <div class="node-alert">与前端小李同时修改了 protocol/types.ts</div>
+              <div class="node-foot">
+                <span>后端小王 · Codex</span>
+                <span class="mono-num">95%</span>
+              </div>
+            </div>
+
+            <div class="node-card">
+              <div class="node-top">
+                <span class="track-label">ENGINEERING · WORKTREE</span>
+                <span class="status-chip"><span class="dot warn"></span>待统一澄清</span>
+              </div>
+              <div class="node-title">超时弹窗与实时画布交互</div>
+              <div class="node-desc">检测到跨前后端复合 Request，已聚合为 1 张澄清卡等待拆分确认。</div>
+              <div class="node-mono-box">
+                <span>feat/timeout-modal</span>
+                <span>2 files</span>
+              </div>
+              <div class="node-foot">
+                <span>前端小李 · Antigravity</span>
+                <span class="mono-num">40%</span>
+              </div>
+            </div>
+
+            <div class="node-card">
+              <div class="node-top">
+                <span class="track-label">GENERAL · L3 AUTO</span>
+                <span class="status-chip"><span class="dot warn"></span>等待上游</span>
+              </div>
+              <div class="node-title">宣发文案与上线通知</div>
+              <div class="node-desc">上游两个研发节点完成后，OpenClaw 将高自主生成并同步最终宣发稿。</div>
+              <div class="node-mono-box">
+                <span>launch_v1.md</span>
+                <span>免打扰模式</span>
+              </div>
+              <div class="node-foot">
+                <span>运营小周 · OpenClaw</span>
+                <span class="mono-num">20%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer">
+          <div class="drawer-head">
+            <div class="node-top">
+              <span class="track-label">ENGINEERING · WORKTREE</span>
+              <span class="status-chip"><span class="dot accent"></span>待本人确认</span>
+            </div>
+            <h3>Token 刷新宽限期接口</h3>
+            <div class="drawer-reason">推导依据：Codex 已提交完工草稿并附带 1 条仅你可见的私密确认问题。</div>
+          </div>
+
+          <div class="drawer-body">
+            <div class="preflight-card">
+              <div class="preflight-label">🔒 仅你可见 · Codex 完工预检</div>
+              <div class="preflight-q">问：expires_in 字段目前按秒返回，前端文档未写明单位，确认按秒并通知前端联调吗？</div>
+              <div class="preflight-draft">拟回复：Token 刷新宽限期已在 feat/auth-refresh 完成并通过 14/14 单测，字段按秒返回。</div>
+              <div class="elicitation-actions">
+                <span class="pill-btn primary">确认并一并发送</span>
+                <span class="pill-btn">编辑草稿</span>
+              </div>
+            </div>
+
+            <div class="elicitation-card">
+              <div class="elicitation-title">统一实时澄清 · 已聚合多 Agent 投票</div>
+              <div class="elicitation-text">检测到该需求同时涉及弹窗样式与错误码定义，是否一键拆分指派？</div>
+              <div class="cand-row">
+                <span><strong>后端小王</strong> · 错误码对齐</span>
+                <span class="mono-num">88%</span>
+              </div>
+              <div class="cand-row">
+                <span><strong>前端小李</strong> · 超时弹窗 UI</span>
+                <span class="mono-num">78%</span>
+              </div>
+              <div class="elicitation-actions">
+                <span class="pill-btn primary">一键拆分指派</span>
+                <span class="pill-btn">自定义</span>
+              </div>
+            </div>
+
+            <div class="thread-msg">
+              <div class="thread-meta">
+                <span><strong>产品小陈</strong> · via WorkBuddy (L3 自动)</span>
+                <span>18:40</span>
+              </div>
+              <div>请补上登录后 token 刷新宽限期逻辑，并确保旧客户端平滑兼容。</div>
+            </div>
+          </div>
+
+          <div class="drawer-foot">
+            <div class="fake-input">发起 Request（留空人员将由各 Agent 自动研判）…</div>
+            <span class="pill-btn primary">发送</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const META = {
+      a: {
+        desc: "方案 A · 暖纸编辑室（参考 Claude × Craft）：温润象牙纸底 + 人文衬线标题 + 焦陶土赤橙单一主色。长时间阅读评论与需求最护眼，对非研发同事极具亲和力，零冰冷科技感。",
+        swatches: ["#FAF9F5", "#F4F2EC", "#1B1A18", "#C96442", "#2E6F4E"],
+      },
+      b: {
+        desc: "方案 B · 瑞士极简白纸（参考 Vercel Geist × Notion）：纯白与极浅冷灰网格 + 锐利 1px 描边 + 纯黑主按钮 + 极简 6px 状态圆点。信息密度高、秩序感极强、零花哨色块。",
+        swatches: ["#FAFAFA", "#FFFFFF", "#0A0A0A", "#525252", "#15803D"],
+      },
+      c: {
+        desc: "方案 C · 极简纯黑曜石（参考 Linear × Raycast 真髓）：纯中性无色偏碳黑 + 头发丝级微边框 + 95% 黑白灰克制纪律 + 亮白高反差按钮。彻底清除廉价霓虹深蓝紫，极致锋利专注。",
+        swatches: ["#0D0D0E", "#161619", "#F3F3F5", "#9A9AA3", "#FBBF24"],
+      },
+      d: {
+        desc: "方案 D · macOS 原生质感（参考 Apple × Things 3 × Superlist）：柔和雪白画布 + 毛玻璃顶栏 + 弥散微阴影浮岛卡片 + SF Pro 苹果原生排版。一看就像长在 macOS 里的精致原生软件。",
+        swatches: ["#F3F5F8", "#FFFFFF", "#111827", "#007AFF", "#16A34A"],
+      },
+    };
+
+    const stage = document.getElementById("stage");
+    const desc = document.getElementById("theme-desc");
+    const swatches = document.getElementById("theme-swatches");
+    const buttons = document.querySelectorAll("#switcher button");
+
+    function applyTheme(key) {
+      stage.className = "stage theme-" + key;
+      desc.textContent = META[key].desc;
+      swatches.innerHTML = META[key].swatches
+        .map((c) => `<span class="swatch" style="background:${c}" title="${c}"></span>`)
+        .join("");
+      buttons.forEach((b) => b.classList.toggle("active", b.dataset.theme === key));
+    }
+
+    buttons.forEach((btn) => btn.addEventListener("click", () => applyTheme(btn.dataset.theme)));
+    applyTheme("a");
+  </script>
+</body>
+</html>

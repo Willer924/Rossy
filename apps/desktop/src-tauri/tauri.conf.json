@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rossy",
+  "version": "0.1.0",
+  "identifier": "app.rossy.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Rossy · 多人 × 多异构 Agent 项目协作中枢",
+        "width": 1380,
+        "height": 860,
+        "minWidth": 1060,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": [
+      "resources/rossy-mcp.mjs",
+      "resources/SKILL.md"
+    ],
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
+}

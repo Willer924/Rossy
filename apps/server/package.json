@@ -1,0 +1,12 @@
+{
+  "name": "@rossy/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rossy Thin Sync Server: SQLite persistence, SSE realtime hub, Streamable HTTP MCP & Outbound Webhooks",
+  "scripts": {
+    "start": "node src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "test": "node --test test/*.test.ts"
+  }
+}

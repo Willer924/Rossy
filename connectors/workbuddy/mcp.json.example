@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "rossy": {
+      "command": "node",
+      "args": ["/Users/willer/special/Rossy/packages/mcp-server/src/index.ts"],
+      "env": {
+        "ROSSY_SERVER_URL": "http://localhost:4310",
+        "ROSSY_AGENT_ID": "ag_my_workbuddy",
+        "ROSSY_AGENT_TOKEN": "replace-with-scoped-agent-token"
+      }
+    }
+  },
+  "_setupNotes": [
+    "方式 1（自动）：通过 Rossy 桌面端「一键接入 WorkBuddy」自动写入 ~/.workbuddy/mcp.json 并安装 rossy-collab Skill。",
+    "方式 2（手动）：在 WorkBuddy 客户端 -> 连接器 -> 自定义连接器 中添加上述 stdio 命令或 Streamable HTTP 端点，并将 packages/skill/rossy-collab/SKILL.md 放入工作区 Skills 目录。"
+  ]
+}

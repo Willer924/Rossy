@@ -1,0 +1,708 @@
+import { invoke } from "@tauri-apps/api/core";
+import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
+import type {
+  AgentKind,
+  AgentScope,
+  AuthenticatedUser,
+  AuthStatusResponse,
+  AutonomyLevel,
+  DetectedLocalAgent,
+  GitHubCliStatus,
+  GitHubPrInfo,
+  GroupColor,
+  InferredNodeStatus,
+  LocalGitHubPrEntry,
+  LocalWorktreeEntry,
+  McpAuditLogEntry,
+  McpAuditStatus,
+  Member,
+  MemberAssignRecommendation,
+  NodeGroupVisibility,
+  PriorityLevel,
+  Project,
+  ProjectGroup,
+  ProjectSnapshot,
+  ProjectTrack,
+  ProposedDownstreamRequest,
+  SimilarItemMatch,
+  Workspace,
+  WorkspaceInvite,
+  WorkspaceRole,
+} from "./types";
+
+export function getServerUrl(): string {
+  const active = getActiveProfile();
+  if (active?.serverUrl) return active.serverUrl;
+  return detectDefaultServerUrl();
+}
+
+export function setServerUrl(url: string): void {
+  localStorage.setItem("rossy_server_url", url.replace(/\/$/, ""));
+}
+
+export function getActiveSessionToken(): string | null {
+  return getActiveProfile()?.sessionToken ?? null;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function safeTauriInvoke<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<T>(cmd, args);
+}
+
+async function apiJson<T>(
+  path: string,
+  init: RequestInit = {},
+  memberId?: string,
+  options: { baseUrl?: string; skipAuth?: boolean } = {},
+): Promise<T> {
+  const baseUrl = (options.baseUrl ?? getServerUrl()).replace(/\/$/, "");
+  const token = options.skipAuth ? null : getActiveSessionToken();
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(!token && memberId ? { "x-rossy-member-id": memberId } : {}),
+      ...(init.headers ?? {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export const rossyApi = {
+  checkHealth: (baseUrl?: string) =>
+    apiJson<{
+      ok: boolean;
+      version: string;
+      authMode?: "strict" | "demo";
+      initialized?: boolean;
+      webEnabled?: boolean;
+    }>("/health", {}, undefined, { baseUrl, skipAuth: true }),
+
+  // ---- Authentication, Onboarding & Profile ----
+  getAuthStatus: (baseUrl?: string) =>
+    apiJson<AuthStatusResponse>("/api/v1/auth/status", {}, undefined, {
+      baseUrl,
+      skipAuth: true,
+    }),
+
+  bootstrapWorkspace: (
+    baseUrl: string,
+    input: {
+      workspaceName: string;
+      workspaceDescription?: string;
+      displayName: string;
+      email: string;
+      password: string;
+      bootstrapToken?: string;
+      initialProjectName?: string;
+      deviceLabel?: string;
+    },
+  ) =>
+    apiJson<{ user: AuthenticatedUser; sessionToken: string; project: Project }>(
+      "/api/v1/auth/bootstrap",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  login: (
+    baseUrl: string,
+    input: { email: string; password: string; deviceLabel?: string },
+  ) =>
+    apiJson<{ user: AuthenticatedUser; sessionToken: string }>(
+      "/api/v1/auth/login",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  joinWithInvite: (
+    baseUrl: string,
+    input: {
+      inviteCode: string;
+      email: string;
+      password: string;
+      displayName: string;
+      roles?: string[];
+      keywords?: string[];
+      summary?: string;
+      defaultAutonomy?: AutonomyLevel;
+      deviceLabel?: string;
+    },
+  ) =>
+    apiJson<{ user: AuthenticatedUser; sessionToken: string }>(
+      "/api/v1/auth/join",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  getMe: () =>
+    apiJson<{ user: AuthenticatedUser; activeSessionsCount: number }>("/api/v1/auth/me"),
+
+  logout: () => apiJson<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+
+  updateMyProfile: (patch: {
+    displayName?: string;
+    githubLogin?: string | null;
+    defaultAutonomy?: AutonomyLevel;
+    manifest?: Partial<Member["manifest"]>;
+  }) =>
+    apiJson<{ member: Member }>("/api/v1/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  // ---- Workspace Governance & Invites ----
+  getWorkspaceOverview: () =>
+    apiJson<{
+      workspace: Workspace | null;
+      members: Member[];
+      projects: Project[];
+      invites: WorkspaceInvite[];
+    }>("/api/v1/workspace"),
+
+  createInvite: (input: {
+    role: WorkspaceRole;
+    projectIds?: string[];
+    maxUses?: number;
+    expiresInHours?: number;
+  }) =>
+    apiJson<{ invite: WorkspaceInvite }>("/api/v1/workspace/invites", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  revokeInvite: (code: string) =>
+    apiJson<{ invite: WorkspaceInvite }>(
+      `/api/v1/workspace/invites/${encodeURIComponent(code)}/revoke`,
+      { method: "POST" },
+    ),
+
+  updateMemberRole: (memberId: string, role: WorkspaceRole) =>
+    apiJson<{ member: Member }>(
+      `/api/v1/workspace/members/${encodeURIComponent(memberId)}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+
+  updateProjectGovernance: (
+    projectId: string,
+    patch: { adminMemberIds?: string[]; memberIds?: string[] },
+  ) =>
+    apiJson<{ project: Project }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/governance`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+
+  // ---- Project Peer Collaboration Groups ----
+  createGroup: (
+    projectId: string,
+    input: {
+      name: string;
+      description?: string;
+      color?: GroupColor;
+      memberIds?: string[];
+    },
+  ) =>
+    apiJson<{ group: ProjectGroup }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/groups`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  updateGroup: (
+    groupId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      color?: GroupColor;
+      memberIds?: string[];
+    },
+  ) =>
+    apiJson<{ group: ProjectGroup }>(`/api/v1/groups/${encodeURIComponent(groupId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  joinGroup: (groupId: string) =>
+    apiJson<{ group: ProjectGroup }>(`/api/v1/groups/${encodeURIComponent(groupId)}/join`, {
+      method: "POST",
+    }),
+
+  leaveGroup: (groupId: string) =>
+    apiJson<{ group: ProjectGroup }>(`/api/v1/groups/${encodeURIComponent(groupId)}/leave`, {
+      method: "POST",
+    }),
+
+  archiveGroup: (groupId: string, archive = true) =>
+    apiJson<{ group: ProjectGroup }>(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/archive`,
+      { method: "POST", body: JSON.stringify({ archive }) },
+    ),
+
+  attachNodeToGroup: (input: {
+    nodeId: string;
+    groupId: string;
+    triggerTriage?: boolean;
+  }) =>
+    apiJson<{ node: { id: string; title: string }; group: ProjectGroup }>(
+      `/api/v1/nodes/${encodeURIComponent(input.nodeId)}/attach-group`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          groupId: input.groupId,
+          triggerTriage: Boolean(input.triggerTriage),
+        }),
+      },
+    ),
+
+  listProjects: () => apiJson<{ projects: Project[] }>("/api/v1/projects"),
+
+  createProject: (input: {
+    name: string;
+    description: string;
+    defaultTrack: ProjectTrack;
+  }) =>
+    apiJson<{ project: Project }>("/api/v1/projects", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  getSnapshot: (projectId: string, viewerMemberId: string) =>
+    apiJson<ProjectSnapshot>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot?viewerMemberId=${encodeURIComponent(viewerMemberId)}`,
+      {},
+      viewerMemberId,
+    ),
+
+  createNode: (input: {
+    projectId: string;
+    title: string;
+    description: string;
+    track: ProjectTrack;
+    priority?: PriorityLevel;
+    parentId?: string;
+    linkedParentIds?: string[];
+    promotedToCanvas?: boolean;
+    groundedInEventIds?: string[];
+    forceCreate?: boolean;
+    dependsOn: string[];
+    ownerMemberIds: string[];
+    groupIds?: string[];
+    groupVisibility?: NodeGroupVisibility;
+  }) =>
+    apiJson<{ node: { id: string; title: string } }>("/api/v1/nodes", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateNode: (
+    nodeId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      priority?: PriorityLevel;
+      track?: ProjectTrack;
+      ownerMemberIds?: string[];
+      groupIds?: string[];
+      groupVisibility?: NodeGroupVisibility;
+      autonomyOverride?: AutonomyLevel | null;
+      dependsOn?: string[];
+      promotedToCanvas?: boolean;
+    },
+  ) =>
+    apiJson(`/api/v1/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  assignNode: (input: {
+    nodeId: string;
+    memberIds: string[];
+    actorMemberId: string;
+    mode: "assign" | "claim" | "triage";
+  }) =>
+    apiJson<{ node: { id: string; title: string }; triageOutcome?: { decision: string; reason?: string } }>(
+      `/api/v1/nodes/${encodeURIComponent(input.nodeId)}/assign`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.actorMemberId,
+    ),
+
+  linkSharedSubNode: (input: {
+    targetParentId: string;
+    subNodeId: string;
+    actorMemberId: string;
+  }) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(input.targetParentId)}/link-subnode`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          subNodeId: input.subNodeId,
+          actorMemberId: input.actorMemberId,
+        }),
+      },
+      input.actorMemberId,
+    ),
+
+  unlinkSharedSubNode: (input: { targetParentId: string; subNodeId: string }) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(input.targetParentId)}/unlink-subnode`,
+      {
+        method: "POST",
+        body: JSON.stringify({ subNodeId: input.subNodeId }),
+      },
+    ),
+
+  getRecommendations: (nodeId: string) =>
+    apiJson<{ recommendations: MemberAssignRecommendation[] }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/recommendations`,
+    ),
+
+  checkDuplicate: (projectId: string, text: string, excludeNodeId?: string) =>
+    apiJson<{ matches: SimilarItemMatch[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/check-duplicate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text, excludeNodeId }),
+      },
+    ),
+
+  autoLayoutProject: (projectId: string) =>
+    apiJson(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-layout`, {
+      method: "POST",
+    }),
+
+  submitOwnershipVote: (input: {
+    requestId: string;
+    agentId: string;
+    ownerMemberId: string;
+    verdict: "mine" | "not_mine" | "unsure" | "partial";
+    confidence: number;
+    suggestedScope?: string;
+    reason: string;
+  }) =>
+    apiJson(
+      `/api/v1/requests/${encodeURIComponent(input.requestId)}/votes`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.ownerMemberId,
+    ),
+
+  updateNodePosition: (nodeId: string, posX: number, posY: number) =>
+    apiJson(`/api/v1/nodes/${encodeURIComponent(nodeId)}/position`, {
+      method: "PATCH",
+      body: JSON.stringify({ posX, posY }),
+    }),
+
+  overrideNodeStatus: (
+    nodeId: string,
+    memberId: string,
+    status: InferredNodeStatus | null,
+    reason?: string,
+  ) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/override-status`,
+      {
+        method: "POST",
+        body: JSON.stringify({ memberId, status, reason }),
+      },
+      memberId,
+    ),
+
+  addComment: (nodeId: string, authorMemberId: string, body: string) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/comments`,
+      {
+        method: "POST",
+        body: JSON.stringify({ authorMemberId, body }),
+      },
+      authorMemberId,
+    ),
+
+  createRequest: (input: {
+    nodeId: string;
+    authorMemberId: string;
+    body: string;
+    targetMemberIds: string[];
+    priority?: PriorityLevel;
+    blocking: boolean;
+    acceptanceCriteria: string[];
+    groundedInEventIds?: string[];
+  }) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(input.nodeId)}/requests`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.authorMemberId,
+    ),
+
+  simulateMultiAgentTriage: (requestId: string) =>
+    apiJson(`/api/v1/demo/requests/${encodeURIComponent(requestId)}/simulate-triage`, {
+      method: "POST",
+    }),
+
+  resolveElicitation: (input: {
+    elicitationId: string;
+    resolvedByMemberId: string;
+    assignedMemberIds?: string[];
+    splitPlan?: Array<{ memberId: string; scope: string }>;
+    note?: string;
+  }) =>
+    apiJson(
+      `/api/v1/elicitations/${encodeURIComponent(input.elicitationId)}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.resolvedByMemberId,
+    ),
+
+  submitAgentAction: (input: {
+    nodeId: string;
+    agentId: string;
+    ownerMemberId: string;
+    actionType: "reply" | "request" | "reply_and_request";
+    inReplyToRequestId?: string;
+    replyBody?: string;
+    completionPercent?: number;
+    marksNodeComplete?: boolean;
+    evidence?: string[];
+    proposedRequests?: ProposedDownstreamRequest[];
+    confidence: number;
+    questionsForOwner?: string[];
+    riskFlags?: string[];
+    baseThreadVersion: number;
+  }) =>
+    apiJson<{ status: string; gate: { effectiveAutonomy: string; reasons: string[] } }>(
+      `/api/v1/nodes/${encodeURIComponent(input.nodeId)}/agent-action`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.ownerMemberId,
+    ),
+
+  decideDraft: (input: {
+    draftId: string;
+    actorMemberId: string;
+    decision: "approve" | "dismiss";
+    editedReplyBody?: string;
+    ownerAnswerNote?: string;
+  }) =>
+    apiJson(
+      `/api/v1/drafts/${encodeURIComponent(input.draftId)}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.actorMemberId,
+    ),
+
+  reportWorktree: (input: {
+    ownerMemberId: string;
+    agentId: string;
+    nodeId: string;
+    repoName: string;
+    branch: string;
+    worktreePath: string;
+    changedFiles: string[];
+    latestCommit?: string;
+    testStatus: "unknown" | "passing" | "failing";
+    githubPr?: GitHubPrInfo;
+  }) =>
+    apiJson("/api/v1/worktrees", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  syncGitHubPr: (input: {
+    nodeId?: string;
+    branch: string;
+    repoName?: string;
+    worktreePath?: string;
+    ownerMemberId?: string;
+    agentId?: string;
+    changedFiles?: string[];
+    latestCommit?: string;
+    githubPr: GitHubPrInfo;
+  }) =>
+    apiJson<{ matched: boolean; nodeId?: string; automatedAction?: string }>(
+      "/api/v1/integrations/github/sync-pr",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.ownerMemberId,
+    ),
+
+  registerAgent: (input: {
+    id?: string;
+    name: string;
+    ownerMemberId: string;
+    kind: AgentKind;
+    transport: string;
+    autonomyCap: AutonomyLevel;
+    presence: "online" | "idle" | "offline";
+    scopes?: AgentScope[];
+    allowedProjectIds?: string[];
+    webhookUrl?: string;
+    webhookSecret?: string;
+  }) =>
+    apiJson<{ agent: { id: string; token: string } }>("/api/v1/agents", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  updateAgentPermissions: (
+    agentId: string,
+    patch: {
+      scopes?: AgentScope[];
+      allowedProjectIds?: string[];
+      autonomyCap?: AutonomyLevel;
+    },
+  ) =>
+    apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/permissions`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  rotateAgentToken: (agentId: string) =>
+    apiJson<{ agent: { id: string }; token: string }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/rotate-token`,
+      { method: "POST" },
+    ),
+
+  revokeAgentToken: (agentId: string) =>
+    apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/revoke`, {
+      method: "POST",
+    }),
+
+  restoreAgentToken: (agentId: string) =>
+    apiJson<{ agent: { id: string }; token: string }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}/restore`,
+      { method: "POST" },
+    ),
+
+  listAuditLogs: (options: { agentId?: string; status?: McpAuditStatus; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (options.agentId) qs.set("agentId", options.agentId);
+    if (options.status) qs.set("status", options.status);
+    if (options.limit) qs.set("limit", String(options.limit));
+    return apiJson<{ logs: McpAuditLogEntry[] }>(`/api/v1/audit/mcp?${qs.toString()}`);
+  },
+
+  testAgentWebhook: (agentId: string) =>
+    apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/test-webhook`, {
+      method: "POST",
+    }),
+};
+
+export function subscribeRossyEvents(
+  projectId: string,
+  memberId: string,
+  onEvent: (eventType: string, data: Record<string, unknown>) => void,
+): () => void {
+  const token = getActiveSessionToken();
+  const qs = new URLSearchParams({ projectId });
+  if (token) {
+    qs.set("token", token);
+  } else {
+    qs.set("memberId", memberId);
+  }
+  const url = `${getServerUrl()}/api/v1/events?${qs.toString()}`;
+  const es = new EventSource(url);
+  const events = [
+    "snapshot.changed",
+    "request.created",
+    "elicitation.opened",
+    "draft.created",
+    "worktree.conflict_detected",
+  ];
+  for (const ev of events) {
+    es.addEventListener(ev, (msg) => {
+      try {
+        const parsed = JSON.parse((msg as MessageEvent).data) as Record<string, unknown>;
+        onEvent(ev, parsed);
+      } catch {
+        onEvent(ev, {});
+      }
+    });
+  }
+  return () => es.close();
+}
+
+// ---- Tauri Native IPC Helpers ----
+
+export const nativeBridge = {
+  detectLocalAgents: () =>
+    safeTauriInvoke<DetectedLocalAgent[]>("detect_local_agents"),
+
+  getMcpBundleInfo: () =>
+    safeTauriInvoke<{ cliPath: string; standalone: boolean; version: string }>(
+      "get_mcp_bundle_info",
+    ),
+
+  installAgentBridge: (input: {
+    kind: AgentKind;
+    serverUrl: string;
+    agentId: string;
+    agentToken: string;
+  }) => safeTauriInvoke<string>("install_agent_bridge", input),
+
+  scanLocalWorktrees: (repoPath: string) =>
+    safeTauriInvoke<LocalWorktreeEntry[]>("scan_local_worktrees", { repoPath }),
+
+  sendDesktopNotification: (title: string, body: string) =>
+    safeTauriInvoke<void>("send_desktop_notification", { title, body }),
+
+  startLocalSyncServer: () =>
+    safeTauriInvoke<string>("start_local_sync_server"),
+
+  runTier1Triage: (input: {
+    requestText: string;
+    memberSummary: string;
+    keywords: string[];
+    apiBaseUrl?: string;
+    apiKey?: string;
+    model?: string;
+  }) =>
+    safeTauriInvoke<{
+      verdict: "mine" | "not_mine" | "unsure" | "partial";
+      confidence: number;
+      reason: string;
+      engine: string;
+    }>("run_tier1_triage", input),
+
+  startWorktreeWatcher: (repoPath: string, intervalSeconds = 12) =>
+    safeTauriInvoke<string>("start_worktree_watcher", { repoPath, intervalSeconds }),
+
+  stopWorktreeWatcher: () => safeTauriInvoke<string>("stop_worktree_watcher"),
+
+  detectGitHubCli: () => safeTauriInvoke<GitHubCliStatus>("detect_github_cli"),
+
+  scanLocalGitHubPrs: (repoPath: string) =>
+    safeTauriInvoke<LocalGitHubPrEntry[]>("scan_local_github_prs", { repoPath }),
+};

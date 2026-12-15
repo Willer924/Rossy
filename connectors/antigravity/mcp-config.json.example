@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "rossy": {
+      "command": "node",
+      "args": ["/Users/willer/special/Rossy/packages/mcp-server/src/index.ts"],
+      "env": {
+        "ROSSY_SERVER_URL": "http://localhost:4310",
+        "ROSSY_AGENT_ID": "ag_my_antigravity",
+        "ROSSY_AGENT_TOKEN": "replace-with-scoped-agent-token"
+      }
+    }
+  },
+  "_skillHint": "将 packages/skill/rossy-collab 复制或软链到 Antigravity 的 skills 目录（例如 ~/.gemini/config/skills/rossy-collab）即可自动加载协同 SOP。"
+}

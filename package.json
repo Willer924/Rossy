@@ -1,0 +1,27 @@
+{
+  "name": "rossy-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rossy: Multiplayer x Multi-Agent (BYOA) collaborative project management hub",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "./scripts/start-rossy.sh",
+    "test": "node --test packages/protocol/test/*.test.ts packages/mcp-server/test/*.test.ts apps/server/test/*.test.ts",
+    "test:multiuser": "node --test apps/server/test/multiuser-security.test.ts",
+    "server:start": "node apps/server/src/index.ts",
+    "server:dev": "node --watch apps/server/src/index.ts",
+    "mcp:build": "npm --workspace @rossy/mcp-server run build",
+    "mcp:start": "node packages/mcp-server/dist/rossy-mcp.mjs",
+    "desktop:dev": "npm --workspace @rossy/desktop run dev",
+    "desktop:build": "npm --workspace @rossy/desktop run build",
+    "tauri:dev": "npm --workspace @rossy/desktop run tauri -- dev",
+    "tauri:build": "npm --workspace @rossy/desktop run tauri -- build"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

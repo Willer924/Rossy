@@ -1,0 +1,30 @@
+# ==============================================================================
+# Rossy Cloud Deployment (Mode B: Existing Nginx Reverse Proxy OR Pure IP Trial)
+# - Behind existing host Nginx: keep ROSSY_BIND_ADDR=127.0.0.1:4310
+# - Pure IP quick trial (no domain yet): set ROSSY_BIND_ADDR=0.0.0.0:4310
+# Usage:
+#   docker compose -f docker-compose.standalone.yml up -d --build
+# ==============================================================================
+services:
+  rossy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${ROSSY_BIND_ADDR:-127.0.0.1:4310}:4310"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4310"
+      ROSSY_AUTH_MODE: "${ROSSY_AUTH_MODE:-strict}"
+      ROSSY_SEED_DEMO: "${ROSSY_SEED_DEMO:-false}"
+      ROSSY_SERVE_WEB: "${ROSSY_SERVE_WEB:-true}"
+      ROSSY_DB_PATH: "/data/rossy.sqlite"
+      ROSSY_BOOTSTRAP_TOKEN: "${ROSSY_BOOTSTRAP_TOKEN:-}"
+      ROSSY_GITHUB_WEBHOOK_SECRET: "${ROSSY_GITHUB_WEBHOOK_SECRET:-}"
+      ROSSY_CORS_ORIGINS: "${ROSSY_CORS_ORIGINS:-*}"
+    volumes:
+      - rossy_data:/data
+
+volumes:
+  rossy_data:

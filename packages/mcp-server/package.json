@@ -1,0 +1,21 @@
+{
+  "name": "@rossy/mcp-server",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone zero-dependency Rossy MCP v0.2 CLI (Stdio bridge to Rossy Sync Server)",
+  "bin": {
+    "rossy-mcp": "./dist/rossy-mcp.mjs"
+  },
+  "files": [
+    "dist/rossy-mcp.mjs"
+  ],
+  "exports": {
+    ".": "./src/tools.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build-cli.mjs",
+    "start": "node dist/rossy-mcp.mjs",
+    "test": "node --test test/*.test.ts"
+  }
+}

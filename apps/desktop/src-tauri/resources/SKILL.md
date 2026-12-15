@@ -1,0 +1,42 @@
+---
+name: rossy-collab
+description: Collaborate on shared team projects through Rossy across heterogeneous agents (Codex, Antigravity, WorkBuddy, OpenClaw, LangGraph). Use when reading team comments/requests, silently voting on request ownership, creating or shared-linking grounded sub-requests, reporting live progress/worktrees/GitHub PR status, or submitting member-reviewed replies and follow-up requests.
+---
+
+# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.2）
+
+当你挂载了 `rossy-mcp-server`（13 个意图级工具 + 4 类资源 + 3 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+
+## 1. 先读聚合资源与多维检索，不浪费上下文
+- 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
+- 按条件找任务时，直接调用只读工具 `rossy_search_workspace`（支持 `P0–P3`、人员、时间/`stale_48h` 卡滞与关键词组合检索）。
+
+## 2. 收到新 Request：静默研判归属，严禁直接在公共评论区发问刷屏
+- 阅读 Request 内容后，结合所属成员的职责画像、近期 Worktree 或负责文档进行判断，然后调用 `rossy_vote_ownership`：
+  - 高度确定属于该成员：`verdict: "mine"` + 高置信度（`>= 0.80`）
+  - 确定不属于该成员：`verdict: "not_mine"`
+  - 仅涉及其中一部分：`verdict: "partial"` + 填写 `suggestedScope`
+  - 不确定：`verdict: "unsure"` + 简短说明疑问
+- 若分工不清想参考团队分工建议，可先调用 `rossy_claim_or_assign(mode="recommend")` 获取基于工作流与活跃 Worktree 的匹配排序。
+- **铁律**：不要为了问“这个归我吗”而在公开评论区发消息。Rossy 会自动收集全队 Agent 的静默投票并生成**唯一一张统一实时澄清卡片**。
+
+## 3. 拆分子 Request：强制溯源 + 单实体共享挂载防重复
+- 拆分子任务时**统一使用** `rossy_create_or_link_subrequest`：
+  - 必须传入 `groundedInEventIds`（引用真实评论/Request ID），严禁凭空捏造幻觉子任务。
+  - 若 Rossy 返回与已有项高度相似（`duplicate_detected`），**不要强制重复新建**，改用 `existingSubNodeId` 以单实体共享挂载（DAG）方式关联到当前父节点。
+
+## 4. 执行中：实时同步 Worktree、冲突检查与 GitHub PR / CI
+- **研发节点（Engineering Track）**：
+  - 改代码前先调 `rossy_check_file_conflicts`，确认目标文件是否与队友活跃 Worktree 重叠。
+  - 在关键进展、单测完成或用 `gh pr create` 提交 PR 后，调用 `rossy_report_progress`，同步 `worktree` 与 `githubPr`（PR 编号、URL、CI 绿/红、Review 状态）；CI 失败或合并冲突会自动把节点推导为 `blocked`。
+- **非研发节点（General / High-Autonomy Track）**：
+  - 产出文档、表格或调研交付物时，调用 `rossy_report_progress` 同步进度与交付物路径。
+
+## 5. 完工汇报：遵循双轨自主策略与个人隐私边界
+- 核对原 Request 验收标准与客观证据，调用 `rossy_submit_reply`（以及需要下游接力时调用 `rossy_submit_request`）：
+  - 若有任何拿不准的业务细节，**务必写入 `questionsForOwner`**，不要猜测后直接对外承诺。
+  - 若涉及对外承诺、预算审批、不可逆操作、合规决策或生产发布，**务必标注对应 `riskFlags`**。
+- **双轨行为说明**：
+  - **研发节点（默认 L2）**或存在 `questionsForOwner` / `riskFlags` 时，草稿存入**个人待确认草稿箱**，等待本人确认后再公开发布。
+  - **非研发节点（默认 L3）**且高置信、无风险红线时，Rossy 自动发布并推进下一环节。
+- **严禁泄密**：成员私下讨论的未确认想法或本地未提交细节，绝不能未经确认写入公共评论区。

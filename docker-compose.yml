@@ -1,0 +1,47 @@
+# ==============================================================================
+# Rossy Cloud Deployment (Mode A: Fresh VPS + Caddy Automatic HTTPS)
+# Usage:
+#   1. cp .env.example .env  (fill in ROSSY_DOMAIN & ROSSY_BOOTSTRAP_TOKEN)
+#   2. docker compose up -d --build
+# ==============================================================================
+services:
+  rossy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4310"
+      ROSSY_AUTH_MODE: "${ROSSY_AUTH_MODE:-strict}"
+      ROSSY_SEED_DEMO: "${ROSSY_SEED_DEMO:-false}"
+      ROSSY_SERVE_WEB: "${ROSSY_SERVE_WEB:-true}"
+      ROSSY_DB_PATH: "/data/rossy.sqlite"
+      ROSSY_BOOTSTRAP_TOKEN: "${ROSSY_BOOTSTRAP_TOKEN:-}"
+      ROSSY_GITHUB_WEBHOOK_SECRET: "${ROSSY_GITHUB_WEBHOOK_SECRET:-}"
+      ROSSY_CORS_ORIGINS: "${ROSSY_CORS_ORIGINS:-*}"
+    volumes:
+      - rossy_data:/data
+    expose:
+      - "4310"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - rossy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ROSSY_DOMAIN: "${ROSSY_DOMAIN:?Set ROSSY_DOMAIN in .env, e.g. rossy.yourteam.com}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  rossy_data:
+  caddy_data:
+  caddy_config:
