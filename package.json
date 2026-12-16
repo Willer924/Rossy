@@ -21,7 +21,11 @@
     "desktop:build": "npm --workspace @rossy/desktop run build",
     "tauri:dev": "npm --workspace @rossy/desktop run tauri -- dev",
     "tauri:build": "npm --workspace @rossy/desktop run tauri -- build",
-    "lint:ui": "node scripts/check-ui-tokens.mjs"
+    "lint:ui": "node scripts/check-ui-tokens.mjs",
+    "agent:smoke": "node scripts/verify-multi-agent-mcp.mjs",
+    "agent:status": "node scripts/setup-local-multi-agent-test.mjs status",
+    "agent:setup": "node scripts/setup-local-multi-agent-test.mjs apply",
+    "agent:restore": "node scripts/setup-local-multi-agent-test.mjs restore"
   },
   "engines": {
     "node": ">=22.6.0"

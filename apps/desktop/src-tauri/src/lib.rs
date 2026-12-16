@@ -143,7 +143,7 @@ fn detect_local_agents() -> Vec<DetectedLocalAgent> {
 
     let agy_cfg = home
         .join(".gemini")
-        .join("antigravity")
+        .join("config")
         .join("mcp_config.json");
     let agy_skill = home
         .join(".gemini")
@@ -328,10 +328,11 @@ fn merge_json_mcp_server(
     if !servers.is_object() {
         *servers = json!({});
     }
+    let node_bin = resolve_binary("node").display().to_string();
     servers.as_object_mut().unwrap().insert(
         "rossy".to_string(),
         json!({
-            "command": "node",
+            "command": node_bin,
             "args": [mcp_entry_path.display().to_string()],
             "env": {
                 "ROSSY_SERVER_URL": server_url,
@@ -368,9 +369,11 @@ fn install_agent_bridge(
             let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
             let marker_start = "# --- Added by Rossy Desktop ---";
             let marker_end = "# --- End Rossy Desktop ---";
+            let node_bin = resolve_binary("node").display().to_string();
             let block = format!(
-                "\n{}\n[mcp_servers.rossy]\ncommand = \"node\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
+                "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
                 marker_start,
+                node_bin,
                 mcp_entry.display(),
                 server_url,
                 agent_id,
@@ -406,7 +409,7 @@ fn install_agent_bridge(
         "antigravity" => {
             let cfg_path = home
                 .join(".gemini")
-                .join("antigravity")
+                .join("config")
                 .join("mcp_config.json");
             merge_json_mcp_server(&cfg_path, &mcp_entry, &server_url, &agent_id, &agent_token)?;
             let skill_dest = home
