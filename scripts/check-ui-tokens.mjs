@@ -18,6 +18,8 @@ const RULES = [
   { id: "tiny-font", re: /text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/g, hint: "use text-caption (12px) or larger" },
   { id: "left-bar", re: /border-l-\[/g, hint: "no left accent bars; outline the whole object or say the state in words" },
   { id: "uppercase", re: /(?<![\w.-])uppercase(?![\w-])/g, hint: "no uppercase eyebrow labels" },
+  { id: "corner-quotes", re: /[「」]/g, hint: "avoid corner quotes in crisp Simplified Chinese UI copy; use spacing or standard quotes" },
+  { id: "heavy-brackets", re: /[【】]/g, hint: "avoid heavy bracket prefixes in UI copy; use concise labels or colons" },
 ];
 
 function walk(dir, out = []) {
@@ -50,4 +52,4 @@ if (violations.length > 0) {
   console.error(`\ncheck-ui-tokens: ${violations.length} violation(s).`);
   process.exit(1);
 }
-console.log("check-ui-tokens: ok (no hex classes, sub-12px sizes, left bars or uppercase labels)");
+console.log("check-ui-tokens: ok (tokens, typography, and crisp copy guards passed)");

@@ -57,7 +57,7 @@ export function MultiFacetSearchView({
         actorMemberId: currentMemberId,
         mode: "claim",
       });
-      onToast(`已认领「${node.title}」`);
+      onToast(`已认领 ${node.title}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));

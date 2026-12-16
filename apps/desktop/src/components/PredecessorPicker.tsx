@@ -107,7 +107,7 @@ export function PredecessorPicker({
                 <button
                   type="button"
                   onClick={() => onRemove(id)}
-                  aria-label={`取消前置「${target.title}」`}
+                  aria-label={`取消前置 ${target.title}`}
                   className="shrink-0 rounded-tag p-0.5 text-ink-3 hover:bg-sunken hover:text-ink"
                 >
                   <X className="h-3 w-3" />
@@ -195,13 +195,13 @@ export function PredecessorPicker({
       {/* Auto-selected explanation line (transparent & reversible in 1 click) */}
       {autoHighlight && (
         <div className="flex items-center justify-between gap-2 rounded-tag bg-paper px-2 py-1 text-ink-2">
-          <span className="truncate">{autoHighlight.reason}，创建后会自动连线</span>
+          <span className="truncate">{autoHighlight.reason}，创建后自动连线</span>
           <button
             type="button"
             onClick={() => onRemove(autoHighlight.nodeId)}
             className="shrink-0 font-medium text-ink-2 hover:text-ink hover:underline"
           >
-            不用等
+            取消
           </button>
         </div>
       )}

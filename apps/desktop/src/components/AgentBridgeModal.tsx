@@ -269,7 +269,7 @@ export function AgentBridgeModal({
     setServerUrl(nextUrl);
     setServerInput(profile.serverUrl);
     onToast(
-      `已把 ${nextUrl} 存为新登录的默认地址。当前账号仍连接 ${profile.serverUrl}；要使用新地址，请通过「添加账号」登录。`,
+      `已保存默认地址 ${nextUrl}。当前账号仍连接 ${profile.serverUrl}，如需切换请添加账号登录`,
     );
   }
 
@@ -281,11 +281,11 @@ export function AgentBridgeModal({
         ? current.filter((s) => s !== scope)
         : [...current, scope];
       if (next.length === 0) {
-        onToast("至少要保留一项权限。要彻底停用，请点「吊销」。");
+        onToast("至少保留一项权限，彻底停用请点击吊销");
         return;
       }
       await rossyApi.updateAgentPermissions(agent.id, { scopes: next });
-      onToast(`已更新「${agent.name}」的权限`);
+      onToast(`已更新 ${agent.name} 的权限`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -298,7 +298,7 @@ export function AgentBridgeModal({
     setBusyAgentId(agent.id);
     try {
       await rossyApi.updateAgentPermissions(agent.id, { scopes });
-      onToast(`「${agent.name}」的权限已改为「${label}」`);
+      onToast(`${agent.name} 权限已改为 ${label}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -318,8 +318,8 @@ export function AgentBridgeModal({
       });
       onToast(
         restrictedToCurrent
-          ? `「${agent.name}」现在可以访问全部项目`
-          : `「${agent.name}」现在只能访问「${snapshot.project.name}」`,
+          ? `${agent.name} 已开放访问全部项目`
+          : `${agent.name} 仅限访问 ${snapshot.project.name}`,
       );
       onRefresh();
     } catch (err) {
@@ -334,7 +334,7 @@ export function AgentBridgeModal({
     try {
       const res = await rossyApi.rotateAgentToken(agent.id);
       setFreshTokenBanner({ agentName: agent.name, token: res.token });
-      onToast(`已换新令牌，「${agent.name}」的旧令牌已失效`);
+      onToast(`已重置令牌，${agent.name} 旧令牌已失效`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -349,10 +349,10 @@ export function AgentBridgeModal({
       if (agent.revokedAt) {
         const res = await rossyApi.restoreAgentToken(agent.id);
         setFreshTokenBanner({ agentName: agent.name, token: res.token });
-        onToast(`已恢复「${agent.name}」，并发了新令牌`);
+        onToast(`已恢复 ${agent.name} 并生成新令牌`);
       } else {
         await rossyApi.revokeAgentToken(agent.id);
-        onToast(`已吊销「${agent.name}」，它之后的调用都会被拒绝`);
+        onToast(`已吊销 ${agent.name}`);
       }
       onRefresh();
     } catch (err) {
@@ -425,18 +425,13 @@ export function AgentBridgeModal({
             <section className="py-5">
               <div className="flex flex-wrap items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 text-done" />
-                <span className="font-medium text-ink">Rossy MCP 已内置</span>
+                <span className="font-medium text-ink">已内置 Rossy MCP</span>
                 <span className="text-caption text-ink-2">
-                  不依赖其他安装，Node 18 以上可用。支持 Stdio 和 Streamable HTTP。
+                  支持 Stdio 与 Streamable HTTP，按权限和项目隔离
                 </span>
               </div>
-              <ul className="mt-2 space-y-0.5 pl-6 text-caption text-ink-2">
-                <li>13 个工具：搜索、拆子项时查重、只读标注等</li>
-                <li>4 类上下文资源，一次读取一个节点的全部上下文</li>
-                <li>按范围授权，按项目隔离，可随时换令牌或吊销</li>
-              </ul>
               <div className="mt-2.5 truncate rounded-tag bg-sunken px-2.5 py-1 font-mono text-caption text-ink-2">
-                {bundleInfo?.cliPath ?? "Rossy.app/Contents/Resources/rossy-mcp.mjs（也可以用 npx rossy-mcp）"}
+                {bundleInfo?.cliPath ?? "Rossy.app/Contents/Resources/rossy-mcp.mjs"}
               </div>
             </section>
 
@@ -620,7 +615,7 @@ export function AgentBridgeModal({
                 <div className="flex items-center justify-between gap-3">
                   <span className="inline-flex items-center gap-1.5 font-medium text-ink">
                     <Check className="h-4 w-4 text-done" />
-                    「{freshTokenBanner.agentName}」的新令牌，只显示这一次，请现在复制
+                    {freshTokenBanner.agentName} 的新令牌，仅显示这一次，请立即复制
                   </span>
                   <button
                     type="button"

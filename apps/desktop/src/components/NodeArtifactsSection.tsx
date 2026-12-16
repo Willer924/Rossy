@@ -300,7 +300,7 @@ export function NodeArtifactsSection({
         contentBase64,
         uploadedByMemberId: currentMemberId,
       });
-      onToast(`已上传交付物「${res.artifact.title}」`);
+      onToast(`已上传 ${res.artifact.title}`);
       setPreviewArtifactId(res.artifact.id);
       onRefresh();
     } catch (err) {
@@ -323,7 +323,7 @@ export function NodeArtifactsSection({
       setLinkTitle("");
       setLinkUrl("");
       setComposerMode("closed");
-      onToast(`已关联文档「${res.artifact.title}」`);
+      onToast(`已关联 ${res.artifact.title}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -337,7 +337,7 @@ export function NodeArtifactsSection({
     try {
       await rossyApi.removeNodeArtifact(node.id, artifactId);
       if (previewArtifactId === artifactId) setPreviewArtifactId(null);
-      onToast("已移除该交付物");
+      onToast("已移除");
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));

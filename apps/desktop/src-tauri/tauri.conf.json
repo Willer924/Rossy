@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Rossy · 多人 × 多异构 Agent 项目协作中枢",
+        "title": "Rossy",
         "width": 1380,
         "height": 860,
         "minWidth": 1060,

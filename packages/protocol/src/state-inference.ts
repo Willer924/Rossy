@@ -165,10 +165,10 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     (depId) => dependencyStatuses[depId] !== "completed",
   );
   if (unmetDeps.length > 0) {
-    reasons.push(`前置依赖未完成：${unmetDeps.join(", ")}`);
+    reasons.push(`等待前置：${unmetDeps.join("、")}`);
   }
   if (hasBlockingProgressIssue && latestBlockingIssueText) {
-    reasons.push(`存在阻塞信号：${latestBlockingIssueText}`);
+    reasons.push(`阻塞：${latestBlockingIssueText}`);
   }
   const failingWorktree =
     node.track === "engineering"
@@ -186,7 +186,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
   if (failingCiWorktree?.githubPr) {
     const checks = failingCiWorktree.githubPr.failingChecks?.slice(0, 2).join("、");
     reasons.push(
-      `GitHub PR #${failingCiWorktree.githubPr.number} CI 未通过${checks ? `（${checks}）` : ""}`,
+      `PR #${failingCiWorktree.githubPr.number} CI 未通过${checks ? `（${checks}）` : ""}`,
     );
   }
   const conflictingPrWorktree =
@@ -196,11 +196,11 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
         )
       : undefined;
   if (conflictingPrWorktree?.githubPr) {
-    reasons.push(`GitHub PR #${conflictingPrWorktree.githubPr.number} 存在合并冲突`);
+    reasons.push(`PR #${conflictingPrWorktree.githubPr.number} 存在合并冲突`);
   }
   const blockedChildren = childStates.filter((c) => c.status === "blocked");
   if (blockedChildren.length > 0) {
-    reasons.push(`存在阻塞中的子 Request：${blockedChildren.map((c) => c.title).join("、")}`);
+    reasons.push(`子项受阻：${blockedChildren.map((c) => c.title).join("、")}`);
   }
   if (reasons.length > 0) {
     return {
@@ -219,7 +219,11 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     return {
       status: "needs_clarification",
       isManualOverride: false,
-      reasons: [`存在 ${openElicitations.length} 张待处理的统一澄清卡片`],
+      reasons: [
+        openElicitations.length === 1
+          ? "待确认负责人"
+          : `${openElicitations.length} 项分工待确认`,
+      ],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -236,7 +240,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     return {
       status: "pending_owner_confirm",
       isManualOverride: false,
-      reasons: [`有 ${pendingDrafts.length} 份 Agent 完工/回复草稿待本人私密确认`],
+      reasons: [`${pendingDrafts.length} 份回复草稿待确认`],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -252,7 +256,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     return {
       status: "completed",
       isManualOverride: false,
-      reasons: ["已完成所有 Request 并收到完结回复"],
+      reasons: ["已完成"],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -285,31 +289,31 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
   ) {
     const activeReasons: string[] = [];
     if (openBlockingRequests.length > 0) {
-      activeReasons.push(`正在处理 ${openBlockingRequests.length} 条阻塞型 Request`);
+      activeReasons.push(`${openBlockingRequests.length} 条阻塞请求处理中`);
     } else if (openRequests.length > 0) {
-      activeReasons.push(`正在处理 ${openRequests.length} 条 Request`);
+      activeReasons.push(`${openRequests.length} 条请求处理中`);
     }
     if (hasRecentWorktree) {
       const prWt = worktrees.find((wt) => wt.nodeId === node.id && wt.githubPr);
       if (prWt?.githubPr) {
         const reviewTag =
           prWt.githubPr.reviewDecision === "CHANGES_REQUESTED"
-            ? "（待响应 Review 修改意见）"
+            ? "（待修改）"
             : prWt.githubPr.reviewDecision === "APPROVED"
-              ? "（Review 已通过）"
+              ? "（已通过）"
               : "";
-        activeReasons.push(`关联 GitHub PR #${prWt.githubPr.number}${reviewTag}`);
+        activeReasons.push(`关联 PR #${prWt.githubPr.number}${reviewTag}`);
       } else {
-        activeReasons.push("关联 Worktree 持续活跃");
+        activeReasons.push("关联分支活跃");
       }
     }
     if (hasRecentProgress) {
-      activeReasons.push("近期有 Agent 进度汇报");
+      activeReasons.push("近期有进度更新");
     }
     return {
       status: "active",
       isManualOverride: false,
-      reasons: activeReasons.length > 0 ? activeReasons : ["节点处于推进中"],
+      reasons: activeReasons.length > 0 ? activeReasons : ["推进中"],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -322,7 +326,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     return {
       status: "unassigned",
       isManualOverride: false,
-      reasons: [`存在 ${openRequests.length} 条待认领 Request`],
+      reasons: [`${openRequests.length} 条请求待认领`],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -334,7 +338,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
   return {
     status: "idle",
     isManualOverride: false,
-    reasons: ["尚无进行中的 Request 或活跃执行"],
+    reasons: ["暂无进行中的请求"],
     openRequestIds: [],
     openElicitationIds: [],
     pendingOwnerDraftCount: 0,

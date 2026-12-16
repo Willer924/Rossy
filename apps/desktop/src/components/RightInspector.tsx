@@ -69,6 +69,7 @@ export function RightInspector({
   node,
   activeGroupId,
   currentMemberId,
+  isDemoMode = false,
   expandAllSubNodes,
   isItemRead,
   onMarkItemRead,
@@ -85,6 +86,7 @@ export function RightInspector({
   node: EnrichedWorkNode | null;
   activeGroupId: string | null;
   currentMemberId: string;
+  isDemoMode?: boolean;
   expandAllSubNodes: boolean;
   isItemRead?: (itemKey: string, fingerprint: string) => boolean;
   onMarkItemRead?: (itemKey: string, fingerprint: string) => void;
@@ -234,7 +236,7 @@ export function RightInspector({
         actorMemberId: currentMemberId,
         mode: "claim",
       });
-      onToast(`已认领「${targetNode.title}」`);
+      onToast(`已认领 ${targetNode.title}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -253,7 +255,7 @@ export function RightInspector({
         mode: "assign",
       });
       setShowReassignMenu(false);
-      onToast(`已把「${targetNode.title}」转给 ${memberName(memberId)}`);
+      onToast(`已转派给 ${memberName(memberId)}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -272,7 +274,7 @@ export function RightInspector({
       });
       setText("");
       setLinkCandidateId("");
-      onToast("已挂上已有的那一项，没有重复创建");
+      onToast("已关联已有节点");
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -300,8 +302,8 @@ export function RightInspector({
       await rossyApi.updateNode(sub.id, { promotedToCanvas: !sub.promotedToCanvas });
       onToast(
         !sub.promotedToCanvas
-          ? `「${sub.title}」会一直画在画布上`
-          : `「${sub.title}」恢复为自动决定是否画在画布上`,
+          ? `${sub.title} 已固定在画布显示`
+          : `${sub.title} 已恢复自动显示`,
       );
       onRefresh();
     } catch (err) {
@@ -356,7 +358,7 @@ export function RightInspector({
             acceptanceCriteria: [],
           },
         });
-        onToast(`已在「${targetNode.title}」下拆出子项`);
+        onToast(`已在 ${targetNode.title} 下创建子项`);
       } else {
         await rossyApi.createRequest({
           nodeId: targetNode.id,
@@ -369,8 +371,8 @@ export function RightInspector({
         });
         onToast(
           selectedTargets.length === 0
-            ? "请求已发出，各成员的 Agent 正在判断该谁接"
-            : "请求已发出，对方的 Agent 也收到了",
+            ? "请求已发出，等待分配"
+            : "请求已发出",
         );
       }
       setText("");
@@ -418,8 +420,8 @@ export function RightInspector({
       setGroupMentionTargets([]);
       onToast(
         deps.length > 0
-          ? `已在「${group.name}」新建节点，并自动关联 ${deps.length} 个前置依赖`
-          : `已在「${group.name}」新建节点，组内的 Agent 会判断该谁接`,
+          ? `已创建节点，关联 ${deps.length} 个前置`
+          : `已在 ${group.name} 创建节点`,
       );
       onRefresh();
     } catch (err) {
@@ -461,7 +463,7 @@ export function RightInspector({
         (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
       );
       if (!myAgent) {
-        onToast("你还没有接入可用的 Agent。先在左侧「Agent 接入和权限」里接入一个，再让它汇报完成。");
+        onToast("请先在左侧 Agent 接入和权限 中连接一个 Agent");
         return;
       }
       const openReq = snapshot.threadItems.find(
@@ -498,9 +500,9 @@ export function RightInspector({
       });
 
       if (res.status === "auto_published") {
-        onToast(`${myAgent.name} 已直接发布完成汇报（L3）`);
+        onToast(`${myAgent.name} 已发布完成汇报`);
       } else if (res.status === "pending_owner_preflight") {
-        onToast(`${myAgent.name} 起草了完成汇报，等你确认后才会发出（L2）`);
+        onToast(`${myAgent.name} 已起草完成汇报，待你确认`);
       }
       onRefresh();
     } catch (err) {
@@ -575,10 +577,10 @@ export function RightInspector({
                     try {
                       if (isInGroup) {
                         await rossyApi.leaveGroup(activeGroup.id);
-                        onToast(`已退出「${activeGroup.name}」`);
+                        onToast(`已退出 ${activeGroup.name}`);
                       } else {
                         await rossyApi.joinGroup(activeGroup.id);
-                        onToast(`已加入「${activeGroup.name}」`);
+                        onToast(`已加入 ${activeGroup.name}`);
                       }
                       onRefresh();
                     } catch (err) {
@@ -600,7 +602,7 @@ export function RightInspector({
                       try {
                         await rossyApi.archiveGroup(activeGroup.id, true);
                         onSelectGroup(null);
-                        onToast(`已归档「${activeGroup.name}」，节点和历史记录都还在`);
+                        onToast(`已归档 ${activeGroup.name}`);
                         onRefresh();
                       } catch (err) {
                         onToast(err instanceof Error ? err.message : String(err));
@@ -669,7 +671,7 @@ export function RightInspector({
               </h3>
               {groupNodes.length === 0 ? (
                 <p className="text-body text-ink-2">
-                  还没有节点。在下方新建一个，或者把画布上的节点拖到左侧的小组名上。
+                  暂无节点，可在下方新建或从画布拖入
                 </p>
               ) : (
                 <div className="-mx-2">
@@ -737,7 +739,7 @@ export function RightInspector({
           {/* Group composer */}
           <div className="space-y-2 border-t border-rule bg-surface px-4 py-3">
             <div className="flex items-center justify-between gap-2 text-caption">
-              <span className="font-medium text-ink-2">在「{activeGroup.name}」里新建节点</span>
+              <span className="font-medium text-ink-2">在 {activeGroup.name} 新建节点</span>
               <label className="inline-flex cursor-pointer items-center gap-1 text-ink-2">
                 <input
                   type="checkbox"
@@ -811,7 +813,7 @@ export function RightInspector({
                   }
                 }}
                 rows={2}
-                placeholder="要做什么？写「在…之后」自动识别前置，输入 # 选前置节点，回车创建"
+                placeholder="输入任务，# 选前置，回车创建"
                 className="w-full resize-none rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
               <button
@@ -886,7 +888,7 @@ export function RightInspector({
             </div>
 
             {actionCount === 0 ? (
-              <p className="text-body text-ink-2">没有等你确认或回答的事。</p>
+              <p className="text-body text-ink-2">暂无待处理事项</p>
             ) : (
               <div className="space-y-3">
                 {pendingDrafts.slice(0, 2).map((draft) => {
@@ -1030,7 +1032,7 @@ export function RightInspector({
 
                 {incomingRequests.slice(0, 5).map((req) => {
                   const rn = nodeOf(req.nodeId);
-                  const isConflict = req.body.startsWith("【文件冲突】");
+                  const isConflict = /^(?:文件冲突：|\u3010文件冲突\u3011)/.test(req.body);
                   const isBlocking = Boolean(req.request?.blocking);
                   const otherTargets = (req.request?.targetMemberIds ?? [])
                     .filter((id) => id !== currentMemberId)
@@ -1056,7 +1058,7 @@ export function RightInspector({
                           ) : (
                             <Clock className="h-3.5 w-3.5" />
                           )}
-                          {isConflict ? "冲突对齐请求" : isBlocking ? "阻塞请求" : "待你回复"}
+                          {isConflict ? "文件冲突" : isBlocking ? "阻塞请求" : "待你回复"}
                         </span>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="text-ink-3">{memberName(req.authorMemberId)}</span>
@@ -1171,9 +1173,7 @@ export function RightInspector({
               我负责的（{myQueue.length}）
             </h3>
             {myQueue.length === 0 ? (
-              <p className="text-body text-ink-2">
-                还没有分给你的节点。在画布上点「认领」可以接手没人负责的事。
-              </p>
+              <p className="text-body text-ink-2">暂无负责的节点</p>
             ) : (
               <div className="-mx-2">
                 {myQueue.map((item) => (
@@ -1308,7 +1308,7 @@ export function RightInspector({
                   });
                 }}
                 rows={2}
-                placeholder="输入 @ 可提及成员或小组；不指定人时各成员的 Agent 会判断该谁接"
+                placeholder="输入请求，@ 提及成员或小组"
                 className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
               <button
@@ -1398,8 +1398,8 @@ export function RightInspector({
       setShowOverrideMenu(false);
       onToast(
         status
-          ? `已手动标为「${({ active: "进行中", blocked: "已阻塞", completed: "已完成" } as Record<string, string>)[status] ?? status}」`
-          : "状态交回系统自动判断",
+          ? `已设为 ${({ active: "进行中", blocked: "已阻塞", completed: "已完成" } as Record<string, string>)[status] ?? status}`
+          : "已恢复自动状态",
       );
       onRefresh();
     } catch (err) {
@@ -1422,7 +1422,15 @@ export function RightInspector({
     if (!node) return;
     try {
       await rossyApi.updateNode(node.id, { autonomyOverride: nextLevel });
-      onToast(`Agent 权限改为 ${nextLevel.slice(0, 2)}`);
+      onToast(
+        `已切换为 ${
+          nextLevel === "L1_STRICT_DRAFT"
+            ? "每次先确认"
+            : nextLevel === "L2_SEMI_AUTO"
+              ? "完成前确认"
+              : "自动推进"
+        }`,
+      );
       onRefresh();
     } catch (err) {
       toastError(err);
@@ -1440,7 +1448,7 @@ export function RightInspector({
     try {
       await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
       setDepCandidateId("");
-      onToast(`已关联前置「${nodeOf(depNodeId)?.title ?? depNodeId}」`);
+      onToast(`已关联前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`);
       onRefresh();
     } catch (err) {
       toastError(err);
@@ -1455,7 +1463,7 @@ export function RightInspector({
     try {
       const nextDeps = targetNode.dependsOn.filter((id) => id !== depNodeId);
       await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
-      onToast(`已移除前置「${nodeOf(depNodeId)?.title ?? depNodeId}」`);
+      onToast(`已移除前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`);
       onRefresh();
     } catch (err) {
       toastError(err);
@@ -1651,7 +1659,7 @@ export function RightInspector({
                   onSelectNode(null);
                   onSelectGroup(grp.id);
                 }}
-                title={`只看「${grp.name}」小组`}
+                title={`筛选小组 ${grp.name}`}
                 className="inline-flex items-center gap-1 rounded-tag hover:text-ink"
               >
                 <GroupSwatch color={gt.spine} />
@@ -1689,8 +1697,8 @@ export function RightInspector({
                             await rossyApi.updateNode(node.id, { groupIds: nextIds });
                             onToast(
                               assigned
-                                ? `已把这个节点移出「${g.name}」`
-                                : `已把这个节点加入「${g.name}」`,
+                                ? `已移出小组 ${g.name}`
+                                : `已加入小组 ${g.name}`,
                             );
                             onRefresh();
                           } catch (err) {
@@ -1869,9 +1877,9 @@ export function RightInspector({
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-caption font-medium text-wait">
                     <HelpCircle className="h-3.5 w-3.5" />
-                    需要你回答
+                    分工待确认
                   </span>
-                  <span className="text-caption text-ink-3">几个 Agent 的判断合并成了这一个问题</span>
+                  <span className="text-caption text-ink-3">多方建议汇总</span>
                 </div>
                 <p className="text-section text-ink">{el.question}</p>
 
@@ -1961,28 +1969,28 @@ export function RightInspector({
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                disabled={busy || !hasActiveOwnAgent}
-                onClick={() => void handleTestDualTrackCompletion(node)}
-                className="rounded-btn px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-                title={
-                  !hasActiveOwnAgent
-                    ? "先接入一个属于你的 Agent 才能使用"
-                    : node.track === "general"
-                    ? "非研发节点默认 L3：Agent 直接发布完成汇报"
-                    : "研发节点默认 L2：Agent 的完成汇报先放进你的草稿等你确认"
-                }
-              >
-                {node.track === "general" ? "让 Agent 汇报完成" : "让 Agent 起草完成汇报"}
-              </button>
+              {isDemoMode && (
+                <button
+                  type="button"
+                  disabled={busy || !hasActiveOwnAgent}
+                  onClick={() => void handleTestDualTrackCompletion(node)}
+                  className="rounded-btn px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                  title={
+                    !hasActiveOwnAgent
+                      ? "请先连接你的 Agent"
+                      : node.track === "general"
+                        ? "模拟 Agent 直接发布完成汇报"
+                        : "模拟 Agent 起草完成汇报等待确认"
+                  }
+                >
+                  {node.track === "general" ? "模拟 Agent 完工" : "模拟 Agent 起草汇报"}
+                </button>
+              )}
             </div>
 
             {/* Thread */}
             {filteredNodeItems.length === 0 ? (
-              <p className="py-6 text-center text-body text-ink-2">
-                还没有讨论。在下方发请求或拆子项。
-              </p>
+              <p className="py-6 text-center text-body text-ink-2">暂无讨论</p>
             ) : (
               <ol className="relative before:absolute before:bottom-2 before:left-[9px] before:top-2 before:w-px before:bg-rule before:content-['']">
                 {filteredNodeItems.map((item) => {
@@ -2029,14 +2037,14 @@ export function RightInspector({
                                 : "没指定人，由各 Agent 判断该谁接"}
                             </div>
                             <div className="flex items-center gap-1">
-                              {item.request.status === "triaging" && (
+                              {isDemoMode && item.request.status === "triaging" && (
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void handleSimulateTriage(item.request!.requestId)}
                                   className="rounded-btn px-1.5 py-0.5 font-medium text-wait hover:bg-wait-soft disabled:opacity-50"
                                 >
-                                  现在判断该谁接
+                                  立即分配
                                 </button>
                               )}
                               <button
@@ -2092,9 +2100,7 @@ export function RightInspector({
               </div>
 
               {childSubNodes.length === 0 ? (
-                <p className="text-body text-ink-2">
-                  还没有子项。在下方拆分，或者挂上一个已有的节点。
-                </p>
+                <p className="text-body text-ink-2">暂无子项</p>
               ) : (
                 <div className="divide-y divide-rule">
                   {childSubNodes.map((sub) => {
@@ -2180,7 +2186,7 @@ export function RightInspector({
               {linkableCandidates.length > 0 && (
                 <div className="mt-3">
                   <div className="mb-1.5 text-caption text-ink-2">
-                    挂上一个已有的节点。同一件事只保留一份，不重复创建。
+                    关联已有节点，避免重复创建
                   </div>
                   <div className="flex gap-1.5">
                     <select
@@ -2218,7 +2224,7 @@ export function RightInspector({
               <div className="mb-4">
                 <div className="mb-1 text-caption text-ink-3">要先等这些完成</div>
                 {upstreamNodes.length === 0 ? (
-                  <p className="text-body text-ink-2">不用等，这是起点。</p>
+                  <p className="text-body text-ink-2">无前置</p>
                 ) : (
                   <div className="-mx-2 space-y-0.5">
                     {upstreamNodes.map((u) => (
@@ -2243,7 +2249,7 @@ export function RightInspector({
                           disabled={busy}
                           onClick={() => void handleRemoveUpstreamDep(node, u.id)}
                           title="移除这项前置依赖"
-                          aria-label={`移除前置「${u.title}」`}
+                          aria-label={`移除前置 ${u.title}`}
                           className="shrink-0 rounded-tag p-1 text-ink-3 hover:bg-surface hover:text-collide disabled:opacity-50"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -2294,7 +2300,7 @@ export function RightInspector({
                   )}
                 </div>
                 {downstreamNodes.length === 0 ? (
-                  <p className="text-body text-ink-2">没有，这是终点。</p>
+                  <p className="text-body text-ink-2">无后续</p>
                 ) : (
                   <div className="-mx-2">
                     {downstreamNodes.map((d) => (
@@ -2336,7 +2342,7 @@ export function RightInspector({
                 <h3 className="mb-2 text-section font-semibold text-ink">分支</h3>
                 {nodeWorktrees.length === 0 ? (
                   <p className="text-body text-ink-2">
-                    还没有关联的分支。在「分支和冲突」页扫描本机仓库，或者让本机 Agent 上报分支，就会自动关联。
+                    暂无关联分支，可在分支和冲突页绑定仓库或由 Agent 自动同步
                   </p>
                 ) : (
                   <div className="space-y-4">
@@ -2406,9 +2412,7 @@ export function RightInspector({
                           </div>
                         )}
                         <div>
-                          <div className="mb-1 text-ink-3">
-                            改动的文件。只同步路径，不上传源码。
-                          </div>
+                          <div className="mb-1 text-ink-3">改动文件（仅同步路径）</div>
                           <div className="space-y-0.5">
                             {wt.changedFiles.map((f) => (
                               <div key={f} className="break-all font-mono text-ink-2">
@@ -2456,13 +2460,13 @@ export function RightInspector({
 
             {/* Autonomy */}
             <section className="py-5">
-              <h3 className="mb-2 text-section font-semibold text-ink">Agent 能自己做多少</h3>
+              <h3 className="mb-2 text-section font-semibold text-ink">Agent 协作方式</h3>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    ["L1_STRICT_DRAFT", "L1 都先问我"],
-                    ["L2_SEMI_AUTO", "L2 完成时问我"],
-                    ["L3_AUTONOMOUS", "L3 直接推进"],
+                    ["L1_STRICT_DRAFT", "每次先确认"],
+                    ["L2_SEMI_AUTO", "完成前确认"],
+                    ["L3_AUTONOMOUS", "自动推进"],
                   ] as const
                 ).map(([lvl, label]) => (
                   <button
@@ -2482,10 +2486,10 @@ export function RightInspector({
               </div>
               <p className="mt-2 text-caption text-ink-2">
                 {effectiveAutonomy === "L3_AUTONOMOUS"
-                  ? "没有风险标记、把握在 85% 以上时，Agent 直接发布回复并推进。连续自动回复最多 2 轮，防止 Agent 之间来回循环。"
+                  ? "无风险且把握度高时直接发布并推进，连续自动回复最多 2 轮"
                   : effectiveAutonomy === "L2_SEMI_AUTO"
-                    ? "日常进度自动同步。要标记完成或给别人派活时，先放进负责人的草稿等确认。"
-                    : "Agent 的所有公开发言都先放进负责人的草稿，确认后才发出。"}
+                    ? "进度自动同步，标记完成或指派他人前先经本人确认"
+                    : "所有对外回复和请求均先存为草稿，本人确认后发出"}
               </p>
             </section>
           </div>
@@ -2497,7 +2501,7 @@ export function RightInspector({
         {similarDraftMatches.length > 0 && (
           <div className="mb-2.5 rounded-tag border border-wait/40 px-3 py-2 text-caption">
             <div className="text-ink">
-              <span className="font-medium text-wait">可能重复：</span>和「{similarDraftMatches[0]!.title}」相似{" "}
+              <span className="font-medium text-wait">可能重复：</span>与 {similarDraftMatches[0]!.title} 相似{" "}
               <span className="font-mono">{Math.round(similarDraftMatches[0]!.score * 100)}%</span>
             </div>
             <div className="mt-1.5 flex items-center gap-2">
@@ -2571,7 +2575,7 @@ export function RightInspector({
                   onChange={(e) => setBlocking(e.target.checked)}
                   className="accent-ink"
                 />
-                不解决就卡住
+                阻塞当前节点
               </label>
             </div>
           )}
@@ -2619,10 +2623,10 @@ export function RightInspector({
             rows={2}
             placeholder={
               composerMode === "subnode"
-                ? `在「${node.title}」下拆一个子项，输入 @ 可指派成员或小组`
+                ? `在 ${node.title} 下拆子项，@ 指派成员`
                 : composerMode === "request"
-                  ? "输入 @ 提及成员或小组；不选人时各成员的 Agent 会判断该谁接"
-                  : "写评论，输入 @ 可提及成员或小组"
+                  ? "输入请求，@ 提及成员或小组"
+                  : "写评论，@ 提及成员或小组"
             }
             className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />

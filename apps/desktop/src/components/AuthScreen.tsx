@@ -178,7 +178,7 @@ export function AuthScreen({
     }
     if (parsed.serverUrl && parsed.serverUrl !== cleanUrl) {
       setInviteServerPrompt(parsed.serverUrl);
-      setError(`这个邀请链接指向另一台服务器（${parsed.serverUrl}）。确认可信后，先点上方的「切换到这台服务器」。`);
+      setError(`邀请链接指向另一台服务器（${parsed.serverUrl}），确认可信后请先点击上方“切换到这台服务器”`);
       return;
     }
     setBusy(true);
@@ -298,7 +298,7 @@ export function AuthScreen({
                   <span className="truncate font-medium text-ink">{status.workspace.name}</span>
                 )}
                 <span className={status.authMode === "strict" ? "text-ink-2" : "text-wait"}>
-                  {status.authMode === "strict" ? "正式模式" : "演示模式，演示账号人人可登录"}
+                  {status.authMode === "strict" ? "团队模式" : "本地体验环境"}
                 </span>
               </div>
             )}
@@ -341,10 +341,10 @@ export function AuthScreen({
           </h2>
           <p className="mt-0.5 text-caption text-ink-2">
             {mode === "modal"
-              ? "登录后账号会保存在本机，可以在左下角切换。"
+              ? "登录后保存在本机，可在左下角随时切换"
               : tab === "bootstrap"
-                ? "你会成为这个工作空间的第一位管理员。"
-                : "工作空间里只有管理员和成员两种角色，成员可以自己建小组。"}
+                ? "你将成为工作空间管理员"
+                : "输入账号密码，或通过邀请码加入"}
           </p>
         </div>
 
@@ -453,7 +453,7 @@ export function AuthScreen({
               status.demoAccounts.length > 0 && (
                 <div className="mt-6 border-t border-rule pt-4">
                   <div className="mb-2 flex items-center justify-between gap-3">
-                    <span className="text-caption font-medium text-ink-2">演示账号，点一下直接登录</span>
+                    <span className="text-caption font-medium text-ink-2">体验账号，点击快速登录</span>
                     <span className="text-caption text-ink-3">
                       默认密码 <span className="font-mono">{status.demoAccounts[0]?.defaultPassword}</span>
                     </span>

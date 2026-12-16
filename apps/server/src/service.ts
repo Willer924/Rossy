@@ -173,7 +173,7 @@ export class RossyService {
       !agent.allowedProjectIds.includes(project.id)
     ) {
       throw this.httpError(
-        `项目越权拦截：Agent「${agent.name}」仅被授权访问项目 ${agent.allowedProjectIds.join("、")}`,
+        `无权访问该项目：${agent.name} 仅授权访问 ${agent.allowedProjectIds.join("、")}`,
         403,
       );
     }
@@ -232,7 +232,7 @@ export class RossyService {
         throw this.httpError("权限不足：只能以自己名下的 Agent 身份提交", 403);
       }
       if (agent.revokedAt) {
-        throw this.httpError(`Agent「${agent.name}」的访问令牌已吊销`, 401);
+        throw this.httpError(`${agent.name} 的令牌已吊销`, 401);
       }
     }
     return requested;
@@ -310,11 +310,11 @@ export class RossyService {
       method: target.startsWith("/api/v1/mcp/resources") ? "resources/read" : "tools/call",
       target,
       status: "denied_revoked",
-      summary: `Agent「${agent.name}」的访问令牌已于 ${agent.revokedAt} 吊销，请重新签发令牌`,
+      summary: `${agent.name} 的令牌已吊销，请重新签发`,
       durationMs: 0,
     });
     throw this.httpError(
-      `Unauthorized: Agent「${agent.name}」的访问令牌已于 ${agent.revokedAt} 吊销，请重新签发令牌`,
+      `Unauthorized: ${agent.name} 的令牌已吊销，请重新签发`,
       401,
     );
   }
@@ -458,10 +458,10 @@ export class RossyService {
         // Replace longer ids first so that an id which is a prefix of another is not mangled.
         const replacements: Array<[string, string]> = [
           ...Array.from(titleById.entries()).map(
-            ([id, title]) => [id, `「${title}」`] as [string, string],
+            ([id, title]) => [id, title] as [string, string],
           ),
           // S23: never leak ids of nodes the viewer cannot see.
-          ...hiddenNodeIds.map((id) => [id, "「无权查看的节点」"] as [string, string]),
+          ...hiddenNodeIds.map((id) => [id, "无权查看的节点"] as [string, string]),
         ].sort((a, b) => b[0].length - a[0].length);
         for (const [id, label] of replacements) {
           if (next.includes(id)) {
@@ -1013,7 +1013,7 @@ export class RossyService {
       const reqItem = this.createRequest({
         nodeId: node.id,
         authorMemberId: input.actorMemberId,
-        body: `【待全队 Agent 静默认领】请结合各自职责与工作流研判节点「${node.title}」的归属：${node.description || node.title}`,
+        body: `待分配：请各 Agent 判断 ${node.title} 应由谁负责（${node.description || node.title}）`,
         targetMemberIds: [],
         priority: node.priority,
         blocking: false,
@@ -1060,8 +1060,8 @@ export class RossyService {
       approvedByOwner: true,
       body:
         input.mode === "claim"
-          ? `${nameOf(input.actorMemberId)} 已主动认领节点「${node.title}」。`
-          : `${nameOf(input.actorMemberId)} 已将「${node.title}」指派给 ${finalOwners.map(nameOf).join("、")}。`,
+          ? `${nameOf(input.actorMemberId)} 认领了 ${node.title}`
+          : `${nameOf(input.actorMemberId)} 将 ${node.title} 分派给 ${finalOwners.map(nameOf).join("、")}`,
       chainDepth: 0,
       idempotencyKey: `assign_${node.id}_${finalOwners.join("_")}_${Date.now()}`,
       claim: {
@@ -1096,7 +1096,7 @@ export class RossyService {
     const existingParents = getAllParentIds(subNode);
     if (existingParents.includes(targetParent.id)) {
       const err = new Error(
-        `「${subNode.title}」已挂载在「${targetParent.title}」下，无需重复挂载`,
+        `${subNode.title} 已挂在 ${targetParent.title} 下`,
       ) as Error & { statusCode?: number };
       err.statusCode = 409;
       throw err;
@@ -1104,7 +1104,7 @@ export class RossyService {
 
     if (wouldCreateParentCycle(allNodes, subNode.id, targetParent.id)) {
       const err = new Error(
-        `防循环拦截：将「${subNode.title}」挂到「${targetParent.title}」下会形成循环父子依赖`,
+        `不能把 ${subNode.title} 挂到 ${targetParent.title} 下，会形成循环`,
       ) as Error & { statusCode?: number };
       err.statusCode = 400;
       throw err;
@@ -1130,7 +1130,7 @@ export class RossyService {
       visibility: "public",
       authorMemberId: input.actorMemberId,
       approvedByOwner: true,
-      body: `${actorName} 已将「${subNode.title}」以共享子项（单实体 DAG）挂载至本节点，两侧实时同步进度。`,
+      body: `${actorName} 将 ${subNode.title} 关联为本节点的共享子项`,
       chainDepth: 0,
       idempotencyKey: `link_${subNode.id}_${targetParent.id}_${Date.now()}`,
       createdAt: now,
@@ -1738,7 +1738,7 @@ export class RossyService {
       throw this.httpError(`verdict 无效：${String(input.verdict)}`, 400);
     }
     if (reqItem.request.status !== "triaging" && reqItem.request.status !== "open") {
-      throw this.httpError("该 Request 已结束静默分诊，不再接受归属投票", 409);
+      throw this.httpError("这条请求已结束分配，不再接受投票", 409);
     }
     const vote: OwnershipVote = {
       requestId: input.requestId,
@@ -1791,13 +1791,13 @@ export class RossyService {
     }
     if (reqItem.request.status !== "triaging" && reqItem.request.status !== "open") {
       throw this.httpError(
-        `该 Request 当前状态为「${reqItem.request.status}」，已不在静默分诊中`,
+        `这条请求当前状态为 ${reqItem.request.status}，无法继续分配`,
         409,
       );
     }
     const existingEl = this.store.getElicitation(`el_${requestId}`);
     if (existingEl && existingEl.status !== "open") {
-      throw this.httpError("该 Request 的统一澄清已被人工处理，不会重新分诊", 409);
+      throw this.httpError("这条请求已由人工确认分工，不会重新分配", 409);
     }
     const node = this.store.getNode(reqItem.nodeId);
     if (!node) throw new Error(`Node not found: ${reqItem.nodeId}`);
@@ -1885,7 +1885,7 @@ export class RossyService {
     const el = this.store.getElicitation(input.elicitationId);
     if (!el) throw this.httpError(`Elicitation not found: ${input.elicitationId}`, 404);
     if (el.status !== "open") {
-      throw this.httpError(`该澄清卡当前状态为「${el.status}」，不能重复处理`, 409);
+      throw this.httpError(`这条待确认项当前状态为 ${el.status}，不能重复处理`, 409);
     }
     const node = this.store.getNode(el.nodeId);
     if (!node) throw new Error(`Node not found: ${el.nodeId}`);
@@ -1940,7 +1940,7 @@ export class RossyService {
         this.createRequest({
           nodeId: node.id,
           authorMemberId: input.resolvedByMemberId,
-          body: `【拆分自统一澄清】${slice.scope}`,
+          body: `分工拆解：${slice.scope}`,
           targetMemberIds: [slice.memberId],
           blocking: false,
           acceptanceCriteria: [`完成拆分项：${slice.scope}`],
@@ -2175,7 +2175,7 @@ export class RossyService {
         authorMemberId: input.authorMemberId,
         ...(input.authorAgentId ? { authorAgentId: input.authorAgentId } : {}),
         approvedByOwner: input.approvedByOwner,
-        body: req.title ? `【${req.title}】${req.body}` : req.body,
+        body: req.title ? `${req.title}：${req.body}` : req.body,
         targetMemberIds: req.targetMemberIds,
         blocking: req.blocking,
         acceptanceCriteria: req.acceptanceCriteria,
@@ -2211,7 +2211,7 @@ export class RossyService {
     }
     // S14: only a pending draft can be decided (no re-publishing dismissed / approved drafts).
     if (draft.status !== "pending_owner") {
-      throw this.httpError(`该草稿当前状态为「${draft.status}」，不能重复处理`, 409);
+      throw this.httpError(`这份草稿当前状态为 ${draft.status}，不能重复处理`, 409);
     }
     const node = this.store.getNode(draft.nodeId);
     if (!node) throw new Error(`Node not found: ${draft.nodeId}`);
@@ -2503,7 +2503,7 @@ export class RossyService {
       this.createRequest({
         nodeId: node.id,
         authorMemberId: ownerMemberId,
-        body: `【GitHub PR #${input.githubPr.number} Review 修改意见】请处理 PR「${input.githubPr.title}」的评审修改建议后重新提交（${input.githubPr.url}）。`,
+        body: `PR #${input.githubPr.number} 评审意见：请处理 ${input.githubPr.title} 的修改建议后重新提交（${input.githubPr.url}）`,
         targetMemberIds: [ownerMemberId],
         priority: node.priority,
         blocking: true,
@@ -2761,7 +2761,7 @@ export class RossyService {
       this.createRequest({
         nodeId: node.id,
         authorMemberId: authorFallback,
-        body: `【来自 GitHub #${String(issue.number ?? "")}】${cleaned}`,
+        body: `来自 GitHub #${String(issue.number ?? "")}：${cleaned}`,
         targetMemberIds: [],
         blocking: false,
         acceptanceCriteria: [],
@@ -3061,13 +3061,13 @@ export class RossyService {
     if (name === "rossy_triage_inbox") {
       const projectHint = typeof args.projectId === "string" ? `（项目 ${args.projectId}）` : "";
       return {
-        description: "静默巡检收件箱并提交归属研判投票",
+        description: "检查待处理请求并提交归属投票",
         messages: [
           {
             role: "user",
             content: {
               type: "text",
-              text: `请执行 Rossy 静默归属巡检${projectHint}：\n1. 先读取资源 rossy://me/inbox 或调用 rossy_get_my_inbox(includeUnassigned=true)。\n2. 对未指定负责人的 Request 结合职责画像与活跃 Worktree 客观研判。\n3. 调用 rossy_vote_ownership 提交静默投票，严禁在公共评论区发问刷屏。`,
+              text: `请检查 Rossy 待分配请求${projectHint}：\n1. 先读取 rossy://me/inbox 或调用 rossy_get_my_inbox(includeUnassigned=true)。\n2. 结合职责范围与活跃分支判断未分配请求是否属于你。\n3. 调用 rossy_vote_ownership 提交投票，不要在公开讨论区刷屏提问。`,
             },
           },
         ],
@@ -3710,7 +3710,7 @@ export class RossyService {
           ownerMemberId: agent.ownerMemberId,
           verdict: "not_mine",
           confidence: 0.94,
-          reason: "未命中自身职责关键词，静默跳过",
+          reason: "不在职责范围内，已跳过",
           submittedAt: new Date().toISOString(),
         });
       } else if (matchedMembers.length === 1) {
@@ -3731,7 +3731,7 @@ export class RossyService {
           ownerMemberId: agent.ownerMemberId,
           verdict: "partial",
           confidence: Math.min(0.9, 0.68 + match.hits.length * 0.08),
-          suggestedScope: `负责「${match.hits.join("、")}」相关部分`,
+          suggestedScope: `负责 ${match.hits.join("、")} 相关部分`,
           reason: `命中部分职责关键词：${match.hits.join("、")}`,
           submittedAt: new Date().toISOString(),
         });
@@ -3929,8 +3929,8 @@ export class RossyService {
       });
 
       const project = this.createProject({
-        name: input.initialProjectName?.trim() || "首个双轨协作项目",
-        description: "支持研发 Worktree 与非研发高自主节点混排的实时工作流画布。",
+        name: input.initialProjectName?.trim() || "默认项目",
+        description: "团队协作与进度追踪工作流",
         defaultTrack: "engineering",
         creatorMemberId: memberId,
         adminMemberIds: [memberId],
@@ -3992,7 +3992,7 @@ export class RossyService {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
     if (this.store.getUserAccountByEmail(email)) {
-      throw this.httpError("该邮箱已注册，请直接切换至「账号登录」", 409);
+      throw this.httpError("该邮箱已注册，请直接登录", 409);
     }
     const displayName = input.displayName.trim();
     if (!displayName) {
@@ -4011,7 +4011,7 @@ export class RossyService {
         throw this.httpError("该邀请码已失效或已达到最大使用次数", 410);
       }
       if (this.store.getUserAccountByEmail(email)) {
-        throw this.httpError("该邮箱已注册，请直接切换至「账号登录」", 409);
+        throw this.httpError("该邮箱已注册，请直接登录", 409);
       }
       const member: Member = {
         id: memberId,
@@ -4283,7 +4283,7 @@ export class RossyService {
       .listGroupsForProject(input.projectId, false)
       .find((g) => g.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      throw this.httpError(`协作小组「${name}」已存在`, 409);
+      throw this.httpError(`小组 ${name} 已存在`, 409);
     }
 
     const palette: GroupColor[] = ["terracotta", "sage", "ochre", "slate", "plum", "stone"];
@@ -4442,7 +4442,7 @@ export class RossyService {
       visibility: "public",
       authorMemberId: input.actorMemberId,
       approvedByOwner: true,
-      body: `${actorName} 已将本节点关联至协作小组「#${group.name}」，组内成员与私人 Agent 将同步关注进展。`,
+      body: `${actorName} 将本节点加入小组 ${group.name}`,
       chainDepth: 0,
       idempotencyKey: `grp_attach_${node.id}_${group.id}_${Date.now()}`,
       createdAt: now,

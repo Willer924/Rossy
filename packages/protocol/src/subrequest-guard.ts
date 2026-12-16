@@ -244,8 +244,8 @@ export function findSimilarNodes(
         severity: score >= blockThreshold ? "block" : "warn",
         reason:
           score >= blockThreshold
-            ? `与已有项「${n.title}」高度重复（相似度 ${Math.round(score * 100)}%），建议直接共享挂载而非重复创建`
-            : `与已有项「${n.title}」语义相近（相似度 ${Math.round(score * 100)}%），可考虑改为共享挂载`,
+            ? `与已有项 ${n.title} 高度重合（${Math.round(score * 100)}%），建议直接关联`
+            : `与已有项 ${n.title} 相近（${Math.round(score * 100)}%），可考虑直接关联`,
       });
     }
   }
@@ -296,7 +296,7 @@ export function validateSubNodeCreation(input: {
       return {
         allowed: false,
         warnings,
-        blockingError: `子项嵌套深度超过上限（最多 3 层），请平级挂载到「${parent.title}」或其上层节点`,
+        blockingError: `子项层级最多 3 层，请平级挂在 ${parent.title} 或上层节点下`,
         similarMatches: [],
       };
     }
@@ -310,8 +310,8 @@ export function validateSubNodeCreation(input: {
         allowed: false,
         warnings,
         blockingError: input.authorAgentId
-          ? `防幻觉熔断：Agent 在「${parent.title}」下拆分的子项已达上限（${fanOutCap} 条），需人工审批后方可继续拆分`
-          : `「${parent.title}」下挂载的子项数量已达上限（${fanOutCap} 条），建议拆分为独立主节点`,
+          ? `Agent 在 ${parent.title} 下拆分的子项已达上限（${fanOutCap} 条），请人工确认后再拆分`
+          : `${parent.title} 下的子项已达上限（${fanOutCap} 条），建议拆分为独立节点`,
         similarMatches: [],
       };
     }
@@ -326,8 +326,7 @@ export function validateSubNodeCreation(input: {
     return {
       allowed: false,
       warnings,
-      blockingError:
-        "防幻觉约束：Agent 自动拆分子 Request 必须提供来源依据（groundedInEventIds），不得凭空衍生子任务",
+      blockingError: "Agent 拆分子项时需提供来源事件 ID（groundedInEventIds）",
       similarMatches: [],
     };
   }
@@ -377,14 +376,14 @@ export function classifySubNodeVisibility(input: {
   const reasons: string[] = [];
 
   if (expandAll) {
-    reasons.push("已开启「展开全部子项」视图");
+    reasons.push("已展开全部子项");
   }
   if (node.promotedToCanvas) {
-    reasons.push("已固定外显在画布");
+    reasons.push("已固定显示");
   }
   const allParents = getAllParentIds(node);
   if (allParents.length >= 2) {
-    reasons.push(`共享挂载于 ${allParents.length} 个父节点`);
+    reasons.push(`关联到 ${allParents.length} 个父节点`);
   }
   if ((node.priority ?? "P2") === "P0") {
     reasons.push("P0 最高优先级");
@@ -396,9 +395,9 @@ export function classifySubNodeVisibility(input: {
   ) {
     reasons.push(
       derivedStatus === "blocked"
-        ? "存在阻塞风险"
+        ? "阻塞中"
         : derivedStatus === "needs_clarification"
-          ? "待统一澄清"
+          ? "待确认分工"
           : "待认领",
     );
   }
@@ -409,7 +408,7 @@ export function classifySubNodeVisibility(input: {
     : false;
 
   if (node.ownerMemberIds.includes(viewerMemberId) && !viewerOwnsPrimaryParent) {
-    reasons.push("指派给当前查看者");
+    reasons.push("指派给我");
   }
 
   if (primaryParent) {
@@ -418,7 +417,7 @@ export function classifySubNodeVisibility(input: {
       node.ownerMemberIds.length === 0 ||
       node.ownerMemberIds.some((oid) => !parentOwners.has(oid));
     if (hasDifferentOwner) {
-      reasons.push("跨成员协作子项");
+      reasons.push("跨成员协作");
     }
   }
 
@@ -427,7 +426,7 @@ export function classifySubNodeVisibility(input: {
   }
   return {
     displayMode: "micro_track",
-    reasons: ["同负责人内部微步骤，常驻父卡微轨条并在放大/聚焦时展开"],
+    reasons: ["同负责人子步骤"],
   };
 }
 
@@ -501,7 +500,7 @@ export function recommendMembersForNode(input: {
       score += 10;
     } else if (node.track === "general" && !isDevRole) {
       score += 12;
-      reasons.push("匹配非研发高自主分工");
+      reasons.push("适合非研发分工");
     }
 
     // 3. Workflow adjacency (owns direct upstream/downstream or parent)
@@ -512,7 +511,7 @@ export function recommendMembersForNode(input: {
     );
     if (ownsAdjacent) {
       score += 15;
-      reasons.push("负责直接上下游/父节点，上下文最连贯");
+      reasons.push("负责上下游节点");
     }
 
     // 4. Live Worktree / Agent active file-path resonance (zero private code exposure)
@@ -527,7 +526,7 @@ export function recommendMembersForNode(input: {
     if (node.track === "engineering" && memberWorktrees.length > 0) {
       score += pathHit ? 16 : 6;
       reasons.push(
-        `活跃 Worktree：${memberWorktrees[0]!.branch}（${activeFiles.length} 个变更文件）`,
+        `活跃分支：${memberWorktrees[0]!.branch}（${activeFiles.length} 个改动文件）`,
       );
     }
 

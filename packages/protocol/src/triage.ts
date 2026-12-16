@@ -67,7 +67,7 @@ function findOfflineHints(
       hints.push({
         memberId: member.id,
         matchedTerms,
-        reason: `${member.displayName} 当前无在线 Agent，但其职责画像命中关键词：${matchedTerms.join("、")}`,
+        reason: `${member.displayName} 离线，但职责相关：${matchedTerms.join("、")}`,
       });
     }
   }
@@ -147,7 +147,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
       return {
         decision: "auto_assigned",
         assignedMemberIds: explicitTargetMemberIds,
-        reason: `已按显式指定路由给 ${explicitTargetMemberIds.map(memberName).join("、")}`,
+        reason: `已分配给 ${explicitTargetMemberIds.map(memberName).join("、")}`,
         offlineHints,
       };
     }
@@ -164,7 +164,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
     return {
       decision: "auto_assigned",
       assignedMemberIds: [winner.ownerMemberId],
-      reason: `${memberName(winner.ownerMemberId)} 的 Agent 高置信认领（${Math.round(winner.confidence * 100)}%）：${winner.reason}`,
+      reason: `${memberName(winner.ownerMemberId)} 的 Agent 认领（${Math.round(winner.confidence * 100)}%）：${winner.reason}`,
       offlineHints: [],
     };
   }
@@ -197,7 +197,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
         requestId,
         nodeId,
         mode: "confirm_split",
-        question: `该 Request 可能涉及多位成员协作：${summaryParts.join("；")}。请确认是否拆分指派或指定单一负责人？`,
+        question: `涉及多位成员：${summaryParts.join("；")}。确认拆分指派，或指定单一负责人？`,
         candidates,
         offlineHints,
         status: "open",
@@ -215,7 +215,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
         requestId,
         nodeId,
         mode: "resolve_ambiguity",
-        question: `${names} 的 Agent 对该 Request 的归属尚不确定，请统一确认负责人。`,
+        question: `${names} 的 Agent 暂无法确定归属，请指定负责人`,
         candidates,
         offlineHints,
         status: "open",
@@ -227,7 +227,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
   // Nobody claimed or was unsure (all declined or no online votes).
   const offlineSuffix =
     offlineHints.length > 0
-      ? `（检测到离线成员可能相关：${offlineHints.map((h) => memberName(h.memberId)).join("、")}）`
+      ? `（离线成员可能相关：${offlineHints.map((h) => memberName(h.memberId)).join("、")}）`
       : "";
   return {
     decision: "needs_unified_elicitation",
@@ -236,7 +236,7 @@ export function aggregateOwnershipVotes(input: TriageInput): TriageOutcome {
       requestId,
       nodeId,
       mode: "unclaimed_request",
-      question: `目前在线 Agent 均未认领该 Request${offlineSuffix}，请手动指派负责人或补充上下文。`,
+      question: `暂无 Agent 认领这条请求${offlineSuffix}，请指定负责人`,
       candidates: [],
       offlineHints,
       status: "open",

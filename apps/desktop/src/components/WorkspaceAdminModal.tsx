@@ -175,7 +175,7 @@ export function WorkspaceAdminModal({
         return;
       }
       setMyGithub(gh.account);
-      onToast(`读到本机 GitHub 账号 @${gh.account}，点「保存」后生效`);
+      onToast(`已读取 GitHub 账号 @${gh.account}，点击保存生效`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -248,7 +248,7 @@ export function WorkspaceAdminModal({
                 {snapshot.workspace?.name ?? "工作空间"}
               </h3>
               <p className="mt-0.5 text-caption text-ink-2">
-                只有管理员和成员两种角色。成员可以自己建小组。
+                管理成员角色、协作小组与邀请
               </p>
             </div>
             <button
@@ -580,16 +580,16 @@ export function WorkspaceAdminModal({
                 </div>
                 <div>
                   <label className="mb-1 block text-caption font-medium text-ink-2">
-                    你的 Agent 默认能自己做多少
+                    Agent 默认协作方式
                   </label>
                   <select
                     value={myAutonomy}
                     onChange={(e) => setMyAutonomy(e.target.value as AutonomyLevel)}
                     className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   >
-                    <option value="L3_AUTONOMOUS">L3 直接推进（非研发事项默认）</option>
-                    <option value="L2_SEMI_AUTO">L2 研发完成后先等你确认</option>
-                    <option value="L1_STRICT_DRAFT">L1 所有对外发言都先等你确认</option>
+                    <option value="L3_AUTONOMOUS">自动推进（非研发默认）</option>
+                    <option value="L2_SEMI_AUTO">完成前确认（研发默认）</option>
+                    <option value="L1_STRICT_DRAFT">每次先确认</option>
                   </select>
                 </div>
               </div>
@@ -620,7 +620,7 @@ export function WorkspaceAdminModal({
 
               <div>
                 <label className="mb-1 block text-caption font-medium text-ink-2">
-                  你负责的方向，用逗号分隔。Agent 据此判断消息该不该给你，拖拽分配时也会参考。
+                  负责方向（逗号分隔，用于自动分配参考）
                 </label>
                 <input
                   value={myKeywords}

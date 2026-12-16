@@ -190,14 +190,14 @@ export function WorktreeRadarView({
       await rossyApi.createRequest({
         nodeId: firstNodeId,
         authorMemberId: currentMemberId,
-        body: `【文件冲突】${conflict.repoName}/${conflict.filePath} 同时在分支 ${conflict.participants
-          .map((p) => `${p.branch}(@${memberName(p.memberId)})`)
-          .join("、")} 中被修改，请确认合并顺序或拆分边界。`,
+        body: `文件冲突：${conflict.repoName}/${conflict.filePath} 在分支 ${conflict.participants
+          .map((p) => `${p.branch}（@${memberName(p.memberId)}）`)
+          .join("、")} 中同时修改，请确认合并顺序`,
         targetMemberIds: targets,
         blocking: conflict.severity === "high",
-        acceptanceCriteria: ["明确先合并分支", "消除类型或接口冲突"],
+        acceptanceCriteria: ["明确先合并分支", "消除代码冲突"],
       });
-      onToast(`已向 ${targetNames} 发出对齐请求，正在打开节点讨论`);
+      onToast(`已通知 ${targetNames}，正在打开讨论`);
       onRefresh();
       onOpenNode(firstNodeId);
     } catch (err) {
@@ -230,7 +230,7 @@ export function WorktreeRadarView({
             文件冲突（{snapshot.conflicts.length}）
           </h3>
           {snapshot.conflicts.length === 0 ? (
-            <p className="text-body text-ink-2">没有文件冲突。</p>
+            <p className="text-body text-ink-2">无文件冲突</p>
           ) : (
             <div className="space-y-3">
               {snapshot.conflicts.map((c) => {
@@ -296,7 +296,7 @@ export function WorktreeRadarView({
                           </button>
                           <span className="inline-flex items-center gap-1.5 text-caption text-done">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            已由 {memberName(existingReq.authorMemberId)} 发起对齐，两位成员及各自的 Agent 均可在收件箱中查看
+                            {memberName(existingReq.authorMemberId)} 已发起沟通，相关成员与 Agent 均已收到
                           </span>
                         </>
                       ) : (
@@ -309,8 +309,8 @@ export function WorktreeRadarView({
                           {isRaising
                             ? "正在发出…"
                             : n <= 2
-                              ? "约两人对齐"
-                              : `约 ${n} 人对齐`}
+                              ? "发起沟通"
+                              : `通知 ${n} 人沟通`}
                         </button>
                       )}
                     </div>
@@ -327,7 +327,7 @@ export function WorktreeRadarView({
             正在进行的分支（{snapshot.worktrees.length}）
           </h3>
           {snapshot.worktrees.length === 0 && (
-            <p className="text-body text-ink-2">还没有分支上报。在下方扫描本机仓库即可上报。</p>
+            <p className="text-body text-ink-2">暂无活跃分支，可在下方绑定本机仓库</p>
           )}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {snapshot.worktrees.map((wt) => {
@@ -459,7 +459,7 @@ export function WorktreeRadarView({
                     }}
                     className="accent-ink"
                   />
-                  <span>自动静默监听分支变更（免手动扫描）</span>
+                  <span>自动同步分支变更</span>
                 </label>
               )}
               <span className="text-caption text-ink-3">

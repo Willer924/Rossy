@@ -143,7 +143,7 @@ export function evaluateAgentAccess(input: {
       allowed: false,
       status: "denied_revoked",
       requiredScope,
-      reason: `Agent「${agent.name}」的访问令牌已于 ${agent.revokedAt} 吊销，请重新签发令牌`,
+      reason: `${agent.name} 的令牌已吊销，请重新签发`,
       httpStatus: 401,
     };
   }
@@ -157,7 +157,7 @@ export function evaluateAgentAccess(input: {
       allowed: false,
       status: "denied_scope",
       requiredScope,
-      reason: `权限不足：Agent「${agent.name}」缺少「${requiredScope}」权限，已拦截本次调用`,
+      reason: `权限不足：${agent.name} 缺少 ${requiredScope} 权限`,
       httpStatus: 403,
     };
   }
@@ -172,7 +172,7 @@ export function evaluateAgentAccess(input: {
       allowed: false,
       status: "denied_project",
       requiredScope,
-      reason: `项目越权拦截：Agent「${agent.name}」仅被授权访问项目 ${agent.allowedProjectIds.join("、")}`,
+      reason: `无权访问该项目：${agent.name} 仅授权访问 ${agent.allowedProjectIds.join("、")}`,
       httpStatus: 403,
     };
   }

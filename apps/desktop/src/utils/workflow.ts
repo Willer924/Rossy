@@ -91,15 +91,15 @@ export function classifySubNodeVisibility(input: {
     .map((pid) => allNodes.find((n) => n.id === pid))
     .filter((n): n is EnrichedWorkNode => Boolean(n));
 
-  if (expandAll) reasons.push("已开启全量展开");
-  if (node.promotedToCanvas) reasons.push("已固定外显");
-  if (parentIds.length >= 2) reasons.push(`共享挂载于 ${parentIds.length} 个父节点`);
-  if ((node.priority ?? "P2") === "P0") reasons.push("P0 最高优");
+  if (expandAll) reasons.push("已展开全部子项");
+  if (node.promotedToCanvas) reasons.push("已固定显示");
+  if (parentIds.length >= 2) reasons.push(`关联到 ${parentIds.length} 个父节点`);
+  if ((node.priority ?? "P2") === "P0") reasons.push("P0 最高优先级");
 
   const st = node.derivedState.status;
   if (st === "blocked" || st === "needs_clarification" || st === "unassigned") {
     reasons.push(
-      st === "blocked" ? "阻塞中" : st === "needs_clarification" ? "待统一澄清" : "待认领",
+      st === "blocked" ? "阻塞中" : st === "needs_clarification" ? "待确认分工" : "待认领",
     );
   }
 
@@ -123,7 +123,7 @@ export function classifySubNodeVisibility(input: {
 
   return reasons.length > 0
     ? { displayMode: "satellite", reasons }
-    : { displayMode: "micro_track", reasons: ["同负责人内部微步骤"] };
+    : { displayMode: "micro_track", reasons: ["同负责人子步骤"] };
 }
 
 /**
@@ -133,7 +133,7 @@ function extractTokens(text: string): Set<string> {
   const cleaned = text
     .toLowerCase()
     .replace(/[\r\n\t]+/g, " ")
-    .replace(/[，。！？、；：""''（）()[\]{}<>《》【】.,!?;:/\\|@#$%^&*+=~`_-]+/g, " ")
+    .replace(/[，。！？、；：""''（）()[\]{}<>《》\u3010\u3011.,!?;:/\\|@#$%^&*+=~`_-]+/g, " ")
     .trim();
   const tokens = new Set<string>();
   if (!cleaned) return tokens;
@@ -199,8 +199,8 @@ export function findSimilarNodesLocal(
         severity: score >= 0.82 ? "block" : "warn",
         reason:
           score >= 0.82
-            ? `与已有项「${n.title}」高度重合（${Math.round(score * 100)}%），建议直接共享挂载`
-            : `与已有项「${n.title}」语义相近（${Math.round(score * 100)}%），可考虑改为共享挂载`,
+            ? `与 ${n.title} 高度重合（${Math.round(score * 100)}%），建议直接关联`
+            : `与 ${n.title} 相近（${Math.round(score * 100)}%），可考虑直接关联`,
       });
     }
   }
@@ -251,7 +251,7 @@ export function recommendMembersForNodeLocal(
         score += 10;
       } else if (node.track === "general" && !isDevRole) {
         score += 12;
-        reasons.push("匹配非研发高自主分工");
+        reasons.push("适合非研发分工");
       }
 
       const ownsAdj = snapshot.nodes.some(
@@ -261,7 +261,7 @@ export function recommendMembersForNodeLocal(
       );
       if (ownsAdj) {
         score += 15;
-        reasons.push("负责直接上下游/父节点，上下文连贯");
+        reasons.push("负责上下游节点");
       }
 
       const activeFiles = memberWorktrees.flatMap((w) => w.changedFiles);
@@ -274,7 +274,7 @@ export function recommendMembersForNodeLocal(
       });
       if (node.track === "engineering" && memberWorktrees.length > 0) {
         score += pathHit ? 16 : 6;
-        reasons.push(`活跃 Worktree：${memberWorktrees[0]!.branch}`);
+        reasons.push(`活跃分支：${memberWorktrees[0]!.branch}`);
       }
 
       if (threadParticipants.has(member.id)) score += 6;
@@ -425,7 +425,9 @@ export function isWaitingOnPredecessorsOnly(
     status === "blocked" &&
     !isManualOverride &&
     reasons.length > 0 &&
-    reasons.every((r) => r.startsWith("前置依赖未完成："))
+    reasons.every(
+      (r) => r.startsWith("等待前置：") || r.startsWith("前置依赖未完成："),
+    )
   );
 }
 
@@ -660,13 +662,13 @@ export function suggestPredecessorNodes(
       rawClauseScore,
       reason: isHigh
         ? cueText
-          ? `识别到「${cueText}」${sameGroup ? "，匹配同组节点" : ""}`
+          ? `命中顺序词“${cueText}”${sameGroup ? "，匹配同组节点" : ""}`
           : sameGroup
-            ? "识别到前序指向，匹配同组最新节点"
-            : "识别到顺序依赖信号"
+            ? "命中前序指向，匹配同组最新节点"
+            : "命中顺序依赖"
         : sameGroup
-          ? "检测到顺序词，是否先等同组这个节点？"
-          : "检测到顺序词，可能是前置节点",
+          ? "检测到顺序词，可关联同组节点"
+          : "检测到顺序词，可设为前置",
       ...(cueText ? { cueText } : {}),
       sameGroup,
       autoSelect: false, // set below only for the clear #1 high-confidence winner

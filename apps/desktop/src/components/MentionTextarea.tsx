@@ -137,7 +137,7 @@ export function MentionTextarea({
 
   function detectTrigger(text: string, caret: number) {
     const before = text.slice(0, caret);
-    const mentionMatch = /(?:^|[\s，。；：、(!（【])@([^\s@，。；：、)）】]{0,20})$/.exec(before);
+    const mentionMatch = /(?:^|[\s，。；：、(!（\u3010])@([^\s@，。；：、)）\u3011]{0,20})$/.exec(before);
     if (mentionMatch) {
       const query = mentionMatch[1] ?? "";
       const start = caret - query.length - 1;
@@ -146,7 +146,7 @@ export function MentionTextarea({
       return;
     }
     if (nodes && nodes.length > 0 && onReferenceNodeId) {
-      const nodeMatch = /(?:^|[\s，。；：、(!（【])#([^\s#，。；：、)）】]{0,24})$/.exec(before);
+      const nodeMatch = /(?:^|[\s，。；：、(!（\u3010])#([^\s#，。；：、)）\u3011]{0,24})$/.exec(before);
       if (nodeMatch) {
         const query = nodeMatch[1] ?? "";
         const start = caret - query.length - 1;

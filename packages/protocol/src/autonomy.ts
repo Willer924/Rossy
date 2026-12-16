@@ -91,7 +91,7 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
       effectiveAutonomy,
       outcome: "reject_stale_context",
       reasons: [
-        `线程已有新评论更新（草稿基于版本 v${baseThreadVersion}，当前最新为 v${node.threadVersion}），请先读取增量评论再提交`,
+        `讨论已有更新（草稿基于 v${baseThreadVersion}，当前为 v${node.threadVersion}），请先读取最新讨论后再提交`,
       ],
     };
   }
@@ -100,28 +100,28 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
 
   // Guard 1b (S11): a non-finite confidence (NaN / Infinity) always escalates to the owner.
   if (!Number.isFinite(confidence)) {
-    escalationReasons.push("置信度不是有效数值，需由本人确认");
+    escalationReasons.push("把握度无效，需本人确认");
   }
   // Guard 1c (S11): a non-finite chainDepth must not bypass the loop guard.
   if (!Number.isFinite(chainDepth) && actionType !== "progress_signal") {
-    escalationReasons.push("自动接力深度不是有效数值，需人类确认");
+    escalationReasons.push("自动接力轮次无效，需人工确认");
   }
 
   // Guard 2: Loop Guard — stop unbounded Agent -> Agent cascades.
   if (chainDepth >= maxAutoHops && actionType !== "progress_signal") {
     escalationReasons.push(
-      `触发防死循环熔断（当前自动接力深度 ${chainDepth} >= 上限 ${maxAutoHops}），需人类确认`,
+      `自动接力已达上限（${chainDepth}/${maxAutoHops}），需人工确认`,
     );
   }
 
   // Guard 3: Explicit questions for owner.
   if (questionsForOwner.length > 0) {
-    escalationReasons.push(`Agent 有 ${questionsForOwner.length} 个问题需先向本人确认`);
+    escalationReasons.push(`有 ${questionsForOwner.length} 个问题需先向本人确认`);
   }
 
   // Guard 4: Risk red lines (even in L3_AUTONOMOUS).
   if (riskFlags.length > 0) {
-    escalationReasons.push(`命中高风险红线标签：${riskFlags.join(", ")}`);
+    escalationReasons.push(`存在风险项：${riskFlags.join("、")}`);
   }
 
   if (escalationReasons.length > 0) {
@@ -138,13 +138,13 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
       return {
         effectiveAutonomy,
         outcome: "require_owner_preflight",
-        reasons: ["当前节点/成员设置为 L1 严格草稿模式"],
+        reasons: ["当前设置为每次先确认"],
       };
     }
     return {
       effectiveAutonomy,
       outcome: "auto_publish",
-      reasons: ["进度心跳属于低风险遥测信号，允许静默自动同步"],
+      reasons: ["进度更新允许自动同步"],
     };
   }
 
@@ -153,7 +153,7 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
     return {
       effectiveAutonomy,
       outcome: "require_owner_preflight",
-      reasons: ["当前处于 L1 严格草稿模式，公开 Reply 与下游 Request 必须先经本人确认"],
+      reasons: ["当前设置为每次先确认，回复与新请求需本人确认后发出"],
     };
   }
 
@@ -164,27 +164,27 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
       return {
         effectiveAutonomy,
         outcome: "require_owner_preflight",
-        reasons: ["L2 半自动模式下，向同事发起新的 Request 需先由本人确认"],
+        reasons: ["向同事发起新请求需本人确认"],
       };
     }
     if (marksNodeComplete) {
       return {
         effectiveAutonomy,
         outcome: "require_owner_preflight",
-        reasons: ["L2 半自动模式下，标记节点完工的最终 Reply 需先由本人确认"],
+        reasons: ["标记完成前需本人确认"],
       };
     }
     if (confidence < 0.9) {
       return {
         effectiveAutonomy,
         outcome: "require_owner_preflight",
-        reasons: [`L2 半自动模式下回复置信度（${Math.round(confidence * 100)}%）低于 90%，转私密预检`],
+        reasons: [`把握度 ${Math.round(confidence * 100)}% 低于 90%，转为草稿待确认`],
       };
     }
     return {
       effectiveAutonomy,
       outcome: "auto_publish",
-      reasons: ["L2 半自动模式下的高置信过程性 Reply，允许自动发布"],
+      reasons: ["过程进度把握度高，自动发布"],
     };
   }
 
@@ -197,7 +197,7 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
       effectiveAutonomy,
       outcome: "require_owner_preflight",
       reasons: [
-        `置信度（${Math.round(confidence * 100)}%）低于 L3 自动发布阈值（${Math.round(requiredConfidence * 100)}%），先由本人确认`,
+        `把握度 ${Math.round(confidence * 100)}% 低于 ${Math.round(requiredConfidence * 100)}%，转为草稿待确认`,
       ],
     };
   }
@@ -205,6 +205,6 @@ export function evaluateActionGate(input: ActionGateInput): ActionGateDecision {
   return {
     effectiveAutonomy,
     outcome: "auto_publish",
-    reasons: ["L3 高自主模式下满足高置信且无风险红线，直接自动发布并推进流程"],
+    reasons: ["无风险且把握度高，自动发布并推进"],
   };
 }

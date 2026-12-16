@@ -320,7 +320,7 @@ export function App() {
         activeProjectIdRef.current = chosenId;
         setActiveProjectId(chosenId);
         if (preferred && chosenId !== preferred) {
-          showToast(`原项目已不可访问，已切换到「${loaded.project.name}」`);
+          showToast(`原项目不可访问，已切换到 ${loaded.project.name}`);
         }
         setSnapshot(loaded);
         setSelectedNodeId((prev) =>
@@ -494,20 +494,20 @@ export function App() {
           if (targets.includes(memberId) && authorMemberId !== memberId) {
             const sender =
               snap?.members.find((m) => m.id === authorMemberId)?.displayName ?? "队友";
-            const isConflictReq = bodyText.startsWith("【文件冲突】");
+            const isConflictReq = /^(?:文件冲突：|\u3010文件冲突\u3011)/.test(bodyText);
             const preview = bodyText.length > 72 ? `${bodyText.slice(0, 72)}…` : bodyText;
             notify(
               isConflictReq
-                ? "Rossy：收到文件冲突对齐请求"
+                ? "Rossy：文件冲突提醒"
                 : isBlocking
-                  ? "Rossy：收到阻塞请求"
-                  : "Rossy：收到新的请求",
-              `${sender}：${preview || "请在「发给我的请求」中查看并回复"}`,
+                  ? "Rossy：阻塞请求"
+                  : "Rossy：新请求",
+              `${sender}：${preview || "请在发给我的请求中查看"}`,
             );
             showToast(
               isConflictReq
-                ? `${sender} 发起了文件冲突对齐请求，可在左侧「发给我的请求」查看`
-                : `收到 ${sender} 发来的新请求`,
+                ? `${sender} 发起了文件冲突提醒`
+                : `收到 ${sender} 的新请求`,
             );
           }
 
@@ -627,7 +627,7 @@ export function App() {
         void nativeBridge.stopWorktreeWatcher();
         showToast("已关闭本机分支自动监听");
       } else {
-        showToast("已开启本机分支自动静默监听，后续改动会自动上报");
+        showToast("已开启分支自动同步");
       }
     },
     [showToast],
@@ -748,7 +748,7 @@ export function App() {
       setActiveGroupId(res.group.id);
       setSelectedNodeId(null);
       setInspectorCollapsed(false);
-      showToast(`已创建小组「${res.group.name}」`);
+      showToast(`已创建小组 ${res.group.name}`);
       void loadProjectsAndSnapshot();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -769,7 +769,7 @@ export function App() {
         triggerTriage: Boolean(targetNode && targetNode.ownerMemberIds.length === 0),
       });
       showToast(
-        `已把「${targetNode?.title ?? targetNodeId}」加入小组「${group?.name ?? groupId}」`,
+        `已将 ${targetNode?.title ?? targetNodeId} 加入 ${group?.name ?? groupId}`,
       );
       void loadProjectsAndSnapshot();
     } catch (err) {
@@ -808,7 +808,7 @@ export function App() {
       setSelectedNodeId(null);
       setActiveGroupId(null);
       await loadProjectsAndSnapshot(res.project.id, currentMemberId);
-      showToast(`已创建项目「${res.project.name}」`);
+      showToast(`已创建项目 ${res.project.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -829,7 +829,7 @@ export function App() {
         mode: "assign",
       });
       showToast(
-        `已把「${targetNode?.title ?? targetNodeId}」分给 ${member?.displayName ?? memberId}`,
+        `已将 ${targetNode?.title ?? targetNodeId} 分配给 ${member?.displayName ?? memberId}`,
       );
       void loadProjectsAndSnapshot();
     } catch (err) {
@@ -853,7 +853,7 @@ export function App() {
       showToast(
         res.triageOutcome?.decision === "auto_assigned"
           ? `已分配：${res.triageOutcome.reason}`
-          : `已让各成员的 Agent 判断「${targetNode?.title ?? ""}」该谁接。几个人都可能接，已合并成一个问题等你回答`,
+          : `多名成员可能相关，请在 ${targetNode?.title ?? "该节点"} 确认负责人`,
       );
       setSelectedNodeId(targetNodeId);
       setInspectorCollapsed(false);
@@ -1033,7 +1033,6 @@ export function App() {
             <div className="text-section font-semibold text-ink">Rossy</div>
             <div className="truncate text-caption text-ink-3">
               {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-              {activeProfile.authMode !== "strict" && <span className="ml-2 text-wait">演示模式</span>}
             </div>
           </div>
           <div className="flex items-center">
@@ -1157,7 +1156,7 @@ export function App() {
             </div>
 
             {activeProjectGroups.length === 0 && (
-              <p className="px-2 pb-1 text-caption text-ink-3">还没有小组。</p>
+              <p className="px-2 pb-1 text-caption text-ink-3">暂无小组</p>
             )}
             <div className="space-y-0.5">
               {myGroups.length > 0 && otherGroups.length > 0 && (
@@ -1216,7 +1215,7 @@ export function App() {
 
             {draggingNode && (
               <p className="mb-2 px-2 text-caption text-ink-2">
-                正在分配「<span className="font-medium text-ink">{draggingNode.title}</span>」。拖到成员或上方的小组上。
+                正在分配 <span className="font-medium text-ink">{draggingNode.title}</span>，拖至成员或小组
               </p>
             )}
 
@@ -1457,7 +1456,7 @@ export function App() {
           <div>
             <h2 className="text-title font-semibold text-ink">连不上服务器</h2>
             <p className="mt-1.5 max-w-md text-body text-ink-2">
-              Rossy 要连上同步服务器才能看到团队的实时状态。可以在本机启动一个，或者在「Agent 接入和权限」里填写团队服务器的地址。会自动重试。
+              无法连接同步服务器。可启动本机服务，或在 Agent 设置中检查服务器地址，系统会自动重连。
             </p>
           </div>
           <div className="flex gap-2">
@@ -1831,6 +1830,7 @@ export function App() {
                   node={selectedNode}
                   activeGroupId={activeGroupId}
                   currentMemberId={currentMemberId}
+                  isDemoMode={activeProfile.authMode !== "strict"}
                   expandAllSubNodes={expandAllSubNodes}
                   isItemRead={isItemRead}
                   onMarkItemRead={handleMarkItemRead}

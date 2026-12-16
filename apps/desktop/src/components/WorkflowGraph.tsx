@@ -282,7 +282,7 @@ function GroupMeta({
               e.stopPropagation();
               onSelectGroup(g.id);
             }}
-            title={`只看「${g.name}」小组`}
+            title={`筛选小组 ${g.name}`}
             className="nodrag inline-flex items-center gap-1 rounded-tag hover:text-ink"
           >
             <GroupSwatch color={gt.spine} />
@@ -439,7 +439,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
           {workNode.track === "general" && workNode.artifactRefs.length > 0 && (
             <div className="mt-2 flex items-center justify-between gap-2 rounded-tag bg-sunken px-2 py-1 text-caption text-ink-2">
               <span className="truncate">{workNode.artifactRefs[0]?.title}</span>
-              <span className="shrink-0 text-ink-3">L3 自动</span>
+              <span className="shrink-0 text-ink-3">自动推进</span>
             </div>
           )}
 
@@ -448,18 +448,20 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">
-                和别人同时改 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
+                文件冲突 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
               </span>
             </div>
           ) : derivedState.openElicitationIds.length > 0 ? (
             <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
               <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-              {derivedState.openElicitationIds.length} 个问题等人回答，先确认谁来做
+              {derivedState.openElicitationIds.length === 1
+                ? "待确认负责人"
+                : `${derivedState.openElicitationIds.length} 项分工待确认`}
             </div>
           ) : isStale ? (
             <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
               <Clock className="h-3.5 w-3.5 shrink-0" />
-              超过 48 小时没有更新
+              超过 48 小时无更新
             </div>
           ) : null}
         </>
@@ -808,17 +810,17 @@ function SpatialWorkflowCanvas({
       const dst = snapshot.nodes.find((n) => n.id === connection.target);
       if (!src || !dst) return;
       if (dst.dependsOn.includes(src.id)) {
-        onToast(`「${src.title}」已经是「${dst.title}」的前置节点`);
+        onToast(`${src.title} 已是前置节点`);
         return;
       }
       const nextDeps = [...dst.dependsOn, src.id];
       if (wouldCreateDependencyCycleLocal(snapshot.nodes, dst.id, nextDeps)) {
-        onToast("不能连线：会形成循环依赖");
+        onToast("无法连线：存在循环依赖");
         return;
       }
       try {
         await rossyApi.updateNode(dst.id, { dependsOn: nextDeps });
-        onToast(`已连接先后顺序：「${src.title}」→「${dst.title}」`);
+        onToast(`已关联前置：${src.title} → ${dst.title}`);
         onRefresh();
       } catch (err) {
         onToast(err instanceof Error ? err.message : String(err));
@@ -835,7 +837,7 @@ function SpatialWorkflowCanvas({
       const nextDeps = targetNode.dependsOn.filter((id) => id !== sourceNode.id);
       await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
       setSelectedEdgeId(null);
-      onToast(`已断开「${sourceNode.title}」→「${targetNode.title}」的依赖连线`);
+      onToast(`已断开依赖：${sourceNode.title} → ${targetNode.title}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -884,7 +886,7 @@ function SpatialWorkflowCanvas({
           mode: "claim",
         });
         const nodeTitle = snapshot.nodes.find((n) => n.id === nodeId)?.title ?? "";
-        onToast(`已认领「${nodeTitle}」`);
+        onToast(`已认领 ${nodeTitle}`);
         onRefresh();
       } catch (err) {
         onToast(err instanceof Error ? err.message : String(err));
@@ -904,7 +906,7 @@ function SpatialWorkflowCanvas({
         });
         const srcTitle = snapshot.nodes.find((n) => n.id === draggingNodeId)?.title ?? "";
         const dstTitle = snapshot.nodes.find((n) => n.id === targetParentId)?.title ?? "";
-        onToast(`「${srcTitle}」现在也挂在「${dstTitle}」下`);
+        onToast(`已将 ${srcTitle} 关联到 ${dstTitle}`);
         onEndAssignDrag();
         onRefresh();
       } catch (err) {
@@ -1459,18 +1461,16 @@ function SpatialWorkflowCanvas({
         <div className="pointer-events-auto inline-flex items-center gap-2 rounded-btn border border-rule bg-surface px-3 py-1 text-caption text-ink-2">
           {selectedWorkNode ? (
             <span>
-              正在看 <span className="font-medium text-ink">{selectedWorkNode.title}</span> 和它的上下游
+              聚焦 <span className="font-medium text-ink">{selectedWorkNode.title}</span>
             </span>
           ) : activeGroup && activeGroupTokens ? (
             <span className="inline-flex items-center gap-1.5">
               <GroupSwatch color={activeGroupTokens.spine} />
               <span className="font-medium text-ink">{activeGroup.name}</span>
-              <span>
-                {groupLens.primaryIds.size} 个节点，其他组的上下游以淡色显示
-              </span>
+              <span>{groupLens.primaryIds.size} 个节点</span>
             </span>
           ) : (
-            <span>全部节点。点一个节点或小组可以聚焦，按 Esc 返回</span>
+            <span>全部节点</span>
           )}
         </div>
         {(selectedWorkNode || activeGroup) && (
@@ -1589,7 +1589,7 @@ function SpatialWorkflowCanvas({
                   >
                     <div className="text-body font-semibold text-ink">研发</div>
                     <div className="mt-0.5 text-caption text-ink-2">
-                      关联分支，检测文件冲突。完成后先等负责人确认（L2）
+                      关联分支与冲突检测，完成前确认
                     </div>
                   </button>
                   <button
@@ -1604,7 +1604,7 @@ function SpatialWorkflowCanvas({
                   >
                     <div className="text-body font-semibold text-ink">非研发</div>
                     <div className="mt-0.5 text-caption text-ink-2">
-                      文档等交付物。Agent 把握高时直接推进（L3）
+                      文档与交付物，Agent 自动推进
                     </div>
                   </button>
                 </div>
@@ -1649,7 +1649,7 @@ function SpatialWorkflowCanvas({
                     setNewManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
                   }}
                   rows={2}
-                  placeholder="做完是什么样子（写「在…之后」会自动识别前置，输入 # 可选前置节点）"
+                  placeholder="验收标准，输入 # 选前置节点"
                   className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                 />
               </div>
@@ -1683,12 +1683,12 @@ function SpatialWorkflowCanvas({
                     onChange={(e) => setNewParentId(e.target.value)}
                     className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                   >
-                    <option value="">不放，作为主节点</option>
+                    <option value="">主节点</option>
                     {snapshot.nodes
                       .filter((n) => !isSubNode(n))
                       .map((n) => (
                         <option key={n.id} value={n.id}>
-                          放在「{n.title}」下
+                          归属 {n.title}
                         </option>
                       ))}
                   </select>

@@ -10,12 +10,12 @@ const STATUS_META: Record<
     textColor: "text-collide",
   },
   needs_clarification: {
-    label: "等待澄清",
+    label: "待确认",
     dotColor: "bg-wait",
     textColor: "text-wait",
   },
   pending_owner_confirm: {
-    label: "等负责人确认",
+    label: "待本人确认",
     dotColor: "bg-wait",
     textColor: "text-wait",
   },
@@ -72,7 +72,7 @@ export function InferredStatusBadge({
 export function TrackBadge({ track }: { track: ProjectTrack }) {
   return (
     <span className="text-caption text-ink-3">
-      {track === "engineering" ? "工程" : "通用"}
+      {track === "engineering" ? "研发" : "非研发"}
     </span>
   );
 }
