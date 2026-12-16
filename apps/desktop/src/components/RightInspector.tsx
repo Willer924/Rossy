@@ -71,13 +71,12 @@ export function RightInspector({
   currentMemberId,
   isDemoMode = false,
   expandAllSubNodes,
-  isItemRead,
-  onMarkItemRead,
-  onToggleItemRead,
   onSelectNode,
   onSelectGroup,
   onCollapse,
   onRefresh,
+  onOpenInbox,
+  onOpenConflicts,
   onOpenPreFlight,
   onOpenFollowUpModal,
   onToast,
@@ -88,13 +87,12 @@ export function RightInspector({
   currentMemberId: string;
   isDemoMode?: boolean;
   expandAllSubNodes: boolean;
-  isItemRead?: (itemKey: string, fingerprint: string) => boolean;
-  onMarkItemRead?: (itemKey: string, fingerprint: string) => void;
-  onToggleItemRead?: (itemKey: string, fingerprint: string) => void;
   onSelectNode: (nodeId: string | null) => void;
   onSelectGroup: (groupId: string | null) => void;
   onCollapse: () => void;
   onRefresh: () => void;
+  onOpenInbox?: () => void;
+  onOpenConflicts?: () => void;
   onOpenPreFlight: () => void;
   onOpenFollowUpModal?: (node: EnrichedWorkNode) => void;
   onToast: (msg: string) => void;
@@ -844,17 +842,15 @@ export function RightInspector({
         return b.createdAt.localeCompare(a.createdAt);
       });
 
-    const actionCount =
-      pendingDrafts.length +
-      openElicitations.length +
-      incomingRequests.length +
-      snapshot.conflicts.length;
+    const inboxTotal =
+      pendingDrafts.length + openElicitations.length + incomingRequests.length;
+    const actionCount = inboxTotal + snapshot.conflicts.length;
 
     return (
       <aside className="flex h-full flex-col border-l border-rule bg-paper">
         {/* Overview header */}
         <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 className="text-title font-semibold text-ink">今天</h2>
+          <h2 className="text-title font-semibold text-ink">概览</h2>
           <button
             type="button"
             onClick={onCollapse}
@@ -867,22 +863,23 @@ export function RightInspector({
         </div>
 
         <div className="flex-1 divide-y divide-rule overflow-y-auto px-5">
-          {/* 1. Needs you */}
+          {/* 1. Compact pending summary (full triage lives in the dedicated Inbox view) */}
           <section className="py-5">
             <div className="mb-2.5 flex items-center justify-between">
               <h3 className="text-section font-semibold text-ink">
-                需要你处理
+                待处理
                 {actionCount > 0 && (
                   <span className="ml-1.5 tabular-nums text-wait">{actionCount}</span>
                 )}
               </h3>
-              {pendingDrafts.length > 0 && (
+              {inboxTotal > 0 && onOpenInbox && (
                 <button
                   type="button"
-                  onClick={onOpenPreFlight}
-                  className="text-caption font-medium text-ink-2 hover:text-ink hover:underline"
+                  onClick={onOpenInbox}
+                  className="inline-flex items-center gap-1 text-caption font-medium text-ink hover:underline"
                 >
-                  全部草稿
+                  全部处理
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -890,279 +887,55 @@ export function RightInspector({
             {actionCount === 0 ? (
               <p className="text-body text-ink-2">暂无待处理事项</p>
             ) : (
-              <div className="space-y-3">
-                {pendingDrafts.slice(0, 2).map((draft) => {
-                  const ag = agentOf(draft.agentId);
-                  const dn = nodeOf(draft.nodeId);
-                  const readKey = `draft:${draft.id}`;
-                  const readFp = draft.createdAt;
-                  const read = isItemRead?.(readKey, readFp) ?? false;
-                  return (
-                    <div key={draft.id} className="rounded-card border border-rule bg-surface p-3.5">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-caption font-medium text-wait">
-                          <Clock className="h-3.5 w-3.5" />
-                          等你确认
-                        </span>
-                        <div className="flex min-w-0 items-center gap-2 text-caption">
-                          <span className="truncate text-ink-2">
-                            {ag?.name ?? "Agent"} 代你起草
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onToggleItemRead?.(readKey, readFp)}
-                            className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
-                              read ? "text-ink-3" : "font-medium text-ink"
-                            }`}
-                            title={read ? "标为未读" : "标为已读"}
-                          >
-                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
-                            {read ? "已读" : "未读"}
-                          </button>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onMarkItemRead?.(readKey, readFp);
-                          onSelectNode(draft.nodeId);
-                        }}
-                        className="text-left text-body font-medium text-ink hover:underline"
-                      >
-                        {dn?.title ?? draft.nodeId}
-                      </button>
-                      {(draft.proposedReplyBody || draft.questionsForOwner[0]) && (
-                        <p className="mt-1 line-clamp-3 text-body text-ink-2">
-                          {draft.questionsForOwner[0] ?? draft.proposedReplyBody}
-                        </p>
-                      )}
-                      <div className="mt-3 flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            onMarkItemRead?.(readKey, readFp);
-                            void handleQuickApproveDraft(draft);
-                          }}
-                          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-                        >
-                          发布
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onMarkItemRead?.(readKey, readFp);
-                            onOpenPreFlight();
-                          }}
-                          className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
-                        >
-                          修改后发布
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {openElicitations.slice(0, 2).map((el) => {
-                  const en = nodeOf(el.nodeId);
-                  const readKey = `el:${el.id}`;
-                  const readFp = el.createdAt;
-                  const read = isItemRead?.(readKey, readFp) ?? false;
-                  return (
-                    <div key={el.id} className="rounded-card border border-rule bg-surface p-3.5">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-caption font-medium text-wait">
-                          <HelpCircle className="h-3.5 w-3.5" />
-                          需要你回答
-                        </span>
-                        <div className="flex min-w-0 items-center gap-2 text-caption">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onMarkItemRead?.(readKey, readFp);
-                              onSelectNode(el.nodeId);
-                            }}
-                            className="min-w-0 truncate text-ink-2 hover:text-ink hover:underline"
-                          >
-                            {en?.title ?? "查看节点"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onToggleItemRead?.(readKey, readFp)}
-                            className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
-                              read ? "text-ink-3" : "font-medium text-ink"
-                            }`}
-                            title={read ? "标为未读" : "标为已读"}
-                          >
-                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
-                            {read ? "已读" : "未读"}
-                          </button>
-                        </div>
-                      </div>
-                      <p className="line-clamp-3 text-section text-ink">{el.question}</p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {el.candidates.length > 1 && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              onMarkItemRead?.(readKey, readFp);
-                              void handleResolveElicitationSplit(el);
-                            }}
-                            className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-                          >
-                            按建议分给 {el.candidates.length} 人
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            onMarkItemRead?.(readKey, readFp);
-                            void handleResolveSingle(el, currentMemberId);
-                          }}
-                          className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                        >
-                          我来做
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {incomingRequests.slice(0, 5).map((req) => {
-                  const rn = nodeOf(req.nodeId);
-                  const isConflict = /^(?:文件冲突：|\u3010文件冲突\u3011)/.test(req.body);
-                  const isBlocking = Boolean(req.request?.blocking);
-                  const otherTargets = (req.request?.targetMemberIds ?? [])
-                    .filter((id) => id !== currentMemberId)
-                    .map((id) => memberName(id));
-                  const readKey = `req:${req.id}`;
-                  const readFp = req.createdAt;
-                  const read = isItemRead?.(readKey, readFp) ?? false;
-                  return (
-                    <div
-                      key={req.id}
-                      className={`rounded-card border bg-surface p-3.5 ${
-                        isBlocking ? "border-collide" : "border-rule"
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-2 text-caption">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-medium ${
-                            isBlocking ? "text-collide" : "text-wait"
-                          }`}
-                        >
-                          {isBlocking ? (
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                          ) : (
-                            <Clock className="h-3.5 w-3.5" />
-                          )}
-                          {isConflict ? "文件冲突" : isBlocking ? "阻塞请求" : "待你回复"}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="text-ink-3">{memberName(req.authorMemberId)}</span>
-                          <button
-                            type="button"
-                            onClick={() => onToggleItemRead?.(readKey, readFp)}
-                            className={`inline-flex items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
-                              read ? "text-ink-3" : "font-medium text-ink"
-                            }`}
-                            title={read ? "标为未读" : "标为已读"}
-                          >
-                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
-                            {read ? "已读" : "未读"}
-                          </button>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onMarkItemRead?.(readKey, readFp);
-                          onSelectNode(req.nodeId);
-                        }}
-                        className="block w-full text-left hover:opacity-90"
-                      >
-                        <div className="truncate text-body font-medium text-ink">
-                          {rn?.title ?? req.nodeId}
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-body text-ink-2">{req.body}</p>
-                        <div className="mt-2 flex items-center justify-between gap-2 text-caption text-ink-3">
-                          <span>
-                            {otherTargets.length > 0
-                              ? `同时抄送 ${otherTargets.join("、")}`
-                              : formatRelativeTime(req.createdAt)}
-                          </span>
-                          <span className="inline-flex items-center gap-1 font-medium text-ink">
-                            去回复
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </span>
-                        </div>
-                      </button>
-                    </div>
-                  );
-                })}
-
-                {snapshot.conflicts.slice(0, 1).map((c) => {
-                  const readKey = `conflict:${c.repoName}:${c.filePath}`;
-                  const readFp = c.participants.map((p) => `${p.memberId}:${p.branch}`).sort().join("|");
-                  const read = isItemRead?.(readKey, readFp) ?? false;
-                  return (
-                    <div
-                      key={`${c.repoName}_${c.filePath}`}
-                      className={`rounded-card border bg-surface p-3.5 ${
-                        c.severity === "high" ? "border-collide" : "border-rule"
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-2 text-caption">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-medium ${
-                            c.severity === "high" ? "text-collide" : "text-wait"
-                          }`}
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          {c.severity === "high"
-                            ? `${new Set(c.participants.map((p) => p.memberId)).size} 人同时修改`
-                            : "有重叠修改"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onToggleItemRead?.(readKey, readFp)}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
-                            read ? "text-ink-3" : "font-medium text-ink"
-                          }`}
-                          title={read ? "标为未读" : "标为已读"}
-                        >
-                          {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
-                          {read ? "已读" : "未读"}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onMarkItemRead?.(readKey, readFp);
-                          const targetId = c.participants[0]?.nodeId;
-                          if (targetId) onSelectNode(targetId);
-                        }}
-                        className="block w-full text-left hover:opacity-90"
-                      >
-                        <div className="break-all font-mono text-body text-ink">{c.filePath}</div>
-                        <div className="mt-1.5 space-y-0.5">
-                          {c.participants.map((p) => (
-                            <div
-                              key={`${p.memberId}:${p.branch}`}
-                              className="flex items-center gap-2 text-caption text-ink-2"
-                            >
-                              <IdentityDot memberId={p.memberId} />
-                              <span className="text-ink">{memberName(p.memberId)}</span>
-                              <span className="truncate font-mono">{p.branch}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </button>
-                    </div>
-                  );
-                })}
+              <div className="divide-y divide-rule rounded-card border border-rule bg-surface text-body">
+                {incomingRequests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInbox?.()}
+                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
+                  >
+                    <span className="text-ink">发给我的请求</span>
+                    <span className="font-mono text-caption font-semibold text-wait">
+                      {incomingRequests.length}
+                    </span>
+                  </button>
+                )}
+                {openElicitations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInbox?.()}
+                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
+                  >
+                    <span className="text-ink">分工待确认</span>
+                    <span className="font-mono text-caption font-semibold text-wait">
+                      {openElicitations.length}
+                    </span>
+                  </button>
+                )}
+                {pendingDrafts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInbox?.()}
+                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
+                  >
+                    <span className="text-ink">待确认草稿</span>
+                    <span className="font-mono text-caption font-semibold text-wait">
+                      {pendingDrafts.length}
+                    </span>
+                  </button>
+                )}
+                {snapshot.conflicts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenConflicts?.()}
+                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
+                  >
+                    <span className="text-collide">文件冲突</span>
+                    <span className="font-mono text-caption font-semibold text-collide">
+                      {snapshot.conflicts.length}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </section>

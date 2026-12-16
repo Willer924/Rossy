@@ -6,10 +6,8 @@ import {
   Map as MapIcon,
   PanelRightOpen,
   Plus,
-  RefreshCw,
   Search,
   UserPlus,
-  Users,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +27,7 @@ import {
 import { AgentBridgeModal } from "./components/AgentBridgeModal";
 import { AuthScreen } from "./components/AuthScreen";
 import { Avatar, GroupSwatch } from "./components/Identity";
+import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
 import { OwnerPreFlightPanel } from "./components/OwnerPreFlightPanel";
 import { RightInspector } from "./components/RightInspector";
@@ -86,7 +85,7 @@ export function App() {
   const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"workflow" | "worktrees">("workflow");
+  const [activeTab, setActiveTab] = useState<"workflow" | "inbox" | "worktrees">("workflow");
   const [workflowViewMode, setWorkflowViewMode] = useState<"map" | "list">("map");
   const [filter, setFilter] = useState<WorkflowFilterState>(INITIAL_FILTER);
   const [expandAllSubNodes, setExpandAllSubNodes] = useState(false);
@@ -967,8 +966,9 @@ export function App() {
   const incomingRequestCount = myIncomingRequests.length;
   const hasBlockingIncomingRequest = myIncomingRequests.some((ti) => ti.request?.blocking);
   const conflictCount = snapshot?.conflicts.length ?? 0;
-  const actionNeededTotal =
-    pendingDraftCount + openElicitationCount + incomingRequestCount + conflictCount;
+  const inboxActionTotal =
+    pendingDraftCount + openElicitationCount + incomingRequestCount;
+  const actionNeededTotal = inboxActionTotal + conflictCount;
 
   const selectedNode =
     snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
@@ -1027,116 +1027,73 @@ export function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-paper text-ink">
       {/* Left sidebar */}
       <aside className="flex w-[248px] shrink-0 flex-col border-r border-rule bg-sunken px-3 py-4">
-        {/* Brand + workspace */}
-        <div className="mb-3 flex items-start justify-between px-1">
-          <div className="min-w-0">
-            <div className="text-section font-semibold text-ink">Rossy</div>
-            <div className="truncate text-caption text-ink-3">
-              {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-            </div>
-          </div>
-          <div className="flex items-center">
-            <button
-              type="button"
-              onClick={() => setShowWorkspaceAdmin(true)}
-              title="成员、邀请和设置"
-              aria-label="成员、邀请和设置"
-              className="rounded-btn p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <Users className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowNewProject(true)}
-              title="新建项目"
-              aria-label="新建项目"
-              className="rounded-btn p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
+        {/* Zone 1: Workspace + Project Scope */}
+        <div className="mb-3 px-1">
+          <div className="text-section font-semibold text-ink">Rossy</div>
+          <div className="truncate text-caption text-ink-3">
+            {snapshot?.workspace?.name ?? activeProfile.workspaceName}
           </div>
         </div>
 
-        <select
-          value={activeProjectId}
-          onChange={(e) => {
-            activeProjectIdRef.current = e.target.value;
-            setActiveProjectId(e.target.value);
-            setSelectedNodeId(null);
-            setActiveGroupId(null);
-            void loadProjectsAndSnapshot(e.target.value, currentMemberId);
-          }}
-          aria-label="当前项目"
-          className="mb-4 w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <div className="mb-4 flex items-center gap-1.5">
+          <select
+            value={activeProjectId}
+            onChange={(e) => {
+              activeProjectIdRef.current = e.target.value;
+              setActiveProjectId(e.target.value);
+              setSelectedNodeId(null);
+              setActiveGroupId(null);
+              void loadProjectsAndSnapshot(e.target.value, currentMemberId);
+            }}
+            aria-label="当前项目"
+            className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setShowNewProject(true)}
+            title="新建项目"
+            aria-label="新建项目"
+            className="shrink-0 rounded-tag border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
 
-        {/* Views */}
-        <nav className="space-y-0.5">
-          <button type="button" onClick={() => setActiveTab("workflow")} className={sideRow(activeTab === "workflow")}>
+        {/* Zone 2: Primary Views (mutually exclusive) */}
+        <nav className="space-y-0.5" aria-label="主视图">
+          <button
+            type="button"
+            onClick={() => setActiveTab("workflow")}
+            className={sideRow(activeTab === "workflow")}
+          >
             <span>工作流</span>
           </button>
-          <button type="button" onClick={() => setActiveTab("worktrees")} className={sideRow(activeTab === "worktrees")}>
+          <button
+            type="button"
+            onClick={() => setActiveTab("inbox")}
+            className={sideRow(activeTab === "inbox")}
+          >
+            <span>待处理</span>
+            {inboxActionTotal > 0 &&
+              count(inboxActionTotal, hasBlockingIncomingRequest ? "collide" : "wait")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("worktrees")}
+            className={sideRow(activeTab === "worktrees")}
+          >
             <span>分支和冲突</span>
             {conflictCount > 0 && count(conflictCount, "collide")}
           </button>
         </nav>
 
-        <hr className="mx-2 my-3 border-rule" />
-
-        {/* Needs you */}
-        <h3 className="mb-1 px-2 text-body font-semibold text-ink-2">需要你处理</h3>
-        <div className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab("workflow");
-              setSelectedNodeId(null);
-              setActiveGroupId(null);
-              setInspectorCollapsed(false);
-            }}
-            className={sideRow(false)}
-          >
-            <span>发给我的请求</span>
-            {count(incomingRequestCount, hasBlockingIncomingRequest ? "collide" : "wait")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab("workflow");
-              setSelectedNodeId(null);
-              setActiveGroupId(null);
-              setInspectorCollapsed(false);
-            }}
-            className={sideRow(false)}
-          >
-            <span>等你回答</span>
-            {count(openElicitationCount, "wait")}
-          </button>
-          <button type="button" onClick={() => setActiveTab("worktrees")} className={sideRow(false)}>
-            <span>文件冲突</span>
-            {count(conflictCount, "collide")}
-          </button>
-          <button type="button" onClick={() => setShowPreFlight(true)} className={sideRow(false)}>
-            <span>等你确认的草稿</span>
-            {count(pendingDraftCount, "wait")}
-          </button>
-          <button type="button" onClick={() => setShowAgentBridge(true)} className={sideRow(false)}>
-            <span>Agent 接入和权限</span>
-            {snapshot && (
-              <span className="shrink-0 text-caption tabular-nums text-ink-3" title="在线 / 全部">
-                {snapshot.agents.filter((a) => a.presence === "online").length}/{snapshot.agents.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {/* Scrollable middle: groups + members */}
+        {/* Zone 3: Scrollable collaboration filters & drag targets (Groups + Members) */}
         {snapshot && (
           <div className="mt-3 flex-1 overflow-y-auto border-t border-rule pt-3">
             {/* Groups */}
@@ -1236,6 +1193,7 @@ export function App() {
                     key={member.id}
                     onClick={() => {
                       if (draggingNode) return;
+                      setActiveTab("workflow");
                       setFilter((f) => ({
                         ...f,
                         onlyMine: false,
@@ -1277,11 +1235,6 @@ export function App() {
                         >
                           {member.displayName}
                         </span>
-                        {member.workspaceRole === "admin" && (
-                          <span title="空间管理员" className="shrink-0 text-caption text-ink-3">
-                            管理员
-                          </span>
-                        )}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5 text-caption text-ink-3">
                         {ag && (
@@ -1332,10 +1285,32 @@ export function App() {
           </div>
         )}
 
-        {/* Footer: account + refresh */}
-        <div className="relative mt-3 border-t border-rule pt-3">
+        {/* Zone 4: Fixed Footer (Workspace Settings + Account Switcher) */}
+        <div className="relative mt-3 border-t border-rule pt-2.5">
+          <div className="mb-2 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setShowAgentBridge(true)}
+              className={sideRow(false)}
+            >
+              <span>Agent 接入与权限</span>
+              {snapshot && (
+                <span className="shrink-0 text-caption tabular-nums text-ink-3" title="在线 / 全部">
+                  {snapshot.agents.filter((a) => a.presence === "online").length}/{snapshot.agents.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowWorkspaceAdmin(true)}
+              className={sideRow(false)}
+            >
+              <span>成员与空间设置</span>
+            </button>
+          </div>
+
           {showAccountMenu && (
-            <div className="absolute bottom-[58px] left-0 right-0 z-40 rounded-card border border-rule bg-surface p-1.5 shadow-pop">
+            <div className="absolute bottom-[54px] left-0 right-0 z-40 rounded-card border border-rule bg-surface p-1.5 shadow-pop">
               <div className="mb-1 px-2 pt-1 text-caption text-ink-3">
                 已保存的账号（{savedProfiles.length}）
               </div>
@@ -1386,17 +1361,6 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowAccountMenu(false);
-                    setShowWorkspaceAdmin(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
-                >
-                  <Users className="h-4 w-4 text-ink-2" />
-                  成员、邀请和我的资料
-                </button>
-                <button
-                  type="button"
                   onClick={() => void handleLogoutCurrentProfile()}
                   className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-collide hover:bg-collide-soft"
                 >
@@ -1407,13 +1371,13 @@ export function App() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="border-t border-rule pt-2">
             <button
               type="button"
               onClick={() => setShowAccountMenu((v) => !v)}
               aria-expanded={showAccountMenu}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
-              title="切换账号、管理邀请或退出登录"
+              className="flex w-full items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
+              title="切换账号或退出登录"
             >
               <Avatar
                 memberId={currentMemberId}
@@ -1436,15 +1400,6 @@ export function App() {
                   )}
                 </div>
               </div>
-            </button>
-            <button
-              type="button"
-              onClick={refreshWorkspace}
-              title={`刷新。实时连接：${realtimeLabel}`}
-              aria-label="刷新"
-              className="shrink-0 rounded-btn p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -1488,7 +1443,11 @@ export function App() {
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-baseline gap-4">
                   <h1 className="truncate text-display font-semibold text-ink">
-                    {activeTab === "workflow" ? snapshot.project.name : "分支和冲突"}
+                    {activeTab === "workflow"
+                      ? snapshot.project.name
+                      : activeTab === "inbox"
+                        ? "待处理"
+                        : "分支和冲突"}
                   </h1>
                   {activeTab === "workflow" && (
                     <div className="hidden shrink-0 items-center gap-2 sm:flex" title="所有节点完成度的平均值">
@@ -1781,6 +1740,24 @@ export function App() {
                   />
                 )}
               </div>
+              {activeTab === "inbox" && (
+                <div className="h-full">
+                  <InboxView
+                    snapshot={snapshot}
+                    currentMemberId={currentMemberId}
+                    isItemRead={isItemRead}
+                    onMarkItemRead={handleMarkItemRead}
+                    onToggleItemRead={handleToggleItemRead}
+                    onOpenNode={(nodeId) => {
+                      setActiveTab("workflow");
+                      setActiveGroupId(null);
+                      handleSelectNode(nodeId);
+                    }}
+                    onRefresh={refreshWorkspace}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
               <div className={activeTab === "worktrees" ? "h-full" : "hidden"}>
                 <WorktreeRadarView
                   snapshot={snapshot}
@@ -1832,13 +1809,12 @@ export function App() {
                   currentMemberId={currentMemberId}
                   isDemoMode={activeProfile.authMode !== "strict"}
                   expandAllSubNodes={expandAllSubNodes}
-                  isItemRead={isItemRead}
-                  onMarkItemRead={handleMarkItemRead}
-                  onToggleItemRead={handleToggleItemRead}
                   onSelectNode={handleSelectNode}
                   onSelectGroup={handleSelectGroup}
                   onCollapse={() => setInspectorCollapsed(true)}
                   onRefresh={refreshWorkspace}
+                  onOpenInbox={() => setActiveTab("inbox")}
+                  onOpenConflicts={() => setActiveTab("worktrees")}
                   onOpenPreFlight={() => setShowPreFlight(true)}
                   onOpenFollowUpModal={handleOpenFollowUpModal}
                   onToast={showToast}
