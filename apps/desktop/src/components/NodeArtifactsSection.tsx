@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { nativeBridge, rossyApi } from "../api";
 import type { ArtifactProvider, ArtifactRef, EnrichedWorkNode } from "../types";
+import { ConfirmDialog } from "./ui/Dialog";
 
 const PROVIDER_LABELS: Record<ArtifactProvider, string> = {
   feishu: "飞书文档",
@@ -224,6 +225,7 @@ export function NodeArtifactsSection({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [pendingDeleteArt, setPendingDeleteArt] = useState<ArtifactRef | null>(null);
 
   const activePreview = node.artifactRefs.find((a) => a.id === previewArtifactId) ?? null;
 
@@ -236,6 +238,8 @@ export function NodeArtifactsSection({
   useEffect(() => {
     let cancelled = false;
     let createdBlobUrl: string | null = null;
+    // B-13 fix: always reset previewLoading when switching artifacts
+    setPreviewLoading(false);
     setPreviewError(null);
     setPreviewText(null);
     setPreviewBlobUrl(null);
@@ -500,7 +504,7 @@ export function NodeArtifactsSection({
                       disabled={busy}
                       title="移除交付物"
                       aria-label="移除交付物"
-                      onClick={() => void handleRemove(art.id)}
+                      onClick={() => setPendingDeleteArt(art)}
                       className="rounded-btn p-1 text-ink-3 hover:bg-sunken hover:text-collide disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -556,6 +560,22 @@ export function NodeArtifactsSection({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteArt)}
+        title="移除交付物"
+        description={`确认移除 ${pendingDeleteArt?.title ?? "该交付物"} 吗？移除后无法恢复。`}
+        confirmLabel="确认移除"
+        danger
+        busy={busy}
+        onCancel={() => setPendingDeleteArt(null)}
+        onConfirm={async () => {
+          if (!pendingDeleteArt) return;
+          const id = pendingDeleteArt.id;
+          setPendingDeleteArt(null);
+          await handleRemove(id);
+        }}
+      />
     </section>
   );
 }

@@ -11,7 +11,7 @@
   "scripts": {
     "start": "./start-rossy.command",
     "stop": "./stop-rossy.command",
-    "test": "node --test packages/protocol/test/*.test.ts packages/mcp-server/test/*.test.ts apps/server/test/*.test.ts",
+    "test": "node --test packages/protocol/test/*.test.ts packages/mcp-server/test/*.test.ts apps/server/test/*.test.ts apps/desktop/test/*.test.ts",
     "test:multiuser": "node --test apps/server/test/multiuser-security.test.ts",
     "server:start": "node apps/server/src/index.ts",
     "server:dev": "node --watch apps/server/src/index.ts",

@@ -16,6 +16,8 @@ import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 const AGENT_SHORT: Record<string, string> = {
   codex: "Codex",
+  claude_code: "Claude",
+  cursor: "Cursor",
   antigravity: "Antigravity",
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",
@@ -71,11 +73,11 @@ export function MultiFacetSearchView({
           <div>
             <span className="tabular-nums font-medium text-ink">{sorted.length}</span> 项，按优先级排序
           </div>
-          <div className="text-ink-3">点一行可在画布上定位</div>
+          <div className="text-ink-3">点一行在右侧查看详情</div>
         </div>
 
-        <div className="overflow-hidden rounded-card border border-rule bg-surface">
-          <table className="w-full border-collapse text-left text-body">
+        <div className="overflow-x-auto rounded-card border border-rule bg-surface">
+          <table className="w-full min-w-[620px] border-collapse text-left text-body">
             <thead>
               <tr className="border-b border-rule text-caption font-medium text-ink-2">
                 <th className="whitespace-nowrap px-4 py-2.5">优先级</th>

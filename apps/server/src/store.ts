@@ -3,7 +3,11 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_SCOPES,
+  type AgentExecutionMode,
+  type AgentExecutionRun,
+  type AgentExecutionStatus,
   type AgentIdentity,
+  type AgentKind,
   type AgentScope,
   type ArtifactRef,
   type AutonomyLevel,
@@ -387,6 +391,30 @@ export class RossyStore {
         storage_path TEXT NOT NULL,
         uploaded_by_member_id TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        agent_id TEXT,
+        agent_kind TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        repo_path TEXT,
+        branch TEXT,
+        worktree_path TEXT,
+        runner_cli TEXT,
+        log_tail TEXT NOT NULL DEFAULT '',
+        summary TEXT,
+        error TEXT,
+        pr_url TEXT,
+        artifact_id TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL
       );
     `);
 
@@ -1662,5 +1690,104 @@ export class RossyStore {
         // ignore missing disk file
       }
     }
+  }
+
+  // ---- Agent Execution Runs (Wave 2 Local Execution Loop) ----
+
+  private mapAgentRunRow(r: Record<string, unknown>): AgentExecutionRun {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      nodeId: String(r.node_id),
+      memberId: String(r.member_id),
+      ...(r.agent_id ? { agentId: String(r.agent_id) } : {}),
+      agentKind: String(r.agent_kind) as AgentKind,
+      mode: String(r.mode) as AgentExecutionMode,
+      status: String(r.status) as AgentExecutionStatus,
+      prompt: String(r.prompt),
+      ...(r.repo_path ? { repoPath: String(r.repo_path) } : {}),
+      ...(r.branch ? { branch: String(r.branch) } : {}),
+      ...(r.worktree_path ? { worktreePath: String(r.worktree_path) } : {}),
+      ...(r.runner_cli ? { runnerCli: String(r.runner_cli) } : {}),
+      logTail: String(r.log_tail ?? ""),
+      ...(r.summary ? { summary: String(r.summary) } : {}),
+      ...(r.error ? { error: String(r.error) } : {}),
+      ...(r.pr_url ? { prUrl: String(r.pr_url) } : {}),
+      ...(r.artifact_id ? { artifactId: String(r.artifact_id) } : {}),
+      startedAt: String(r.started_at),
+      ...(r.finished_at ? { finishedAt: String(r.finished_at) } : {}),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  upsertAgentRun(run: AgentExecutionRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_runs (
+           id, project_id, node_id, member_id, agent_id, agent_kind, mode, status,
+           prompt, repo_path, branch, worktree_path, runner_cli, log_tail, summary,
+           error, pr_url, artifact_id, started_at, finished_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           branch = excluded.branch,
+           worktree_path = excluded.worktree_path,
+           runner_cli = excluded.runner_cli,
+           log_tail = excluded.log_tail,
+           summary = excluded.summary,
+           error = excluded.error,
+           pr_url = excluded.pr_url,
+           artifact_id = excluded.artifact_id,
+           finished_at = excluded.finished_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        run.id,
+        run.projectId,
+        run.nodeId,
+        run.memberId,
+        run.agentId ?? null,
+        run.agentKind,
+        run.mode,
+        run.status,
+        run.prompt,
+        run.repoPath ?? null,
+        run.branch ?? null,
+        run.worktreePath ?? null,
+        run.runnerCli ?? null,
+        run.logTail,
+        run.summary ?? null,
+        run.error ?? null,
+        run.prUrl ?? null,
+        run.artifactId ?? null,
+        run.startedAt,
+        run.finishedAt ?? null,
+        run.updatedAt,
+      );
+  }
+
+  getAgentRun(runId: string): AgentExecutionRun | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM agent_runs WHERE id = ?")
+      .get(runId) as Record<string, unknown> | undefined;
+    return row ? this.mapAgentRunRow(row) : undefined;
+  }
+
+  listAgentRunsForProject(projectId: string, limit = 60): AgentExecutionRun[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM agent_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?",
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgentRunRow(r));
+  }
+
+  listAgentRunsForNode(nodeId: string, limit = 20): AgentExecutionRun[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM agent_runs WHERE node_id = ? ORDER BY started_at DESC LIMIT ?",
+      )
+      .all(nodeId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgentRunRow(r));
   }
 }

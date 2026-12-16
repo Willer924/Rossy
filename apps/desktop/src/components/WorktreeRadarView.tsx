@@ -16,24 +16,29 @@ const REPO_PATH_STORAGE_KEY = "rossy_last_repo_path";
 export function WorktreeRadarView({
   snapshot,
   currentMemberId,
+  repoPath = "",
   autoWatchEnabled = false,
   onConfigureAutoWatch,
+  onOpenSettingsDevice,
   onOpenNode,
   onRefresh,
   onToast,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
+  repoPath?: string;
   autoWatchEnabled?: boolean;
   onConfigureAutoWatch?: (config: { enabled: boolean; repoPath: string; targetNodeId: string }) => void;
+  onOpenSettingsDevice?: () => void;
   onOpenNode: (nodeId: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
-  // F10: no hard-coded developer path; remember the last repo path the user scanned.
-  const [repoPath, setRepoPath] = useState(
-    () => localStorage.getItem(REPO_PATH_STORAGE_KEY) ?? "",
-  );
+  // Single unified source of truth from DeviceSettingsV2 (no split localStorage keys).
+  const [localRepoPath, setLocalRepoPath] = useState(repoPath);
+  useEffect(() => {
+    setLocalRepoPath(repoPath);
+  }, [repoPath]);
   const defaultTargetNodeId =
     snapshot.nodes.find((n) => n.track === "engineering")?.id ?? snapshot.nodes[0]?.id ?? "";
   const [targetNodeId, setTargetNodeId] = useState(defaultTargetNodeId);
@@ -80,11 +85,26 @@ export function WorktreeRadarView({
   const agentOf = (id: string) => snapshot.agents.find((a) => a.id === id);
 
   async function handleScanLocalWorktrees() {
-    if (!repoPath.trim() || !targetNodeId) return;
+    if (!isTauriRuntime()) {
+      onToast("浏览器预览无法扫描本机仓库，请在 Rossy 桌面端操作。");
+      return;
+    }
+    if (!localRepoPath.trim()) {
+      onToast("请先填写本机 Git 仓库的绝对路径。");
+      return;
+    }
+    if (!targetNodeId) {
+      onToast("请先选择一个要上报的目标节点。");
+      return;
+    }
     setScanning(true);
     try {
-      localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
-      const entries = await nativeBridge.scanLocalWorktrees(repoPath.trim());
+      onConfigureAutoWatch?.({
+        enabled: autoWatchEnabled,
+        repoPath: localRepoPath.trim(),
+        targetNodeId,
+      });
+      const entries = await nativeBridge.scanLocalWorktrees(localRepoPath.trim());
       if (!entries) {
         onToast("浏览器预览无法扫描本机仓库，请在 Rossy 桌面端操作。");
         return;
@@ -114,11 +134,22 @@ export function WorktreeRadarView({
   }
 
   async function handleSyncLocalGitHubPrs() {
-    if (!repoPath.trim()) return;
+    if (!isTauriRuntime()) {
+      onToast("浏览器预览无法调用本机 gh CLI，请在 Rossy 桌面端同步 PR。");
+      return;
+    }
+    if (!localRepoPath.trim()) {
+      onToast("请先填写本机 Git 仓库的绝对路径。");
+      return;
+    }
     setSyncingGithub(true);
     try {
-      localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
-      const prs = await nativeBridge.scanLocalGitHubPrs(repoPath.trim());
+      onConfigureAutoWatch?.({
+        enabled: autoWatchEnabled,
+        repoPath: localRepoPath.trim(),
+        targetNodeId,
+      });
+      const prs = await nativeBridge.scanLocalGitHubPrs(localRepoPath.trim());
       if (!prs) {
         onToast("浏览器预览无法调用本机 gh CLI，请在 Rossy 桌面端同步 PR。");
         return;
@@ -432,10 +463,21 @@ export function WorktreeRadarView({
           </div>
         </section>
 
-        {/* Local repo scanner + zero-touch silent watcher */}
+        {/* Local repo status & quick actions */}
         <section className="border-t border-rule pt-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-section font-semibold text-ink">本机仓库与自动监听</h3>
+            <div className="flex items-center gap-3">
+              <h3 className="text-section font-semibold text-ink">本机仓库与同步</h3>
+              {onOpenSettingsDevice && (
+                <button
+                  type="button"
+                  onClick={onOpenSettingsDevice}
+                  className="text-caption font-medium text-ink-2 hover:text-ink hover:underline"
+                >
+                  在设置中管理监听
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               {isTauriRuntime() && onConfigureAutoWatch && (
                 <label className="inline-flex cursor-pointer items-center gap-2 text-caption font-medium text-ink">
@@ -444,16 +486,13 @@ export function WorktreeRadarView({
                     checked={autoWatchEnabled}
                     onChange={(e) => {
                       const next = e.target.checked;
-                      if (next && !repoPath.trim()) {
+                      if (next && !localRepoPath.trim()) {
                         onToast("请先填写本机 Git 仓库的绝对路径，再开启自动监听");
                         return;
                       }
-                      if (repoPath.trim()) {
-                        localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
-                      }
                       onConfigureAutoWatch({
                         enabled: next,
-                        repoPath: repoPath.trim(),
+                        repoPath: localRepoPath.trim(),
                         targetNodeId,
                       });
                     }}
@@ -464,7 +503,7 @@ export function WorktreeRadarView({
               )}
               <span className="text-caption text-ink-3">
                 {!isTauriRuntime()
-                  ? "浏览器预览，无法监听本机仓库"
+                  ? "需要桌面端"
                   : autoWatchEnabled
                     ? "后台监听中"
                     : "未开启自动监听"}
@@ -473,17 +512,19 @@ export function WorktreeRadarView({
           </div>
           <div className="flex flex-wrap items-center gap-2 text-body">
             <input
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="本机 Git 仓库的绝对路径"
+              value={localRepoPath}
+              onChange={(e) => setLocalRepoPath(e.target.value)}
+              disabled={!isTauriRuntime()}
+              placeholder={isTauriRuntime() ? "本机 Git 仓库的绝对路径" : "本机仓库扫描需要在 Rossy 桌面端使用"}
               aria-label="本机 Git 仓库路径"
-              className="min-w-[240px] flex-1 rounded-tag border border-rule bg-surface px-3 py-1.5 font-mono text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink"
+              className="min-w-[240px] flex-1 rounded-tag border border-rule bg-surface px-3 py-1.5 font-mono text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink disabled:bg-sunken disabled:text-ink-3"
             />
             <select
               value={targetNodeId}
+              disabled={!isTauriRuntime()}
               onChange={(e) => setTargetNodeId(e.target.value)}
               aria-label="上报到哪个节点"
-              className="rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none focus:border-ink"
+              className="rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none focus:border-ink disabled:bg-sunken disabled:text-ink-3"
             >
               {snapshot.nodes.map((n) => (
                 <option key={n.id} value={n.id}>
@@ -493,18 +534,20 @@ export function WorktreeRadarView({
             </select>
             <button
               type="button"
-              disabled={scanning}
+              disabled={scanning || !isTauriRuntime()}
+              title={!isTauriRuntime() ? "需要 Rossy 桌面端" : "扫描本机 Git Worktree 并上报"}
               onClick={() => void handleScanLocalWorktrees()}
-              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1.5 font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1.5 font-medium text-white hover:bg-ink-hover disabled:opacity-45"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
               {scanning ? "正在扫描…" : "扫描并上报"}
             </button>
             <button
               type="button"
-              disabled={syncingGithub}
+              disabled={syncingGithub || !isTauriRuntime()}
+              title={!isTauriRuntime() ? "需要 Rossy 桌面端" : "调用本机 gh CLI 同步 PR 与 CI 状态"}
               onClick={() => void handleSyncLocalGitHubPrs()}
-              className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 font-medium text-ink hover:bg-sunken disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 font-medium text-ink hover:bg-sunken disabled:opacity-45"
             >
               <GitPullRequest className="h-3.5 w-3.5" />
               {syncingGithub ? "正在同步…" : "同步 PR 和 CI 状态"}

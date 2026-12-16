@@ -1,17 +1,22 @@
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  GitBranch,
+  Inbox,
   ListFilter,
   LogOut,
   Map as MapIcon,
   PanelRightOpen,
   Plus,
   Search,
+  Settings,
+  User,
   UserPlus,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { setIdentityOrder } from "./tokens";
 import {
   isTauriRuntime,
   nativeBridge,
@@ -21,20 +26,27 @@ import {
 import {
   getActiveProfile,
   listSavedProfiles,
+  loadDeviceSettings,
+  markProfileExpired,
   removeSavedProfile,
+  saveDeviceSettings,
   setActiveProfileId,
 } from "./authStorage";
-import { AgentBridgeModal } from "./components/AgentBridgeModal";
 import { AuthScreen } from "./components/AuthScreen";
+import { FloatingAssignTray } from "./components/FloatingAssignTray";
 import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
-import { OwnerPreFlightPanel } from "./components/OwnerPreFlightPanel";
+import { NodeCreateDialog, type NodeCreatePreset } from "./components/NodeCreateDialog";
 import { RightInspector } from "./components/RightInspector";
+import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
 import { WorkflowGraph } from "./components/WorkflowGraph";
-import { WorkspaceAdminModal } from "./components/WorkspaceAdminModal";
 import { WorktreeRadarView } from "./components/WorktreeRadarView";
+import { Dialog } from "./components/ui/Dialog";
+import { ToastStack, type ToastNotice } from "./components/ui/ToastStack";
+import { setIdentityOrder } from "./tokens";
 import type {
+  DeviceSettingsV2,
   EnrichedWorkNode,
   GroupColor,
   PriorityLevel,
@@ -44,14 +56,13 @@ import type {
   SavedAccountProfile,
   WorkflowFilterState,
 } from "./types";
-import {
-  GROUP_COLOR_TOKENS,
-  filterSnapshotNodes,
-  recommendMembersForNodeLocal,
-} from "./utils/workflow";
+import { selectInboxSummary } from "./utils/inbox";
+import { GROUP_COLOR_TOKENS, filterSnapshotNodes } from "./utils/workflow";
 
 const AGENT_KIND_SHORT: Record<string, string> = {
   codex: "Codex",
+  claude_code: "Claude",
+  cursor: "Cursor",
   antigravity: "Antigravity",
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",
@@ -66,10 +77,58 @@ const INITIAL_FILTER: WorkflowFilterState = {
   priority: "all",
   timeRange: "all",
   track: "all",
-  onlyMine: false,
+  unmatchedDisplay: "dim",
 };
 
+function isInsideDndWindow(startHHMM: string, endHHMM: string): boolean {
+  const toMin = (hhmm: string) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+    return h * 60 + m;
+  };
+  const s = toMin(startHHMM);
+  const e = toMin(endHHMM);
+  if (s < 0 || e < 0 || s === e) return false;
+  const now = new Date();
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+
+function readInitialQueryParams(): {
+  view: "workflow" | "inbox" | "worktrees";
+  nodeId: string | null;
+  settings: SettingsSectionId | null;
+  demoTools: boolean;
+} {
+  if (typeof window === "undefined") {
+    return { view: "workflow", nodeId: null, settings: null, demoTools: false };
+  }
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const v = sp.get("view");
+    const view = v === "inbox" || v === "worktrees" ? v : "workflow";
+    const nodeId = sp.get("node") || null;
+    const s = sp.get("settings") as SettingsSectionId | null;
+    const validSettings: SettingsSectionId[] = [
+      "profile",
+      "notifications",
+      "my_agents",
+      "device",
+      "members_invites",
+      "groups",
+      "project_governance",
+    ];
+    const settings = s && validSettings.includes(s) ? s : null;
+    const demoTools = sp.get("demo") === "1";
+    return { view, nodeId, settings, demoTools };
+  } catch {
+    return { view: "workflow", nodeId: null, settings: null, demoTools: false };
+  }
+}
+
 export function App() {
+  const initialQuery = useMemo(() => readInitialQueryParams(), []);
+
   const [savedProfiles, setSavedProfiles] = useState<SavedAccountProfile[]>(() =>
     listSavedProfiles(),
   );
@@ -78,81 +137,86 @@ export function App() {
   );
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
-  const [showWorkspaceAdmin, setShowWorkspaceAdmin] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
+    initialQuery.settings,
+  );
+  const [deviceSettings, setDeviceSettings] = useState<DeviceSettingsV2>(() =>
+    loadDeviceSettings(),
+  );
 
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"workflow" | "inbox" | "worktrees">("workflow");
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialQuery.nodeId);
+  const [activeTab, setActiveTab] = useState<"workflow" | "inbox" | "worktrees">(
+    initialQuery.view,
+  );
   const [workflowViewMode, setWorkflowViewMode] = useState<"map" | "list">("map");
   const [filter, setFilter] = useState<WorkflowFilterState>(INITIAL_FILTER);
   const [expandAllSubNodes, setExpandAllSubNodes] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [sidebarCompact, setSidebarCompact] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
 
-  // Smart Drag-to-Assign state (supports dragging onto Members OR Peer Groups OR Silent Triage!)
+  // Floating Assign Tray drag state
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [dragHoverMemberId, setDragHoverMemberId] = useState<string | null>(null);
-  const [dragHoverGroupId, setDragHoverGroupId] = useState<string | null>(null);
-  const [dragHoverTriage, setDragHoverTriage] = useState(false);
 
-  // New Peer Group Modal
+  // Modals
+  const [showNewNodeModal, setShowNewNodeModal] = useState(false);
+  const [newNodePreset, setNewNodePreset] = useState<NodeCreatePreset | null>(null);
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectDesc, setNewProjectDesc] = useState("");
   const [showNewGroupModal, setShowNewGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupDesc, setNewGroupDesc] = useState("");
   const [newGroupColor, setNewGroupColor] = useState<GroupColor>("terracotta");
   const [newGroupMemberIds, setNewGroupMemberIds] = useState<string[]>([]);
 
-  // Modals & status
-  const [showPreFlight, setShowPreFlight] = useState(false);
-  const [showAgentBridge, setShowAgentBridge] = useState(false);
-  const [showNewNodeModal, setShowNewNodeModal] = useState(false);
-  const [newNodePreset, setNewNodePreset] = useState<{
-    dependsOnIds?: string[];
-    groupIds?: string[];
-    track?: ProjectTrack;
-  } | null>(null);
-  const [showNewProject, setShowNewProject] = useState(false);
-  const [newProjectName, setNewProjectName] = useState("");
-  const [newProjectDesc, setNewProjectDesc] = useState("");
-  const [serverOnline, setServerOnline] = useState<boolean>(true);
-  // F5: consecutive offline failures drive the exponential-backoff auto-retry.
+  // Connectivity & toasts
+  const [serverOnline, setServerOnline] = useState(true);
   const [offlineFailures, setOfflineFailures] = useState(0);
-  // F20: realtime stream state (exposed in the refresh button tooltip).
   const [realtimeState, setRealtimeState] = useState<"connecting" | "live" | "reconnecting">(
     "connecting",
   );
-  const [toast, setToast] = useState<string | null>(null);
-  // P1: Zero-touch background Git Worktree auto-watcher config (persisted per machine).
-  const [autoWatch, setAutoWatch] = useState<{
-    enabled: boolean;
-    repoPath: string;
-    targetNodeId: string;
-  }>(() => {
-    try {
-      const raw = localStorage.getItem("rossy_auto_watch_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<{
-          enabled: boolean;
-          repoPath: string;
-          targetNodeId: string;
-        }>;
-        return {
-          enabled: Boolean(parsed.enabled),
-          repoPath: String(parsed.repoPath ?? ""),
-          targetNodeId: String(parsed.targetNodeId ?? ""),
-        };
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-    return { enabled: false, repoPath: "", targetNodeId: "" };
-  });
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const currentMemberId = activeProfile?.memberId ?? "";
+  // Unified single source of truth for group selection (no split activeGroupId vs filter.groupId!)
+  const activeGroupId =
+    filter.groupId !== "all" && filter.groupId !== "__ungrouped__" ? filter.groupId : null;
 
-  // P1: Per-member read/unread state for individual cards inside "今天 -> 需要你处理".
+  // Responsive viewport listener
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const isDrawerInspector = windowWidth < 1260;
+  const isCompactNav = sidebarCompact || windowWidth < 1080;
+
+  // URL query sync (safe in both Web & Tauri because pathname is never modified)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (activeTab === "workflow") url.searchParams.delete("view");
+      else url.searchParams.set("view", activeTab);
+      if (selectedNodeId) url.searchParams.set("node", selectedNodeId);
+      else url.searchParams.delete("node");
+      if (settingsSection) url.searchParams.set("settings", settingsSection);
+      else url.searchParams.delete("settings");
+      window.history.replaceState(window.history.state, "", url.toString());
+    } catch {
+      // ignore unavailable history
+    }
+  }, [activeTab, selectedNodeId, settingsSection]);
+
+  // Per-member read/unread tracking for Inbox items
   const [readItemsMap, setReadItemsMap] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!currentMemberId) {
@@ -180,7 +244,7 @@ export function App() {
         try {
           localStorage.setItem(`rossy_read_items_v1:${currentMemberId}`, JSON.stringify(next));
         } catch {
-          // ignore quota error
+          // ignore
         }
         return next;
       });
@@ -192,15 +256,12 @@ export function App() {
       if (!currentMemberId) return;
       setReadItemsMap((prev) => {
         const next = { ...prev };
-        if (next[itemKey] === fingerprint) {
-          delete next[itemKey];
-        } else {
-          next[itemKey] = fingerprint;
-        }
+        if (next[itemKey] === fingerprint) delete next[itemKey];
+        else next[itemKey] = fingerprint;
         try {
           localStorage.setItem(`rossy_read_items_v1:${currentMemberId}`, JSON.stringify(next));
         } catch {
-          // ignore quota error
+          // ignore
         }
         return next;
       });
@@ -211,42 +272,64 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotRef = useRef<ProjectSnapshot | null>(null);
   snapshotRef.current = snapshot;
-  // F1: the project the user is currently looking at, readable synchronously from any callback.
+  const deviceSettingsRef = useRef(deviceSettings);
+  deviceSettingsRef.current = deviceSettings;
   const activeProjectIdRef = useRef<string>("");
-  // F2: monotonically increasing request sequence; only the latest load may apply its result.
   const reqSeqRef = useRef(0);
-  // F20: recently notified conflict keys (repo::file -> timestamp) to dedupe desktop notifications.
   const notifiedConflictsRef = useRef<Map<string, number>>(new Map());
+  const gChordRef = useRef<number>(0);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4500);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const syncProfilesFromStorage = useCallback(() => {
-    setSavedProfiles(listSavedProfiles());
-    setActiveProfile(getActiveProfile());
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      undo?: { label?: string; onUndo: () => void | Promise<void> },
+    ) => {
+      const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        {
+          id,
+          message,
+          ...(undo ? { undoLabel: undo.label ?? "撤销", onUndo: undo.onUndo } : {}),
+        },
+      ]);
+      const ttl = undo ? 8000 : 4200;
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, ttl);
+    },
+    [],
+  );
 
-  // F6: one place that wipes everything tied to the previous account / session.
+  const handleUpdateDeviceSettings = useCallback(
+    (next: DeviceSettingsV2) => {
+      const prev = deviceSettingsRef.current;
+      setDeviceSettings(next);
+      saveDeviceSettings(next);
+      if (prev.autoWatchEnabled && !next.autoWatchEnabled) {
+        void nativeBridge.stopWorktreeWatcher();
+        showToast("已关闭本机分支自动监听");
+      } else if (!prev.autoWatchEnabled && next.autoWatchEnabled) {
+        showToast("已开启分支自动同步");
+      }
+    },
+    [showToast],
+  );
+
   const resetWorkspaceState = useCallback(() => {
-    reqSeqRef.current += 1; // drop any in-flight load for the previous account
+    reqSeqRef.current += 1;
     activeProjectIdRef.current = "";
     setProjects([]);
+    setProjectsLoaded(false);
     setActiveProjectId("");
     setSnapshot(null);
     setSelectedNodeId(null);
-    setActiveGroupId(null);
     setFilter(INITIAL_FILTER);
     setDraggingNodeId(null);
-    setDragHoverMemberId(null);
-    setDragHoverGroupId(null);
-    setDragHoverTriage(false);
-    setShowPreFlight(false);
-    setShowAgentBridge(false);
-    setShowWorkspaceAdmin(false);
     setShowNewNodeModal(false);
     setShowNewGroupModal(false);
     setServerOnline(true);
@@ -258,9 +341,7 @@ export function App() {
   const loadProjectsAndSnapshot = useCallback(
     async (targetProjectId?: string, memberId?: string): Promise<ProjectSnapshot | null> => {
       const profile = getActiveProfile();
-      if (!profile) return null;
-      // F2: every load gets a sequence number; anything that is no longer the latest load,
-      // or that belongs to a profile/token that is no longer active, is silently dropped.
+      if (!profile || profile.expired) return null;
       const seq = ++reqSeqRef.current;
       const isStale = () => {
         if (seq !== reqSeqRef.current) return true;
@@ -278,8 +359,8 @@ export function App() {
         setServerOnline(true);
         setOfflineFailures(0);
         setProjects(list.projects);
+        setProjectsLoaded(true);
 
-        // F1: no explicit target -> stay on the project the user is currently viewing.
         const preferred = targetProjectId || activeProjectIdRef.current;
         const preferredValid =
           Boolean(preferred) && list.projects.some((p) => p.id === preferred);
@@ -291,8 +372,6 @@ export function App() {
           return null;
         }
 
-        // F5: a 4xx on the snapshot (deleted project / access revoked) falls back to another
-        // accessible project instead of being treated as "server offline".
         const candidates = [
           firstChoice,
           ...list.projects.map((p) => p.id).filter((id) => id !== firstChoice),
@@ -325,28 +404,35 @@ export function App() {
         setSelectedNodeId((prev) =>
           prev && loaded.nodes.some((n) => n.id === prev) ? prev : null,
         );
-        setActiveGroupId((prev) =>
-          prev && loaded.groups.some((g) => g.id === prev && !g.archivedAt) ? prev : null,
-        );
+        setFilter((prev) => {
+          if (
+            prev.groupId !== "all" &&
+            prev.groupId !== "__ungrouped__" &&
+            !loaded.groups.some((g) => g.id === prev.groupId && !g.archivedAt)
+          ) {
+            return { ...prev, groupId: "all" };
+          }
+          return prev;
+        });
         return loaded;
       } catch (err) {
         if (isStale()) return null;
         const status = statusOf(err);
         if (status === 401) {
-          const next = removeSavedProfile(profile.id);
-          resetWorkspaceState();
-          setSavedProfiles(listSavedProfiles());
-          setActiveProfile(next);
-          showToast("登录已失效，请重新登录");
+          // B-12 fix: mark account expired instead of deleting saved profile!
+          const updated = markProfileExpired(profile.id, true);
+          setSavedProfiles(updated);
+          const cur = updated.find((p) => p.id === profile.id) ?? null;
+          setActiveProfile(cur);
+          setShowAddAccountModal(true);
+          showToast("登录状态已过期，请重新登录（已保留账号信息）");
           return null;
         }
-        // F5: only network failures (fetch TypeError) or 5xx mean "offline".
         if (err instanceof TypeError || (typeof status === "number" && status >= 500)) {
           setServerOnline(false);
           setOfflineFailures((n) => n + 1);
           return null;
         }
-        // Other client errors: keep the current view consistent and tell the user.
         const shownId = snapshotRef.current?.project.id ?? "";
         activeProjectIdRef.current = shownId;
         setActiveProjectId(shownId);
@@ -354,46 +440,43 @@ export function App() {
         return null;
       }
     },
-    [showToast, resetWorkspaceState],
+    [showToast],
   );
 
-  // F9: stable callbacks handed to children so memoized graph rebuilds don't fire every render.
   const refreshWorkspace = useCallback(() => {
     void loadProjectsAndSnapshot();
   }, [loadProjectsAndSnapshot]);
+
   const handleToggleExpandAllSubNodes = useCallback(() => {
     setExpandAllSubNodes((v) => !v);
   }, []);
+
   const handleEndAssignDrag = useCallback(() => {
     setDraggingNodeId(null);
-    setDragHoverMemberId(null);
-    setDragHoverGroupId(null);
-    setDragHoverTriage(false);
   }, []);
+
   const handleCloseNewNodeModal = useCallback(() => {
     setShowNewNodeModal(false);
     setNewNodePreset(null);
   }, []);
+
   const handleOpenFollowUpModal = useCallback((upstreamNode: EnrichedWorkNode) => {
     setNewNodePreset({
-      dependsOnIds: [upstreamNode.id],
+      dependsOn: [upstreamNode.id],
       groupIds: upstreamNode.groupIds ?? [],
       track: upstreamNode.track,
     });
-    setActiveTab("workflow");
     setShowNewNodeModal(true);
   }, []);
 
-  // Initial load + reload whenever the active account changes. Project switches call
-  // loadProjectsAndSnapshot explicitly, so activeProjectId is intentionally not a dependency.
   useEffect(() => {
-    if (!activeProfile) return;
+    if (!activeProfile || activeProfile.expired) return;
     void loadProjectsAndSnapshot(undefined, activeProfile.memberId);
   }, [activeProfile, loadProjectsAndSnapshot]);
 
-  // F5: while offline, retry with exponential backoff (2s, 4s, ... capped at 30s).
+  // Offline exponential-backoff auto-retry
   useEffect(() => {
-    if (serverOnline || !activeProfile) return;
+    if (serverOnline || !activeProfile || activeProfile.expired) return;
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(Math.max(offlineFailures, 1), 5));
     const timer = setTimeout(() => {
       void loadProjectsAndSnapshot();
@@ -401,27 +484,75 @@ export function App() {
     return () => clearTimeout(timer);
   }, [serverOnline, offlineFailures, activeProfile, loadProjectsAndSnapshot]);
 
-  // Global keyboard shortcuts: Cmd+K -> Search, Cmd+\ -> Toggle Right Inspector
+  const hasOpenModal = Boolean(
+    settingsSection ||
+      showNewNodeModal ||
+      showNewProject ||
+      showNewGroupModal ||
+      showAddAccountModal,
+  );
+
+  // Scoped global shortcuts: ⌘K search, ⌘, settings, ⌘\ right inspector, N new node, G+I/W/B nav
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsSection((prev) => (prev ? null : "my_agents"));
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setSettingsSection(null);
         setActiveTab("workflow");
-        searchInputRef.current?.focus();
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         setInspectorCollapsed((v) => !v);
+        return;
+      }
+      if (hasOpenModal) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (k === "n" && snapshotRef.current) {
+        e.preventDefault();
+        setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
+        setShowNewNodeModal(true);
+        return;
+      }
+      if (k === "g") {
+        gChordRef.current = Date.now();
+        return;
+      }
+      if (Date.now() - gChordRef.current < 900) {
+        if (k === "i") {
+          e.preventDefault();
+          setActiveTab("inbox");
+          gChordRef.current = 0;
+        } else if (k === "w") {
+          e.preventDefault();
+          setActiveTab("workflow");
+          gChordRef.current = 0;
+        } else if (k === "b") {
+          e.preventDefault();
+          setActiveTab("worktrees");
+          gChordRef.current = 0;
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [hasOpenModal, activeGroupId]);
 
-  // Realtime SSE + Zero-Touch Silent Tier-1 Triage Daemon
+  // Realtime SSE + Zero-Touch Silent Tier-1 Triage Daemon + Notification Preferences
   const [sseEpoch, setSseEpoch] = useState(0);
   const sseRetryRef = useRef(0);
   useEffect(() => {
-    if (!activeProfile || !activeProjectId || !serverOnline) return;
+    if (!activeProfile || activeProfile.expired || !activeProjectId || !serverOnline) return;
     const memberId = activeProfile.memberId;
     const projectId = activeProjectId;
     let disposed = false;
@@ -430,32 +561,46 @@ export function App() {
     let pendingConflictNotify = false;
     let pendingConflictBranch = "";
 
-    const notify = (title: string, body: string) => {
+    const notify = (
+      category: "requests" | "elicitations" | "drafts" | "conflicts",
+      title: string,
+      body: string,
+      forceBlocking = false,
+    ) => {
+      const prefs = deviceSettingsRef.current.notifications;
+      if (!prefs.desktopEnabled || !prefs[category]) return;
+      if (prefs.dndEnabled && !forceBlocking && isInsideDndWindow(prefs.dndStart, prefs.dndEnd)) {
+        return;
+      }
       nativeBridge.sendDesktopNotification(title, body).catch((err: unknown) => {
         console.warn("[rossy] desktop notification failed", err);
       });
     };
 
-    // F20: dedupe conflict notifications by repo + file (10 min window).
     const notifyNewConflicts = (snap: ProjectSnapshot, branch: string) => {
       const now = Date.now();
       const seen = notifiedConflictsRef.current;
       for (const [key, at] of seen) {
         if (now - at > 10 * 60_000) seen.delete(key);
       }
-      const fresh = snap.conflicts.filter((c) => !seen.has(`${c.repoName}::${c.filePath}`));
-      if (fresh.length === 0) return;
-      for (const c of fresh) seen.set(`${c.repoName}::${c.filePath}`, now);
-      const first = fresh[0];
+      const myFresh = snap.conflicts.filter(
+        (c) =>
+          c.participants.some((p) => p.memberId === memberId) &&
+          !seen.has(`${c.repoName}::${c.filePath}`),
+      );
+      if (myFresh.length === 0) return;
+      for (const c of myFresh) seen.set(`${c.repoName}::${c.filePath}`, now);
+      const first = myFresh[0]!;
       notify(
+        "conflicts",
         "Rossy：有文件冲突",
-        fresh.length === 1
+        myFresh.length === 1
           ? `${first.repoName}/${first.filePath} 和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`
-          : `${first.filePath} 等 ${fresh.length} 个文件和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`,
+          : `${first.filePath} 等 ${myFresh.length} 个文件和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`,
+        true,
       );
     };
 
-    // F2: debounce bursts of SSE events into one reload (~250ms).
     const scheduleReload = () => {
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => {
@@ -476,10 +621,9 @@ export function App() {
       memberId,
       (eventType, data) => {
         scheduleReload();
+        const ds = deviceSettingsRef.current;
 
         if (eventType === "request.created") {
-          // F8: respect the Tier-1 toggle saved in the Agent Bridge settings.
-          const tier1Enabled = localStorage.getItem("rossy_tier1_enabled") !== "false";
           const targets = Array.isArray(data.targetMemberIds)
             ? (data.targetMemberIds as string[])
             : [];
@@ -496,12 +640,14 @@ export function App() {
             const isConflictReq = /^(?:文件冲突：|\u3010文件冲突\u3011)/.test(bodyText);
             const preview = bodyText.length > 72 ? `${bodyText.slice(0, 72)}…` : bodyText;
             notify(
+              isConflictReq ? "conflicts" : "requests",
               isConflictReq
                 ? "Rossy：文件冲突提醒"
                 : isBlocking
                   ? "Rossy：阻塞请求"
                   : "Rossy：新请求",
-              `${sender}：${preview || "请在发给我的请求中查看"}`,
+              `${sender}：${preview || "请在待处理中查看"}`,
+              isBlocking || isConflictReq,
             );
             showToast(
               isConflictReq
@@ -510,21 +656,18 @@ export function App() {
             );
           }
 
-          if (tier1Enabled && targets.length === 0 && requestId && bodyText && snap) {
+          if (ds.tier1Enabled && targets.length === 0 && requestId && bodyText && snap) {
             const me = snap.members.find((m) => m.id === memberId);
             const myAgent = snap.agents.find((a) => a.ownerMemberId === memberId && !a.revokedAt);
             if (me && myAgent) {
-              const apiBaseUrl = (localStorage.getItem("rossy_tier1_api_base") ?? "").trim();
-              const model = (localStorage.getItem("rossy_tier1_model") ?? "").trim();
-              const apiKey = (localStorage.getItem("rossy_tier1_api_key") ?? "").trim();
               void (async () => {
+                // Tier-1 API key is loaded securely from macOS Keychain inside Rust when unset
                 const res = await nativeBridge.runTier1Triage({
                   requestText: bodyText,
                   memberSummary: me.manifest.summary,
                   keywords: me.manifest.keywords,
-                  ...(apiBaseUrl ? { apiBaseUrl } : {}),
-                  ...(model ? { model } : {}),
-                  ...(apiKey ? { apiKey } : {}),
+                  ...(ds.tier1ApiBase.trim() ? { apiBaseUrl: ds.tier1ApiBase.trim() } : {}),
+                  ...(ds.tier1Model.trim() ? { model: ds.tier1Model.trim() } : {}),
                 });
                 if (res) {
                   await rossyApi.submitOwnershipVote({
@@ -542,62 +685,41 @@ export function App() {
             }
           }
         } else if (eventType === "elicitation.opened") {
-          notify(
-            "Rossy：有问题等你回答",
-            String(data.question ?? "几个人都可能接这件事，请确认谁来做"),
-          );
+          // B-11 fix: only notify when current member is a candidate or author
+          const candIds = Array.isArray(data.candidateMemberIds)
+            ? (data.candidateMemberIds as string[])
+            : [];
+          const authorId = typeof data.authorMemberId === "string" ? data.authorMemberId : "";
+          const relevant =
+            candIds.length === 0 || candIds.includes(memberId) || authorId === memberId;
+          if (relevant) {
+            notify(
+              "elicitations",
+              "Rossy：分工待确认",
+              String(data.question ?? "需要确认该事项的负责人"),
+            );
+          }
         } else if (eventType === "draft.created") {
           notify(
-            "Rossy：有草稿等你确认",
+            "drafts",
+            "Rossy：有草稿待确认",
             `${String(data.agentName ?? "你的 Agent")} 起草了一条回复，确认后才会发出`,
           );
         } else if (eventType === "worktree.conflict_detected") {
           const branch = typeof data.branch === "string" ? data.branch : "";
-          const eventConflicts = Array.isArray(data.conflicts)
-            ? (data.conflicts as Array<{ repoName?: string; filePath?: string }>)
-            : [];
-          if (eventConflicts.length > 0) {
-            // F20: notify directly from the structured SSE conflict payload (no snapshot race).
-            const now = Date.now();
-            const seen = notifiedConflictsRef.current;
-            for (const [key, at] of seen) {
-              if (now - at > 10 * 60_000) seen.delete(key);
-            }
-            const fresh = eventConflicts.filter(
-              (c) => c.filePath && !seen.has(`${c.repoName ?? ""}::${c.filePath}`),
-            );
-            if (fresh.length > 0) {
-              for (const c of fresh) {
-                seen.set(`${c.repoName ?? ""}::${c.filePath}`, now);
-              }
-              const first = fresh[0]!;
-              notify(
-                "Rossy：有文件冲突",
-                fresh.length === 1
-                  ? `${first.repoName ? `${first.repoName}/` : ""}${first.filePath} 和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`
-                  : `${first.filePath} 等 ${fresh.length} 个文件和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`,
-              );
-            }
-          } else {
-            pendingConflictNotify = true;
-            if (!pendingConflictBranch && branch) {
-              pendingConflictBranch = branch;
-            }
-          }
+          pendingConflictNotify = true;
+          if (!pendingConflictBranch && branch) pendingConflictBranch = branch;
         }
       },
       {
         onOpen: (isReconnect) => {
           sseRetryRef.current = 0;
           setRealtimeState("live");
-          // F20: events may have been missed while disconnected -> full refresh.
           if (isReconnect) scheduleReload();
         },
         onError: (closed) => {
           setRealtimeState("reconnecting");
           if (closed && !disposed) {
-            // EventSource gave up (e.g. HTTP error on the stream). Reload (which detects
-            // 401 / offline) and re-subscribe with backoff.
             scheduleReload();
             const delay = Math.min(30_000, 2000 * 2 ** Math.min(sseRetryRef.current, 4));
             sseRetryRef.current += 1;
@@ -614,40 +736,29 @@ export function App() {
     };
   }, [activeProfile, activeProjectId, serverOnline, sseEpoch, loadProjectsAndSnapshot, showToast]);
 
-  const handleConfigureAutoWatch = useCallback(
-    (next: { enabled: boolean; repoPath: string; targetNodeId: string }) => {
-      setAutoWatch(next);
-      try {
-        localStorage.setItem("rossy_auto_watch_v1", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      if (!next.enabled) {
-        void nativeBridge.stopWorktreeWatcher();
-        showToast("已关闭本机分支自动监听");
-      } else {
-        showToast("已开启分支自动同步");
-      }
-    },
-    [showToast],
-  );
-
-  // P1: Zero-touch background local Git Worktree watcher (auto-reports changes on save/branch switch).
+  // B-14 fix: check `disposed` after EVERY await so stopping auto-watch never leaks listeners or restarts watcher
   useEffect(() => {
-    if (!isTauriRuntime() || !activeProfile || !autoWatch.enabled || !autoWatch.repoPath) {
+    if (
+      !isTauriRuntime() ||
+      !activeProfile ||
+      activeProfile.expired ||
+      !deviceSettings.autoWatchEnabled ||
+      !deviceSettings.repoPath
+    ) {
       return;
     }
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
     void (async () => {
-      unlisten = await nativeBridge.listenWorktreeChanges((entries) => {
+      const fn = await nativeBridge.listenWorktreeChanges((entries) => {
         if (disposed) return;
         const snap = snapshotRef.current;
         if (!snap || entries.length === 0) return;
         const targetNodeId =
-          (autoWatch.targetNodeId && snap.nodes.some((n) => n.id === autoWatch.targetNodeId)
-            ? autoWatch.targetNodeId
+          (deviceSettingsRef.current.autoWatchTargetNodeId &&
+          snap.nodes.some((n) => n.id === deviceSettingsRef.current.autoWatchTargetNodeId)
+            ? deviceSettingsRef.current.autoWatchTargetNodeId
             : snap.nodes.find((n) => n.track === "engineering")?.id ?? snap.nodes[0]?.id) || "";
         if (!targetNodeId) return;
         const myAgent = snap.agents.find(
@@ -672,8 +783,18 @@ export function App() {
         });
       });
 
-      const msg = await nativeBridge.startWorktreeWatcher(autoWatch.repoPath, 12);
-      if (!disposed && !msg) {
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+
+      const msg = await nativeBridge.startWorktreeWatcher(deviceSettings.repoPath, 12);
+      if (disposed) {
+        void nativeBridge.stopWorktreeWatcher();
+        return;
+      }
+      if (!msg) {
         console.warn("[rossy] auto worktree watcher failed to start");
       }
     })().catch((err: unknown) => {
@@ -687,7 +808,14 @@ export function App() {
       if (unlisten) unlisten();
       void nativeBridge.stopWorktreeWatcher();
     };
-  }, [activeProfile, autoWatch.enabled, autoWatch.repoPath, autoWatch.targetNodeId, loadProjectsAndSnapshot, showToast]);
+  }, [
+    activeProfile,
+    deviceSettings.autoWatchEnabled,
+    deviceSettings.repoPath,
+    deviceSettings.autoWatchTargetNodeId,
+    loadProjectsAndSnapshot,
+    showToast,
+  ]);
 
   const handleSelectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
@@ -696,10 +824,9 @@ export function App() {
     }
   }, []);
 
-  // F15: selecting a group is idempotent (clicking a #group tag on a node keeps the lens on).
-  // Callers that want toggle semantics (the sidebar) pass null explicitly.
+  // Unified group selection: sets filter.groupId directly (zero split lens vs filter state!)
   const handleSelectGroup = useCallback((groupId: string | null) => {
-    setActiveGroupId(groupId);
+    setFilter((f) => ({ ...f, groupId: groupId ?? "all" }));
     setSelectedNodeId(null);
     if (groupId !== null) {
       setActiveTab("workflow");
@@ -713,7 +840,12 @@ export function App() {
     setActiveProfile(profile);
     setSavedProfiles(listSavedProfiles());
     setShowAccountMenu(false);
-    showToast(`已切换到 ${profile.displayName}（${profile.workspaceName}）`);
+    if (profile.expired) {
+      setShowAddAccountModal(true);
+      showToast(`${profile.displayName} 登录已过期，请重新验证`);
+    } else {
+      showToast(`已切换到 ${profile.displayName}（${profile.workspaceName}）`);
+    }
   }
 
   async function handleLogoutCurrentProfile() {
@@ -744,8 +876,9 @@ export function App() {
       setNewGroupDesc("");
       setNewGroupMemberIds([]);
       setShowNewGroupModal(false);
-      setActiveGroupId(res.group.id);
+      setFilter((f) => ({ ...f, groupId: res.group.id }));
       setSelectedNodeId(null);
+      setActiveTab("workflow");
       setInspectorCollapsed(false);
       showToast(`已创建小组 ${res.group.name}`);
       void loadProjectsAndSnapshot();
@@ -754,72 +887,39 @@ export function App() {
     }
   }
 
-  async function handleDropAttachToGroup(groupId: string, droppedNodeId?: string) {
-    const targetNodeId = droppedNodeId || draggingNodeId;
+  async function handleDropAttachToGroup(groupId: string) {
+    const targetNodeId = draggingNodeId;
     setDraggingNodeId(null);
-    setDragHoverGroupId(null);
     if (!targetNodeId || !snapshot) return;
     const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
     const group = snapshot.groups.find((g) => g.id === groupId);
+    const prevGroups = [...(targetNode?.groupIds ?? [])];
     try {
       await rossyApi.attachNodeToGroup({
         nodeId: targetNodeId,
         groupId,
         triggerTriage: Boolean(targetNode && targetNode.ownerMemberIds.length === 0),
       });
-      showToast(
-        `已将 ${targetNode?.title ?? targetNodeId} 加入 ${group?.name ?? groupId}`,
-      );
+      showToast(`已将 ${targetNode?.title ?? targetNodeId} 加入 ${group?.name ?? groupId}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.updateNode(targetNodeId, { groupIds: prevGroups });
+          void loadProjectsAndSnapshot();
+        },
+      });
       void loadProjectsAndSnapshot();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
   }
 
-  async function handleStartLocalServer() {
-    try {
-      const res = await nativeBridge.startLocalSyncServer();
-      if (res) {
-        showToast(res);
-        setTimeout(() => void loadProjectsAndSnapshot(), 1000);
-      } else {
-        showToast("请在终端运行 npm run server:start 启动本机服务器");
-      }
-    } catch (err) {
-      // F13: packaged builds have no repo checkout, so the native command can fail.
-      showToast(
-        `没能自动启动本机服务器：${err instanceof Error ? err.message : String(err)}。请在终端运行 npm run server:start`,
-      );
-    }
-  }
-
-  async function handleCreateProject() {
-    if (!newProjectName.trim()) return;
-    try {
-      const res = await rossyApi.createProject({
-        name: newProjectName.trim(),
-        description: newProjectDesc.trim(),
-        defaultTrack: "engineering",
-      });
-      setNewProjectName("");
-      setNewProjectDesc("");
-      setShowNewProject(false);
-      setSelectedNodeId(null);
-      setActiveGroupId(null);
-      await loadProjectsAndSnapshot(res.project.id, currentMemberId);
-      showToast(`已创建项目 ${res.project.name}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleDropAssignToMember(memberId: string, droppedNodeId?: string) {
-    const targetNodeId = droppedNodeId || draggingNodeId;
+  async function handleDropAssignToMember(memberId: string) {
+    const targetNodeId = draggingNodeId;
     setDraggingNodeId(null);
-    setDragHoverMemberId(null);
     if (!targetNodeId || !snapshot) return;
     const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
     const member = snapshot.members.find((m) => m.id === memberId);
+    const prevOwners = [...(targetNode?.ownerMemberIds ?? [])];
     try {
       await rossyApi.assignNode({
         nodeId: targetNodeId,
@@ -828,7 +928,19 @@ export function App() {
         mode: "assign",
       });
       showToast(
-        `已将 ${targetNode?.title ?? targetNodeId} 分配给 ${member?.displayName ?? memberId}`,
+        `已将 ${targetNode?.title ?? targetNodeId} 转给 ${member?.displayName ?? memberId}`,
+        {
+          label: "撤销",
+          onUndo: async () => {
+            await rossyApi.assignNode({
+              nodeId: targetNodeId,
+              memberIds: prevOwners,
+              actorMemberId: currentMemberId,
+              mode: "assign",
+            });
+            void loadProjectsAndSnapshot();
+          },
+        },
       );
       void loadProjectsAndSnapshot();
     } catch (err) {
@@ -836,10 +948,9 @@ export function App() {
     }
   }
 
-  async function handleDropSilentTriage(droppedNodeId?: string) {
-    const targetNodeId = droppedNodeId || draggingNodeId;
+  async function handleDropSilentTriage() {
+    const targetNodeId = draggingNodeId;
     setDraggingNodeId(null);
-    setDragHoverTriage(false);
     if (!targetNodeId || !snapshot) return;
     const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
     try {
@@ -862,18 +973,51 @@ export function App() {
     }
   }
 
+  async function handleStartLocalServer() {
+    try {
+      const res = await nativeBridge.startLocalSyncServer();
+      if (res) {
+        showToast(res);
+        setTimeout(() => void loadProjectsAndSnapshot(), 1000);
+      } else {
+        showToast("请在终端运行 npm run server:start 启动本机服务器");
+      }
+    } catch (err) {
+      showToast(
+        `无法自动启动本机服务器：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async function handleCreateProject() {
+    if (!newProjectName.trim()) return;
+    try {
+      const res = await rossyApi.createProject({
+        name: newProjectName.trim(),
+        description: newProjectDesc.trim(),
+        defaultTrack: "engineering",
+      });
+      setNewProjectName("");
+      setNewProjectDesc("");
+      setShowNewProject(false);
+      setSelectedNodeId(null);
+      setFilter(INITIAL_FILTER);
+      await loadProjectsAndSnapshot(res.project.id, currentMemberId);
+      showToast(`已创建项目 ${res.project.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const hasActiveFilter = Boolean(
     filter.q.trim() ||
       filter.memberId !== "all" ||
       filter.groupId !== "all" ||
       filter.priority !== "all" ||
       filter.timeRange !== "all" ||
-      filter.track !== "all" ||
-      filter.onlyMine,
+      filter.track !== "all",
   );
 
-  // Identity hues follow member order so the first six members never share a colour.
-  // Runs during render (useMemo) so children see the order on the same pass.
   const memberIdsKey = snapshot?.members.map((m) => m.id).join("|") ?? "";
   useMemo(() => setIdentityOrder(memberIdsKey ? memberIdsKey.split("|") : []), [memberIdsKey]);
 
@@ -887,7 +1031,6 @@ export function App() {
     [filteredNodes],
   );
 
-  // Active peer groups separated into "My Groups" (pinned!) and "Other Groups"
   const activeProjectGroups = useMemo(
     () => (snapshot?.groups ?? []).filter((g) => !g.archivedAt),
     [snapshot?.groups],
@@ -901,79 +1044,27 @@ export function App() {
     [activeProjectGroups, currentMemberId],
   );
 
-  // Person × Group Orthogonal Slice Strip (shows one person's breakdown across their multiple groups!)
-  const focusedPersonId = filter.onlyMine
-    ? currentMemberId
-    : filter.memberId !== "all"
-      ? filter.memberId
-      : null;
-  const focusedPerson = focusedPersonId
-    ? snapshot?.members.find((m) => m.id === focusedPersonId) ?? null
-    : null;
-  const focusedPersonGroupSlices = useMemo(() => {
-    if (!snapshot || !focusedPersonId) return null;
-    const personNodes = snapshot.nodes.filter((n) =>
-      n.ownerMemberIds.includes(focusedPersonId),
-    );
-    const slices = activeProjectGroups
-      .filter(
-        (g) =>
-          g.memberIds.includes(focusedPersonId) ||
-          personNodes.some((n) => (n.groupIds ?? []).includes(g.id)),
-      )
-      .map((g) => ({
-        group: g,
-        count: personNodes.filter((n) => (n.groupIds ?? []).includes(g.id)).length,
-      }));
-    const ungroupedCount = personNodes.filter((n) => (n.groupIds ?? []).length === 0).length;
-    return {
-      total: personNodes.length,
-      slices,
-      ungroupedCount,
-    };
-  }, [snapshot, focusedPersonId, activeProjectGroups]);
+  // Unified Inbox & Conflict Summary (single selector across entire app!)
+  const inboxSummary = useMemo(
+    () => selectInboxSummary(snapshot, currentMemberId),
+    [snapshot, currentMemberId],
+  );
 
-  // Live smart recommendations while dragging a node!
   const draggingNode = snapshot?.nodes.find((n) => n.id === draggingNodeId) ?? null;
-  const sidebarMembersWithRecs = useMemo(() => {
-    if (!snapshot) return [];
-    if (!draggingNode) {
-      return snapshot.members.map((member) => ({
-        member,
-        rec: null as ReturnType<typeof recommendMembersForNodeLocal>[number] | null,
-      }));
-    }
-    const recs = recommendMembersForNodeLocal(snapshot, draggingNode);
-    return recs
-      .map((rec) => {
-        const member = snapshot.members.find((m) => m.id === rec.memberId);
-        return member ? { member, rec } : null;
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [snapshot, draggingNode]);
-
-  const pendingDraftCount =
-    snapshot?.ownerDrafts.filter((d) => d.status === "pending_owner").length ?? 0;
-  const openElicitationCount =
-    snapshot?.elicitations.filter((e) => e.status === "open").length ?? 0;
-  const myIncomingRequests =
-    snapshot?.threadItems.filter(
-      (ti) =>
-        ti.kind === "request" &&
-        ti.request?.status !== "resolved" &&
-        (ti.request?.targetMemberIds ?? []).includes(currentMemberId),
-    ) ?? [];
-  const incomingRequestCount = myIncomingRequests.length;
-  const hasBlockingIncomingRequest = myIncomingRequests.some((ti) => ti.request?.blocking);
-  const conflictCount = snapshot?.conflicts.length ?? 0;
-  const inboxActionTotal =
-    pendingDraftCount + openElicitationCount + incomingRequestCount;
-  const actionNeededTotal = inboxActionTotal + conflictCount;
-
-  const selectedNode =
-    snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
+  const selectedNode = snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
   const avatarChar = (currentMember?.displayName ?? activeProfile?.displayName ?? "R").slice(-1);
+
+  // Top-bar "My Agent" capsule state
+  const myActiveAgents = useMemo(
+    () =>
+      (snapshot?.agents ?? []).filter(
+        (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
+      ),
+    [snapshot?.agents, currentMemberId],
+  );
+  const primaryMyAgent =
+    myActiveAgents.find((a) => a.presence === "online") ?? myActiveAgents[0] ?? null;
 
   const projectProgressPct = useMemo(() => {
     if (!snapshot || snapshot.nodes.length === 0) return 0;
@@ -988,9 +1079,7 @@ export function App() {
   if (!activeProfile) {
     return (
       <AuthScreen
-        mode="fullscreen"
         onAuthenticated={(profile) => {
-          resetWorkspaceState();
           setSavedProfiles(listSavedProfiles());
           setActiveProfile(profile);
           showToast(`欢迎回来，${profile.displayName}`);
@@ -1000,17 +1089,25 @@ export function App() {
   }
 
   const realtimeLabel =
-    realtimeState === "live" ? "实时" : realtimeState === "reconnecting" ? "已断开，正在重连" : "正在连接";
+    realtimeState === "live"
+      ? "实时"
+      : realtimeState === "reconnecting"
+        ? "重连中"
+        : "连接中";
+
   const sideRow = (active: boolean) =>
-    `flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1 text-left text-body ${
-      active ? "bg-surface font-medium text-ink" : "text-ink-2 hover:bg-hover hover:text-ink"
+    `flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left text-body transition-colors ${
+      active
+        ? "bg-surface font-medium text-ink shadow-xs"
+        : "text-ink-2 hover:bg-hover hover:text-ink"
     }`;
-  const count = (n: number, tone: "collide" | "wait" | "none") => (
+
+  const countBadge = (n: number, tone: "collide" | "wait" | "none") => (
     <span
-      className={`shrink-0 tabular-nums text-caption ${
-        n > 0 && tone === "collide"
+      className={`shrink-0 text-caption tabular-nums ${
+        tone === "collide"
           ? "font-semibold text-collide"
-          : n > 0 && tone === "wait"
+          : tone === "wait"
             ? "font-semibold text-wait"
             : "text-ink-3"
       }`}
@@ -1018,103 +1115,237 @@ export function App() {
       {n}
     </span>
   );
+
+  const filterSelectCls =
+    "rounded-tag border border-rule bg-surface px-1.5 py-1 text-caption text-ink-2 outline-none focus:border-ink focus:text-ink";
   const inputCls =
     "w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink";
-  const filterSelectCls =
-    "rounded-tag border border-rule bg-surface px-2 py-1 text-caption text-ink-2 outline-none focus:border-ink";
+
+  // Should Right Inspector be visible right now?
+  // Always available across all 3 views: on Inbox/Worktrees, shows when a node is selected!
+  const showRightInspectorPanel =
+    Boolean(snapshot) &&
+    !inspectorCollapsed &&
+    (activeTab === "workflow" || Boolean(selectedNode));
+
+  // Visible active filter chips (zero hidden filter state!)
+  const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
+  if (filter.memberId !== "all") {
+    const mName =
+      filter.memberId === currentMemberId
+        ? "我"
+        : snapshot?.members.find((m) => m.id === filter.memberId)?.displayName ?? filter.memberId;
+    activeFilterChips.push({
+      key: "member",
+      label: `成员：${mName}`,
+      onClear: () => setFilter((f) => ({ ...f, memberId: "all" })),
+    });
+  }
+  if (filter.groupId !== "all") {
+    const gName =
+      filter.groupId === "__ungrouped__"
+        ? "未分组"
+        : snapshot?.groups.find((g) => g.id === filter.groupId)?.name ?? filter.groupId;
+    activeFilterChips.push({
+      key: "group",
+      label: `小组：${gName}`,
+      onClear: () => setFilter((f) => ({ ...f, groupId: "all" })),
+    });
+  }
+  if (filter.priority !== "all") {
+    activeFilterChips.push({
+      key: "priority",
+      label: `优先级：${filter.priority === "P0_P1" ? "P0 / P1" : filter.priority}`,
+      onClear: () => setFilter((f) => ({ ...f, priority: "all" })),
+    });
+  }
+  if (filter.timeRange !== "all") {
+    const tLabel =
+      filter.timeRange === "today"
+        ? "今天"
+        : filter.timeRange === "7d"
+          ? "近 7 天"
+          : "超过 48h 未动";
+    activeFilterChips.push({
+      key: "time",
+      label: `时间：${tLabel}`,
+      onClear: () => setFilter((f) => ({ ...f, timeRange: "all" })),
+    });
+  }
+  if (filter.track !== "all") {
+    activeFilterChips.push({
+      key: "track",
+      label: filter.track === "engineering" ? "研发" : "非研发",
+      onClear: () => setFilter((f) => ({ ...f, track: "all" })),
+    });
+  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-paper text-ink">
-      {/* Left sidebar */}
-      <aside className="flex w-[248px] shrink-0 flex-col border-r border-rule bg-sunken px-3 py-4">
-        {/* Zone 1: Workspace + Project Scope */}
-        <div className="mb-3 px-1">
-          <div className="text-section font-semibold text-ink">Rossy</div>
-          <div className="truncate text-caption text-ink-3">
-            {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+      {/* Left Navigation Sidebar (4 clean zones, collapsible to icon rail) */}
+      <aside
+        className={`flex shrink-0 flex-col border-r border-rule bg-sunken py-3.5 transition-all ${
+          isCompactNav ? "w-[58px] items-center px-1.5" : "w-[232px] px-3"
+        }`}
+      >
+        {/* Zone 1: Brand + Workspace + Project switcher */}
+        <div
+          className={`mb-2.5 flex items-center ${
+            isCompactNav ? "justify-center" : "justify-between px-1.5"
+          }`}
+        >
+          {!isCompactNav && (
+            <div className="min-w-0">
+              <div className="text-section font-semibold tracking-tight text-ink">Rossy</div>
+              <div className="truncate text-caption text-ink-3">
+                {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarCompact((v) => !v)}
+            title={isCompactNav ? "展开侧栏" : "收起侧栏"}
+            aria-label={isCompactNav ? "展开侧栏" : "收起侧栏"}
+            className="rounded-btn p-1 text-ink-2 hover:bg-hover hover:text-ink"
+          >
+            {isCompactNav ? (
+              <ChevronRight className="h-4 w-4" />
+            ) : (
+              <ChevronLeft className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        {!isCompactNav && (
+          <div className="mb-3 flex items-center gap-1.5">
+            <select
+              value={activeProjectId}
+              onChange={(e) => {
+                setSelectedNodeId(null);
+                setFilter(INITIAL_FILTER);
+                void loadProjectsAndSnapshot(e.target.value, currentMemberId);
+              }}
+              aria-label="切换项目"
+              className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
+            >
+              {projects.length === 0 ? (
+                <option value="">暂无项目</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowNewProject(true)}
+              title="新建项目"
+              aria-label="新建项目"
+              className="shrink-0 rounded-tag border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
           </div>
-        </div>
+        )}
 
-        <div className="mb-4 flex items-center gap-1.5">
-          <select
-            value={activeProjectId}
-            onChange={(e) => {
-              activeProjectIdRef.current = e.target.value;
-              setActiveProjectId(e.target.value);
-              setSelectedNodeId(null);
-              setActiveGroupId(null);
-              void loadProjectsAndSnapshot(e.target.value, currentMemberId);
-            }}
-            aria-label="当前项目"
-            className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+        {/* Zone 2: Primary Views (3 mutually exclusive views, unified counters) */}
+        <nav
+          className={`space-y-0.5 ${isCompactNav ? "flex flex-col items-center" : ""}`}
+          aria-label="主视图"
+        >
           <button
             type="button"
-            onClick={() => setShowNewProject(true)}
-            title="新建项目"
-            aria-label="新建项目"
-            className="shrink-0 rounded-tag border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Zone 2: Primary Views (mutually exclusive) */}
-        <nav className="space-y-0.5" aria-label="主视图">
-          <button
-            type="button"
+            title="工作流（G W）"
             onClick={() => setActiveTab("workflow")}
-            className={sideRow(activeTab === "workflow")}
+            className={
+              isCompactNav
+                ? `rounded-btn p-2 ${activeTab === "workflow" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
+                : sideRow(activeTab === "workflow")
+            }
           >
-            <span>工作流</span>
+            <span className="inline-flex items-center gap-2">
+              <MapIcon className="h-4 w-4 shrink-0" />
+              {!isCompactNav && <span>工作流</span>}
+            </span>
           </button>
+
           <button
             type="button"
+            title="待处理（G I）"
             onClick={() => setActiveTab("inbox")}
-            className={sideRow(activeTab === "inbox")}
+            className={
+              isCompactNav
+                ? `relative rounded-btn p-2 ${activeTab === "inbox" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
+                : sideRow(activeTab === "inbox")
+            }
           >
-            <span>待处理</span>
-            {inboxActionTotal > 0 &&
-              count(inboxActionTotal, hasBlockingIncomingRequest ? "collide" : "wait")}
+            <span className="inline-flex items-center gap-2">
+              <Inbox className="h-4 w-4 shrink-0" />
+              {!isCompactNav && <span>待处理</span>}
+            </span>
+            {!isCompactNav &&
+              inboxSummary.inboxCount > 0 &&
+              countBadge(
+                inboxSummary.inboxCount,
+                inboxSummary.hasBlockingRequest ? "collide" : "wait",
+              )}
+            {isCompactNav && inboxSummary.inboxCount > 0 && (
+              <span
+                className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
+                  inboxSummary.hasBlockingRequest ? "bg-collide" : "bg-wait"
+                }`}
+              />
+            )}
           </button>
+
           <button
             type="button"
+            title="分支和冲突（G B）"
             onClick={() => setActiveTab("worktrees")}
-            className={sideRow(activeTab === "worktrees")}
+            className={
+              isCompactNav
+                ? `relative rounded-btn p-2 ${activeTab === "worktrees" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
+                : sideRow(activeTab === "worktrees")
+            }
           >
-            <span>分支和冲突</span>
-            {conflictCount > 0 && count(conflictCount, "collide")}
+            <span className="inline-flex items-center gap-2">
+              <GitBranch className="h-4 w-4 shrink-0" />
+              {!isCompactNav && <span>分支和冲突</span>}
+            </span>
+            {!isCompactNav &&
+              inboxSummary.conflictCount > 0 &&
+              countBadge(inboxSummary.conflictCount, "collide")}
+            {isCompactNav && inboxSummary.conflictCount > 0 && (
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-collide" />
+            )}
           </button>
         </nav>
 
-        {/* Zone 3: Scrollable collaboration filters & drag targets (Groups + Members) */}
-        {snapshot && (
+        {/* Zone 3: Saved Views — Peer Groups (click applies unified group filter) */}
+        {!isCompactNav && snapshot && (
           <div className="mt-3 flex-1 overflow-y-auto border-t border-rule pt-3">
-            {/* Groups */}
             <div className="mb-1 flex items-center justify-between px-2">
-              <h3 className="text-body font-semibold text-ink-2">小组</h3>
+              <h3 className="text-caption font-semibold text-ink-3">小组视图</h3>
               <button
                 type="button"
                 onClick={() => {
                   setNewGroupMemberIds([currentMemberId]);
                   setShowNewGroupModal(true);
                 }}
-                title="新建小组，任何成员都可以建"
+                title="新建小组"
                 className="rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink"
               >
-                新建
+                + 新建
               </button>
             </div>
 
             {activeProjectGroups.length === 0 && (
               <p className="px-2 pb-1 text-caption text-ink-3">暂无小组</p>
             )}
+
             <div className="space-y-0.5">
               {myGroups.length > 0 && otherGroups.length > 0 && (
                 <div className="px-2 pt-0.5 text-caption text-ink-3">我参与的</div>
@@ -1122,12 +1353,11 @@ export function App() {
               {[...myGroups, ...otherGroups].map((grp, idx) => {
                 const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
                 const isSelectedGroup = activeGroupId === grp.id;
-                const isDragOver = dragHoverGroupId === grp.id;
                 const grpNodeCount = snapshot.nodes.filter((n) =>
                   (n.groupIds ?? []).includes(grp.id),
                 ).length;
-                const isMineGroup = grp.memberIds.includes(currentMemberId);
-                const showOtherDivider = idx === myGroups.length && myGroups.length > 0 && otherGroups.length > 0;
+                const showOtherDivider =
+                  idx === myGroups.length && myGroups.length > 0 && otherGroups.length > 0;
                 return (
                   <div key={grp.id}>
                     {showOtherDivider && (
@@ -1136,185 +1366,63 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => handleSelectGroup(isSelectedGroup ? null : grp.id)}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setDragHoverGroupId(grp.id);
-                      }}
-                      onDragLeave={() => setDragHoverGroupId(null)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const dataId = e.dataTransfer.getData("text/rossy-node-id");
-                        void handleDropAttachToGroup(grp.id, dataId || undefined);
-                      }}
-                      title="点一下只看这个小组；把节点拖到这里可以加入小组"
                       aria-pressed={isSelectedGroup}
-                      className={`${sideRow(isSelectedGroup)} ${
-                        isDragOver ? "outline-2 -outline-offset-2 outline-dashed outline-ink-2" : ""
-                      } ${!isSelectedGroup && isMineGroup ? "text-ink" : ""}`}
+                      className={sideRow(isSelectedGroup)}
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <GroupSwatch color={gt.spine} />
                         <span className="truncate">{grp.name}</span>
                       </span>
-                      {count(grpNodeCount, "none")}
+                      {countBadge(grpNodeCount, "none")}
                     </button>
                   </div>
                 );
               })}
             </div>
-
-            {/* Members: click to filter, drop to assign */}
-            <div className="mb-1 mt-4 px-2">
-              <h3 className="text-body font-semibold text-ink-2">
-                {draggingNode ? "拖给谁？" : "成员"}
-              </h3>
-            </div>
-
-            {draggingNode && (
-              <p className="mb-2 px-2 text-caption text-ink-2">
-                正在分配 <span className="font-medium text-ink">{draggingNode.title}</span>，拖至成员或小组
-              </p>
-            )}
-
-            <div className="space-y-0.5">
-              {sidebarMembersWithRecs.map(({ member, rec }, idx) => {
-                const ag = snapshot.agents.find((a) => a.ownerMemberId === member.id);
-                const isOnline = ag?.presence === "online";
-                const isFilteredMember = filter.memberId === member.id;
-                const isCurrent = member.id === currentMemberId;
-                const isTopRec = Boolean(rec && idx === 0 && rec.score >= 65);
-                const isDragOver = dragHoverMemberId === member.id;
-                const memberGroupCount = activeProjectGroups.filter((g) =>
-                  g.memberIds.includes(member.id),
-                ).length;
-
-                return (
-                  <div
-                    key={member.id}
-                    onClick={() => {
-                      if (draggingNode) return;
-                      setActiveTab("workflow");
-                      setFilter((f) => ({
-                        ...f,
-                        onlyMine: false,
-                        memberId: f.memberId === member.id ? "all" : member.id,
-                        groupId: "all",
-                      }));
-                      setActiveGroupId(null);
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragHoverMemberId(member.id);
-                    }}
-                    onDragLeave={() => setDragHoverMemberId(null)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const dataId = e.dataTransfer.getData("text/rossy-node-id");
-                      void handleDropAssignToMember(member.id, dataId || undefined);
-                    }}
-                    title={`点一下在画布上只看这个人的节点；把节点拖到这里可以分给他${
-                      memberGroupCount > 1 ? `。参与 ${memberGroupCount} 个小组` : ""
-                    }`}
-                    className={`cursor-pointer rounded-btn px-2 py-1.5 ${
-                      isDragOver
-                        ? "bg-surface outline-2 -outline-offset-2 outline-dashed outline-ink-2"
-                        : isTopRec
-                          ? "bg-surface outline-1 -outline-offset-1 outline-ink"
-                          : isFilteredMember
-                            ? "bg-surface"
-                            : "hover:bg-hover"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-body">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Avatar memberId={member.id} name={member.displayName} isMe={isCurrent} size={18} />
-                        <span
-                          className={`truncate ${
-                            isCurrent || isTopRec || isFilteredMember ? "font-medium text-ink" : "text-ink-2"
-                          }`}
-                        >
-                          {member.displayName}
-                        </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5 text-caption text-ink-3">
-                        {ag && (
-                          <span className="inline-flex items-center gap-1" title={isOnline ? "Agent 在线" : "Agent 离线"}>
-                            {isOnline && <span className="h-1.5 w-1.5 rounded-full bg-done" />}
-                            {AGENT_KIND_SHORT[ag.kind] ?? ag.kind}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-
-                    {rec && (
-                      <div className="mt-1 pl-[26px] text-caption text-ink-2">
-                        <span className={`mr-1.5 font-mono ${rec.score >= 70 ? "text-ink" : "text-ink-3"}`}>
-                          {rec.score}%
-                        </span>
-                        {isTopRec && <span className="mr-1.5 font-medium text-ink">最合适</span>}
-                        <span>{rec.reasons[0]}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Fallback dropzone: let agents triage when ownership is unclear */}
-            {draggingNode && (
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragHoverTriage(true);
-                }}
-                onDragLeave={() => setDragHoverTriage(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const dataId = e.dataTransfer.getData("text/rossy-node-id");
-                  void handleDropSilentTriage(dataId || undefined);
-                }}
-                className={`mt-2.5 rounded-card border-2 border-dashed px-2.5 py-2.5 text-center text-caption ${
-                  dragHoverTriage ? "border-ink-2 bg-surface text-ink" : "border-rule-strong text-ink-2"
-                }`}
-              >
-                不确定给谁？拖到这里，
-                <br />
-                让各成员的 Agent 判断
-              </div>
-            )}
           </div>
         )}
+        {isCompactNav && <div className="flex-1" />}
 
-        {/* Zone 4: Fixed Footer (Workspace Settings + Account Switcher) */}
-        <div className="relative mt-3 border-t border-rule pt-2.5">
-          <div className="mb-2 space-y-0.5">
-            <button
-              type="button"
-              onClick={() => setShowAgentBridge(true)}
-              className={sideRow(false)}
-            >
-              <span>Agent 接入与权限</span>
-              {snapshot && (
-                <span className="shrink-0 text-caption tabular-nums text-ink-3" title="在线 / 全部">
-                  {snapshot.agents.filter((a) => a.presence === "online").length}/{snapshot.agents.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowWorkspaceAdmin(true)}
-              className={sideRow(false)}
-            >
-              <span>成员与空间设置</span>
-            </button>
-          </div>
-
+        {/* Zone 4: Fixed Footer (Account Switcher + Settings trigger) */}
+        <div className="relative mt-3 w-full border-t border-rule pt-2.5">
           {showAccountMenu && (
-            <div className="absolute bottom-[54px] left-0 right-0 z-40 rounded-card border border-rule bg-surface p-1.5 shadow-pop">
-              <div className="mb-1 px-2 pt-1 text-caption text-ink-3">
-                已保存的账号（{savedProfiles.length}）
+            <div
+              className={`absolute bottom-[50px] z-40 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop ${
+                isCompactNav ? "left-1" : "left-0 right-0"
+              }`}
+            >
+              <div className="space-y-0.5 border-b border-rule pb-1 text-body">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAccountMenu(false);
+                    setSettingsSection("profile");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                >
+                  <User className="h-4 w-4 text-ink-2" />
+                  个人资料
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAccountMenu(false);
+                    setSettingsSection("my_agents");
+                  }}
+                  className="flex w-full items-center justify-between rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Settings className="h-4 w-4 text-ink-2" />
+                    设置中心
+                  </span>
+                  <span className="font-mono text-caption text-ink-3">⌘,</span>
+                </button>
               </div>
-              <div className="max-h-48 space-y-0.5 overflow-y-auto">
+
+              <div className="mb-1 mt-1.5 px-2 text-caption text-ink-3">
+                切换账号（{savedProfiles.length}）
+              </div>
+              <div className="max-h-40 space-y-0.5 overflow-y-auto">
                 {savedProfiles.map((prof) => {
                   const isAct = prof.id === activeProfile.id;
                   return (
@@ -1328,17 +1436,16 @@ export function App() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-body">
+                        <div className="flex items-center gap-1.5 text-body">
                           <span className={`truncate ${isAct ? "font-medium text-ink" : "text-ink-2"}`}>
                             {prof.displayName}
                           </span>
-                          <span className="shrink-0 text-caption text-ink-3">
-                            {prof.workspaceRole === "admin" ? "管理员" : "成员"}
-                          </span>
+                          {prof.expired && (
+                            <span className="shrink-0 text-caption text-collide">已过期</span>
+                          )}
                         </div>
                         <div className="truncate text-caption text-ink-3">
                           {prof.workspaceName}
-                          <span className="ml-2">{prof.email}</span>
                         </div>
                       </div>
                       {isAct && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
@@ -1371,19 +1478,21 @@ export function App() {
             </div>
           )}
 
-          <div className="border-t border-rule pt-2">
-            <button
-              type="button"
-              onClick={() => setShowAccountMenu((v) => !v)}
-              aria-expanded={showAccountMenu}
-              className="flex w-full items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
-              title="切换账号或退出登录"
-            >
-              <Avatar
-                memberId={currentMemberId}
-                name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
-                size={26}
-              />
+          <button
+            type="button"
+            onClick={() => setShowAccountMenu((v) => !v)}
+            aria-expanded={showAccountMenu}
+            title="个人设置、切换账号与退出"
+            className={`flex w-full items-center gap-2 rounded-btn py-1 text-left hover:bg-hover ${
+              isCompactNav ? "justify-center px-0" : "px-1.5"
+            }`}
+          >
+            <Avatar
+              memberId={currentMemberId}
+              name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
+              size={26}
+            />
+            {!isCompactNav && (
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1 text-body font-medium text-ink">
                   <span className="truncate">
@@ -1391,17 +1500,17 @@ export function App() {
                   </span>
                   <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
                 </div>
-                <div className="flex items-center gap-2 truncate text-caption text-ink-3">
-                  <span>{currentMember?.workspaceRole === "admin" ? "管理员" : "成员"}</span>
-                  {(currentMember?.githubLogin || activeProfile.githubLogin) && (
-                    <span className="truncate font-mono">
-                      @{currentMember?.githubLogin || activeProfile.githubLogin}
-                    </span>
-                  )}
+                <div className="flex items-center gap-1.5 truncate text-caption text-ink-3">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      serverOnline ? "bg-done" : "bg-collide"
+                    }`}
+                  />
+                  <span>{serverOnline ? realtimeLabel : "已断开"}</span>
                 </div>
               </div>
-            </button>
-          </div>
+            )}
+          </button>
         </div>
       </aside>
 
@@ -1411,37 +1520,61 @@ export function App() {
           <div>
             <h2 className="text-title font-semibold text-ink">连不上服务器</h2>
             <p className="mt-1.5 max-w-md text-body text-ink-2">
-              无法连接同步服务器。可启动本机服务，或在 Agent 设置中检查服务器地址，系统会自动重连。
+              无法连接 {activeProfile.serverUrl}。可启动本机服务，或在设置中切换服务器地址。
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-center gap-2">
             <button
               type="button"
               onClick={() => void handleStartLocalServer()}
-              className="rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-white hover:bg-ink-hover"
+              className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-white hover:bg-ink-hover"
             >
               {isTauriRuntime() ? "启动本机服务器" : "查看启动命令"}
             </button>
             <button
               type="button"
+              onClick={() => setSettingsSection("device")}
+              className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink hover:bg-sunken"
+            >
+              检查服务器设置
+            </button>
+            <button
+              type="button"
               onClick={refreshWorkspace}
-              className="rounded-btn border border-rule bg-surface px-3 py-1.5 text-body font-medium text-ink hover:bg-sunken"
+              className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink-2 hover:bg-sunken hover:text-ink"
             >
               重新连接
             </button>
           </div>
+        </div>
+      ) : projectsLoaded && projects.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-paper p-8 text-center">
+          <div>
+            <h2 className="text-title font-semibold text-ink">还没有项目</h2>
+            <p className="mt-1.5 max-w-md text-body text-ink-2">
+              创建一个项目，把研发分支和非研发交付节点放在同一张工作流中协同推进。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowNewProject(true)}
+            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-white hover:bg-ink-hover"
+          >
+            <Plus className="h-4 w-4" />
+            新建第一个项目
+          </button>
         </div>
       ) : !snapshot ? (
         <div className="flex flex-1 items-center justify-center bg-paper text-body text-ink-3">
           正在加载项目…
         </div>
       ) : (
-        <div className="flex flex-1 overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {/* Center column */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <header className="shrink-0 border-b border-rule bg-paper px-4 pb-2.5 pt-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-baseline gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex min-w-0 items-baseline gap-3">
                   <h1 className="truncate text-display font-semibold text-ink">
                     {activeTab === "workflow"
                       ? snapshot.project.name
@@ -1450,7 +1583,10 @@ export function App() {
                         : "分支和冲突"}
                   </h1>
                   {activeTab === "workflow" && (
-                    <div className="hidden shrink-0 items-center gap-2 sm:flex" title="所有节点完成度的平均值">
+                    <div
+                      className="hidden shrink-0 items-center gap-2 lg:flex"
+                      title="研发与非研发节点平均进度"
+                    >
                       <div className="h-1 w-20 overflow-hidden rounded-full bg-rule">
                         <div
                           className="h-full rounded-full bg-ink-2"
@@ -1458,35 +1594,52 @@ export function App() {
                         />
                       </div>
                       <span className="text-caption text-ink-2">
-                        平均完成 <span className="font-mono">{projectProgressPct}%</span>
+                        平均 <span className="font-mono">{projectProgressPct}%</span>
                       </span>
                     </div>
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-3">
-                  <span className="inline-flex items-center gap-1.5 text-caption text-ink-2" role="status">
+                <div className="flex shrink-0 items-center gap-2">
+                  {/* My Agent status capsule -> direct jump to SettingsCenter -> my_agents */}
+                  <button
+                    type="button"
+                    onClick={() => setSettingsSection("my_agents")}
+                    title="管理我的 Agent 接入与权限（⌘,）"
+                    className="inline-flex items-center gap-1.5 rounded-tag border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:border-rule-strong hover:text-ink"
+                  >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        realtimeState === "live"
+                        primaryMyAgent?.presence === "online"
                           ? "bg-done"
-                          : realtimeState === "reconnecting"
+                          : primaryMyAgent
                             ? "bg-wait"
-                            : "bg-ink-3"
+                            : "bg-rule-strong"
                       }`}
                     />
-                    {realtimeLabel}
-                  </span>
+                    <span>
+                      {primaryMyAgent
+                        ? `${AGENT_KIND_SHORT[primaryMyAgent.kind] ?? primaryMyAgent.kind}${
+                            primaryMyAgent.presence === "online" ? " 在线" : " 离线"
+                          }`
+                        : "接入 Agent"}
+                    </span>
+                  </button>
 
                   {activeTab === "workflow" && (
-                    <div role="tablist" className="inline-flex rounded-btn border border-rule bg-surface p-0.5 text-caption font-medium">
+                    <div
+                      role="tablist"
+                      className="inline-flex rounded-btn border border-rule bg-surface p-0.5 text-caption font-medium"
+                    >
                       <button
                         type="button"
                         role="tab"
                         aria-selected={workflowViewMode === "map"}
                         onClick={() => setWorkflowViewMode("map")}
                         className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 ${
-                          workflowViewMode === "map" ? "bg-sunken text-ink" : "text-ink-2 hover:text-ink"
+                          workflowViewMode === "map"
+                            ? "bg-sunken text-ink"
+                            : "text-ink-2 hover:text-ink"
                         }`}
                       >
                         <MapIcon className="h-3.5 w-3.5" />
@@ -1498,7 +1651,9 @@ export function App() {
                         aria-selected={workflowViewMode === "list"}
                         onClick={() => setWorkflowViewMode("list")}
                         className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 ${
-                          workflowViewMode === "list" ? "bg-sunken text-ink" : "text-ink-2 hover:text-ink"
+                          workflowViewMode === "list"
+                            ? "bg-sunken text-ink"
+                            : "text-ink-2 hover:text-ink"
                         }`}
                       >
                         <ListFilter className="h-3.5 w-3.5" />
@@ -1507,202 +1662,181 @@ export function App() {
                     </div>
                   )}
 
-                  {activeTab === "workflow" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
+                      setShowNewNodeModal(true);
+                    }}
+                    title="新建节点（快捷键 N）"
+                    className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建
+                  </button>
+
+                  {inspectorCollapsed && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setNewNodePreset(null);
-                        setShowNewNodeModal(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                      onClick={() => setInspectorCollapsed(false)}
+                      title="展开右侧栏（⌘\）"
+                      aria-label="展开右侧栏"
+                      className="rounded-btn border border-rule bg-surface p-1 text-ink-2 hover:bg-sunken hover:text-ink"
                     >
-                      <Plus className="h-4 w-4" />
-                      新建节点
+                      <PanelRightOpen className="h-4 w-4" />
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Filters */}
+              {/* Unified filter bar (workflow view only) */}
               {activeTab === "workflow" && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-caption">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
-                    <input
-                      ref={searchInputRef}
-                      value={filter.q}
-                      onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
-                      placeholder="搜索节点、请求、成员（⌘K）"
-                      aria-label="搜索"
-                      className="w-[220px] rounded-tag border border-rule bg-surface py-1 pl-8 pr-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                    />
-                  </div>
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="relative min-w-[130px] flex-1">
+                      <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-3" />
+                      <input
+                        ref={searchInputRef}
+                        value={filter.q}
+                        onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
+                        placeholder="搜索…（⌘K）"
+                        aria-label="搜索事项"
+                        className="w-full rounded-tag border border-rule bg-surface py-1 pl-7 pr-2 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                      />
+                    </div>
 
-                  <select
-                    value={filter.priority}
-                    onChange={(e) =>
-                      setFilter((f) => ({
-                        ...f,
-                        priority: e.target.value as PriorityLevel | "P0_P1" | "all",
-                      }))
-                    }
-                    aria-label="按优先级筛选"
-                    className={filterSelectCls}
-                  >
-                    <option value="all">优先级：全部</option>
-                    <option value="P0_P1">P0 和 P1</option>
-                    <option value="P0">只看 P0</option>
-                    <option value="P1">只看 P1</option>
-                    <option value="P2">只看 P2</option>
-                    <option value="P3">只看 P3</option>
-                  </select>
-
-                  <select
-                    value={filter.memberId}
-                    onChange={(e) => setFilter((f) => ({ ...f, memberId: e.target.value }))}
-                    aria-label="按成员筛选"
-                    className={filterSelectCls}
-                  >
-                    <option value="all">成员：全部</option>
-                    {snapshot.members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.displayName}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    value={filter.timeRange}
-                    onChange={(e) =>
-                      setFilter((f) => ({
-                        ...f,
-                        timeRange: e.target.value as WorkflowFilterState["timeRange"],
-                      }))
-                    }
-                    aria-label="按时间筛选"
-                    className={filterSelectCls}
-                  >
-                    <option value="all">时间：不限</option>
-                    <option value="today">今天有更新</option>
-                    <option value="7d">最近 7 天</option>
-                    <option value="stale_48h">超过 48 小时没动</option>
-                  </select>
-
-                  <select
-                    value={filter.track}
-                    onChange={(e) =>
-                      setFilter((f) => ({
-                        ...f,
-                        track: e.target.value as ProjectTrack | "all",
-                      }))
-                    }
-                    aria-label="按类型筛选"
-                    className={filterSelectCls}
-                  >
-                    <option value="all">类型：全部</option>
-                    <option value="engineering">只看研发</option>
-                    <option value="general">只看非研发</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    aria-pressed={filter.onlyMine}
-                    onClick={() =>
-                      setFilter((f) => ({
-                        ...f,
-                        onlyMine: !f.onlyMine,
-                        memberId: "all",
-                        groupId: "all",
-                      }))
-                    }
-                    className={`rounded-tag border px-2 py-1 text-caption font-medium ${
-                      filter.onlyMine
-                        ? "border-ink bg-surface text-ink"
-                        : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                    }`}
-                  >
-                    只看我的
-                  </button>
-
-                  {hasActiveFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setFilter(INITIAL_FILTER)}
-                      className="inline-flex items-center gap-1 rounded-btn px-2 py-1 text-caption text-ink-2 hover:bg-hover hover:text-ink"
+                    <select
+                      value={filter.memberId}
+                      onChange={(e) =>
+                        setFilter((f) => ({ ...f, memberId: e.target.value }))
+                      }
+                      aria-label="按成员筛选"
+                      className={filterSelectCls}
                     >
-                      <X className="h-3.5 w-3.5" />
-                      清除筛选
-                      <span className="tabular-nums text-ink-3">
-                        {filteredNodes.length}/{snapshot.nodes.length}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
+                      <option value="all">成员：全部</option>
+                      {snapshot.members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id === currentMemberId ? `${m.displayName}（我）` : m.displayName}
+                        </option>
+                      ))}
+                    </select>
 
-              {/* One person across groups */}
-              {activeTab === "workflow" && focusedPerson && focusedPersonGroupSlices && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-rule pt-2 text-caption">
-                  <span className="mr-1 text-ink-2">{focusedPerson.displayName} 在各小组的节点</span>
-                  <button
-                    type="button"
-                    aria-pressed={filter.groupId === "all"}
-                    onClick={() => setFilter((f) => ({ ...f, groupId: "all" }))}
-                    className={`rounded-tag border px-2 py-0.5 font-medium ${
-                      filter.groupId === "all"
-                        ? "border-ink text-ink"
-                        : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                    }`}
-                  >
-                    全部 <span className="tabular-nums">{focusedPersonGroupSlices.total}</span>
-                  </button>
-                  {focusedPersonGroupSlices.slices.map(({ group, count: n }) => {
-                    const gt = GROUP_COLOR_TOKENS[group.color] ?? GROUP_COLOR_TOKENS.terracotta;
-                    const active = filter.groupId === group.id;
-                    return (
-                      <button
-                        key={group.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          setFilter((f) => ({
-                            ...f,
-                            groupId: f.groupId === group.id ? "all" : group.id,
-                          }))
-                        }
-                        className={`inline-flex items-center gap-1.5 rounded-tag border px-2 py-0.5 font-medium ${
-                          active ? "border-ink text-ink" : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                        }`}
-                      >
-                        <GroupSwatch color={gt.spine} />
-                        {group.name} <span className="tabular-nums">{n}</span>
-                      </button>
-                    );
-                  })}
-                  {focusedPersonGroupSlices.ungroupedCount > 0 && (
+                    <select
+                      value={filter.groupId}
+                      onChange={(e) =>
+                        setFilter((f) => ({ ...f, groupId: e.target.value }))
+                      }
+                      aria-label="按小组筛选"
+                      className={filterSelectCls}
+                    >
+                      <option value="all">小组：全部</option>
+                      {activeProjectGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                      <option value="__ungrouped__">未分组</option>
+                    </select>
+
+                    <select
+                      value={filter.priority}
+                      onChange={(e) =>
+                        setFilter((f) => ({
+                          ...f,
+                          priority: e.target.value as PriorityLevel | "P0_P1" | "all",
+                        }))
+                      }
+                      aria-label="按优先级筛选"
+                      className={filterSelectCls}
+                    >
+                      <option value="all">优先级：全部</option>
+                      <option value="P0_P1">P0 和 P1</option>
+                      <option value="P0">只看 P0</option>
+                      <option value="P1">只看 P1</option>
+                      <option value="P2">只看 P2</option>
+                      <option value="P3">只看 P3</option>
+                    </select>
+
+                    <select
+                      value={filter.timeRange}
+                      onChange={(e) =>
+                        setFilter((f) => ({
+                          ...f,
+                          timeRange: e.target.value as WorkflowFilterState["timeRange"],
+                        }))
+                      }
+                      aria-label="按时间筛选"
+                      className={filterSelectCls}
+                    >
+                      <option value="all">时间：不限</option>
+                      <option value="today">今天更新</option>
+                      <option value="7d">近 7 天</option>
+                      <option value="stale_48h">超过 48h 未动</option>
+                    </select>
+
+                    <select
+                      value={filter.track}
+                      onChange={(e) =>
+                        setFilter((f) => ({
+                          ...f,
+                          track: e.target.value as ProjectTrack | "all",
+                        }))
+                      }
+                      aria-label="按类型筛选"
+                      className={filterSelectCls}
+                    >
+                      <option value="all">类型：全部</option>
+                      <option value="engineering">只看研发</option>
+                      <option value="general">只看非研发</option>
+                    </select>
+
                     <button
                       type="button"
-                      aria-pressed={filter.groupId === "__ungrouped__"}
+                      aria-pressed={filter.memberId === currentMemberId}
                       onClick={() =>
                         setFilter((f) => ({
                           ...f,
-                          groupId: f.groupId === "__ungrouped__" ? "all" : "__ungrouped__",
+                          memberId: f.memberId === currentMemberId ? "all" : currentMemberId,
                         }))
                       }
-                      className={`rounded-tag border px-2 py-0.5 font-medium ${
-                        filter.groupId === "__ungrouped__"
-                          ? "border-ink text-ink"
-                          : "border-rule bg-surface text-ink-3 hover:border-rule-strong"
+                      className={`rounded-tag border px-2 py-1 text-caption font-medium ${
+                        filter.memberId === currentMemberId
+                          ? "border-ink bg-surface text-ink"
+                          : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
                       }`}
                     >
-                      没有小组 <span className="tabular-nums">{focusedPersonGroupSlices.ungroupedCount}</span>
+                      只看我的
                     </button>
+                  </div>
+
+                  {/* Active filter chips: 100% visible, zero hidden stale filters */}
+                  {activeFilterChips.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                      {activeFilterChips.map((chip) => (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={chip.onClear}
+                          className="inline-flex items-center gap-1 rounded-tag border border-ink/40 bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
+                        >
+                          <span>{chip.label}</span>
+                          <X className="h-3 w-3 text-ink-3" />
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setFilter(INITIAL_FILTER)}
+                        className="rounded-tag px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink"
+                      >
+                        清除全部（{filteredNodes.length}/{snapshot.nodes.length}）
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
             </header>
 
-            {/* P0 Keep-Alive: CSS hide instead of unmounting React Flow / WorktreeRadarView */}
+            {/* Keep-Alive main viewport */}
             <div className="relative flex-1 overflow-hidden">
               <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
                 {workflowViewMode === "map" ? (
@@ -1713,6 +1847,13 @@ export function App() {
                     activeGroupId={activeGroupId}
                     filteredNodeIds={filteredNodeIds}
                     hasActiveFilter={hasActiveFilter}
+                    unmatchedDisplay={filter.unmatchedDisplay ?? "dim"}
+                    onToggleUnmatchedDisplay={() =>
+                      setFilter((f) => ({
+                        ...f,
+                        unmatchedDisplay: f.unmatchedDisplay === "hide" ? "dim" : "hide",
+                      }))
+                    }
                     expandAllSubNodes={expandAllSubNodes}
                     onToggleExpandAllSubNodes={handleToggleExpandAllSubNodes}
                     onSelectNode={handleSelectNode}
@@ -1722,53 +1863,55 @@ export function App() {
                     draggingNodeId={draggingNodeId}
                     onStartAssignDrag={setDraggingNodeId}
                     onEndAssignDrag={handleEndAssignDrag}
-                    showNewNodeModal={showNewNodeModal}
-                    newNodePreset={newNodePreset}
-                    onCloseNewNodeModal={handleCloseNewNodeModal}
+                    isVisible={activeTab === "workflow" && workflowViewMode === "map"}
+                    hasOpenModal={hasOpenModal}
                   />
                 ) : (
                   <MultiFacetSearchView
                     snapshot={snapshot}
                     filteredNodes={filteredNodes}
                     currentMemberId={currentMemberId}
-                    onLocateOnMap={(nid) => {
-                      setWorkflowViewMode("map");
-                      handleSelectNode(nid);
-                    }}
+                    onLocateOnMap={(nid) => handleSelectNode(nid)}
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
                   />
                 )}
               </div>
+
               {activeTab === "inbox" && (
                 <div className="h-full">
                   <InboxView
                     snapshot={snapshot}
                     currentMemberId={currentMemberId}
+                    selectedNodeId={selectedNodeId}
+                    isVisible={activeTab === "inbox"}
+                    hasOpenModal={hasOpenModal}
                     isItemRead={isItemRead}
                     onMarkItemRead={handleMarkItemRead}
                     onToggleItemRead={handleToggleItemRead}
-                    onOpenNode={(nodeId) => {
-                      setActiveTab("workflow");
-                      setActiveGroupId(null);
-                      handleSelectNode(nodeId);
-                    }}
+                    onSelectNode={handleSelectNode}
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
                   />
                 </div>
               )}
+
               <div className={activeTab === "worktrees" ? "h-full" : "hidden"}>
                 <WorktreeRadarView
                   snapshot={snapshot}
                   currentMemberId={currentMemberId}
-                  autoWatchEnabled={autoWatch.enabled}
-                  onConfigureAutoWatch={handleConfigureAutoWatch}
-                  onOpenNode={(nodeId) => {
-                    setActiveTab("workflow");
-                    setActiveGroupId(null);
-                    handleSelectNode(nodeId);
-                  }}
+                  repoPath={deviceSettings.repoPath}
+                  autoWatchEnabled={deviceSettings.autoWatchEnabled}
+                  onConfigureAutoWatch={(cfg) =>
+                    handleUpdateDeviceSettings({
+                      ...deviceSettings,
+                      autoWatchEnabled: cfg.enabled,
+                      repoPath: cfg.repoPath,
+                      autoWatchTargetNodeId: cfg.targetNodeId,
+                    })
+                  }
+                  onOpenSettingsDevice={() => setSettingsSection("device")}
+                  onOpenNode={(nodeId) => handleSelectNode(nodeId)}
                   onRefresh={refreshWorkspace}
                   onToast={showToast}
                 />
@@ -1776,120 +1919,255 @@ export function App() {
             </div>
           </div>
 
-          {/* Right inspector (collapsible) */}
-          {activeTab === "workflow" &&
-            (inspectorCollapsed ? (
-              <div className="flex w-[40px] shrink-0 flex-col items-center gap-3 border-l border-rule bg-paper py-3">
-                <button
-                  type="button"
-                  onClick={() => setInspectorCollapsed(false)}
-                  title="展开右侧栏（⌘\）"
-                  aria-label="展开右侧栏"
-                  className="rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
-                >
-                  <PanelRightOpen className="h-4 w-4" />
-                </button>
-                {actionNeededTotal > 0 && (
-                  <span
-                    title={`${actionNeededTotal} 件事需要你处理`}
-                    className="text-caption font-semibold tabular-nums text-wait"
-                  >
-                    {actionNeededTotal}
-                  </span>
-                )}
-              </div>
-            ) : (
-              <div className="w-[396px] shrink-0 overflow-hidden">
+          {/* Cross-View Right Inspector (docked on wide screens, overlay drawer on <1260px) */}
+          {showRightInspectorPanel && (
+            <>
+              {isDrawerInspector && (
+                <div
+                  className="fixed inset-0 z-30 bg-ink/20"
+                  onMouseDown={() => setInspectorCollapsed(true)}
+                />
+              )}
+              <div
+                className={
+                  isDrawerInspector
+                    ? "fixed bottom-0 right-0 top-0 z-40 w-[392px] max-w-[92vw] overflow-hidden shadow-modal"
+                    : "w-[392px] shrink-0 overflow-hidden"
+                }
+              >
                 <RightInspector
-                  // F4: remount (reset composer / menus / grounding) whenever the focus changes.
                   key={`${snapshot.project.id}:${selectedNodeId ?? (activeGroupId ? `group:${activeGroupId}` : "overview")}`}
                   snapshot={snapshot}
                   node={selectedNode}
-                  activeGroupId={activeGroupId}
+                  activeGroupId={activeTab === "workflow" ? activeGroupId : null}
                   currentMemberId={currentMemberId}
-                  isDemoMode={activeProfile.authMode !== "strict"}
+                  isExplicitDemoTools={initialQuery.demoTools}
                   expandAllSubNodes={expandAllSubNodes}
+                  deviceSettings={deviceSettings}
+                  onUpdateDeviceSettings={handleUpdateDeviceSettings}
                   onSelectNode={handleSelectNode}
                   onSelectGroup={handleSelectGroup}
+                  onLocateOnCanvas={
+                    activeTab !== "workflow" || workflowViewMode !== "map"
+                      ? (nid) => {
+                          setActiveTab("workflow");
+                          setWorkflowViewMode("map");
+                          handleSelectNode(nid);
+                        }
+                      : undefined
+                  }
+                  onOpenSettingsGroups={() => setSettingsSection("groups")}
                   onCollapse={() => setInspectorCollapsed(true)}
                   onRefresh={refreshWorkspace}
-                  onOpenInbox={() => setActiveTab("inbox")}
-                  onOpenConflicts={() => setActiveTab("worktrees")}
-                  onOpenPreFlight={() => setShowPreFlight(true)}
                   onOpenFollowUpModal={handleOpenFollowUpModal}
                   onToast={showToast}
                 />
               </div>
-            ))}
+            </>
+          )}
         </div>
       )}
 
-      {/* Owner private drafts drawer */}
-      {showPreFlight && snapshot && (
-        <OwnerPreFlightPanel
+      {/* Floating Assign Tray (appears ONLY while dragging a node card's assign grip) */}
+      {snapshot && (
+        <FloatingAssignTray
+          snapshot={snapshot}
+          draggingNode={draggingNode}
+          currentMemberId={currentMemberId}
+          onDropMember={(mid) => void handleDropAssignToMember(mid)}
+          onDropGroup={(gid) => void handleDropAttachToGroup(gid)}
+          onDropTriage={() => void handleDropSilentTriage()}
+        />
+      )}
+
+      {/* Unified Hoisted Node Create Dialog (works from Canvas, List, Inbox, and shortcut N) */}
+      {snapshot && (
+        <NodeCreateDialog
+          open={showNewNodeModal}
+          preset={newNodePreset}
           snapshot={snapshot}
           currentMemberId={currentMemberId}
-          onClose={() => setShowPreFlight(false)}
-          onRefresh={refreshWorkspace}
+          activeGroupId={activeGroupId}
+          onClose={handleCloseNewNodeModal}
+          onCreated={(nid) => {
+            refreshWorkspace();
+            if (nid) handleSelectNode(nid);
+          }}
           onToast={showToast}
         />
       )}
 
-      {/* Agent bridge modal */}
-      {showAgentBridge && snapshot && (
-        <AgentBridgeModal
-          snapshot={snapshot}
-          currentMemberId={currentMemberId}
-          onClose={() => setShowAgentBridge(false)}
-          onRefresh={refreshWorkspace}
-          onToast={showToast}
-        />
-      )}
+      {/* Full-Screen Settings Center (works even when offline so Server URL is always reachable!) */}
+      <SettingsCenter
+        open={settingsSection !== null}
+        initialSection={settingsSection ?? "my_agents"}
+        snapshot={snapshot}
+        activeProfile={activeProfile}
+        serverOnline={serverOnline}
+        deviceSettings={deviceSettings}
+        onUpdateDeviceSettings={handleUpdateDeviceSettings}
+        onSwitchServerLogin={() => setShowAddAccountModal(true)}
+        onClose={() => setSettingsSection(null)}
+        onRefresh={refreshWorkspace}
+        onToast={showToast}
+      />
 
-      {/* New project modal */}
-      {showNewProject && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4">
-          <div className="w-full max-w-md rounded-modal border border-rule bg-surface p-6 shadow-modal">
-            <h3 className="mb-4 text-title font-semibold text-ink">新建项目</h3>
-            <div className="space-y-3">
+      {/* New Project Dialog */}
+      <Dialog
+        open={showNewProject}
+        onClose={() => setShowNewProject(false)}
+        title="新建项目"
+        subtitle="研发与非研发节点可在同一项目中并行协同"
+        maxWidth="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowNewProject(false)}
+              className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!newProjectName.trim()}
+              onClick={() => void handleCreateProject()}
+              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+            >
+              创建项目
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            autoFocus
+            value={newProjectName}
+            onChange={(e) => setNewProjectName(e.target.value)}
+            placeholder="项目名称，例如：夏季活动增长计划"
+            aria-label="项目名称"
+            className={inputCls}
+          />
+          <textarea
+            value={newProjectDesc}
+            onChange={(e) => setNewProjectDesc(e.target.value)}
+            rows={2}
+            placeholder="项目说明（可选）"
+            aria-label="项目说明"
+            className={inputCls}
+          />
+        </div>
+      </Dialog>
+
+      {/* New Group Dialog */}
+      <Dialog
+        open={showNewGroupModal && Boolean(snapshot)}
+        onClose={() => setShowNewGroupModal(false)}
+        title="新建小组"
+        subtitle="平等协作小组，点小组可在画布筛选并保留跨组上下游"
+        maxWidth="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowNewGroupModal(false)}
+              className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!newGroupName.trim()}
+              onClick={() => void handleCreatePeerGroup()}
+              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+            >
+              创建小组
+            </button>
+          </>
+        }
+      >
+        {snapshot && (
+          <div className="space-y-3 text-caption">
+            <div>
+              <label className="mb-1 block font-medium text-ink-2">小组名称</label>
               <input
-                value={newProjectName}
-                onChange={(e) => setNewProjectName(e.target.value)}
-                placeholder="项目名称，例如：夏季活动增长计划"
-                aria-label="项目名称"
-                className={inputCls}
-              />
-              <textarea
-                value={newProjectDesc}
-                onChange={(e) => setNewProjectDesc(e.target.value)}
-                rows={2}
-                placeholder="项目说明（可选）。研发和非研发的节点可以放在同一个项目里"
-                aria-label="项目说明"
+                autoFocus
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                placeholder="例如：支付回调联调"
                 className={inputCls}
               />
             </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowNewProject(false)}
-                className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!newProjectName.trim()}
-                onClick={() => void handleCreateProject()}
-                className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-              >
-                创建项目
-              </button>
+            <div>
+              <label className="mb-1 block font-medium text-ink-2">目标（可选）</label>
+              <textarea
+                value={newGroupDesc}
+                onChange={(e) => setNewGroupDesc(e.target.value)}
+                rows={2}
+                placeholder="一句话说明这个小组负责什么"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">标识色</label>
+              <div className="flex flex-wrap gap-1.5">
+                {(Object.keys(GROUP_COLOR_TOKENS) as GroupColor[]).map((c) => {
+                  const t = GROUP_COLOR_TOKENS[c];
+                  const selected = newGroupColor === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setNewGroupColor(c)}
+                      className={`inline-flex items-center gap-1.5 rounded-tag border px-2 py-0.5 font-medium ${
+                        selected
+                          ? "border-ink text-ink"
+                          : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
+                      }`}
+                    >
+                      <GroupSwatch color={t.spine} />
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">成员</label>
+              <div className="flex flex-wrap gap-1.5">
+                {snapshot.members.map((m) => {
+                  const checked = newGroupMemberIds.includes(m.id);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() =>
+                        setNewGroupMemberIds((prev) =>
+                          prev.includes(m.id)
+                            ? prev.filter((id) => id !== m.id)
+                            : [...prev, m.id],
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-tag border px-2 py-0.5 font-medium ${
+                        checked
+                          ? "border-ink text-ink"
+                          : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
+                      }`}
+                    >
+                      {checked && <Check className="h-3.5 w-3.5" />}
+                      {m.displayName}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
 
-      {/* Add another account */}
+      {/* Add Account / Re-authenticate Expired Account Modal */}
       {showAddAccountModal && (
         <AuthScreen
           mode="modal"
@@ -1902,128 +2180,8 @@ export function App() {
         />
       )}
 
-      {/* Workspace members, invites & profile */}
-      {showWorkspaceAdmin && snapshot && (
-        <WorkspaceAdminModal
-          snapshot={snapshot}
-          activeProfile={activeProfile}
-          onClose={() => setShowWorkspaceAdmin(false)}
-          onRefresh={refreshWorkspace}
-          onProfileUpdated={syncProfilesFromStorage}
-          onToast={showToast}
-        />
-      )}
-
-      {/* New group modal (any member can create; members are peers) */}
-      {showNewGroupModal && snapshot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4">
-          <div className="w-full max-w-md rounded-modal border border-rule bg-surface p-6 shadow-modal">
-            <h3 className="text-title font-semibold text-ink">新建小组</h3>
-            <p className="mt-1 text-body text-ink-2">
-              成员地位平等，没有组长。点小组可以只看这个组的节点，跨组的上下游会以淡色保留。
-            </p>
-            <div className="mt-4 space-y-3 text-caption">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">小组名称</label>
-                <input
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="例如：支付回调联调"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">目标（可选）</label>
-                <textarea
-                  value={newGroupDesc}
-                  onChange={(e) => setNewGroupDesc(e.target.value)}
-                  rows={2}
-                  placeholder="一句话说明这个小组负责什么"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-ink-2">颜色</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {(Object.keys(GROUP_COLOR_TOKENS) as GroupColor[]).map((c) => {
-                    const t = GROUP_COLOR_TOKENS[c];
-                    const selected = newGroupColor === c;
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => setNewGroupColor(c)}
-                        className={`inline-flex items-center gap-1.5 rounded-tag border px-2 py-0.5 text-caption font-medium ${
-                          selected ? "border-ink text-ink" : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                        }`}
-                      >
-                        <GroupSwatch color={t.spine} />
-                        {t.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-ink-2">成员（之后可以随时加入或退出）</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {snapshot.members.map((m) => {
-                    const checked = newGroupMemberIds.includes(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        aria-pressed={checked}
-                        onClick={() =>
-                          setNewGroupMemberIds((prev) =>
-                            prev.includes(m.id)
-                              ? prev.filter((id) => id !== m.id)
-                              : [...prev, m.id],
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-tag border px-2 py-0.5 text-caption font-medium ${
-                          checked ? "border-ink text-ink" : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                        }`}
-                      >
-                        {checked && <Check className="h-3.5 w-3.5" />}
-                        {m.displayName}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowNewGroupModal(false)}
-                className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!newGroupName.trim()}
-                onClick={() => void handleCreatePeerGroup()}
-                className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-              >
-                创建小组
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toast */}
-      {toast && (
-        <div
-          role="status"
-          className="fixed bottom-14 left-1/2 z-50 max-w-[560px] -translate-x-1/2 rounded-btn bg-ink px-4 py-2 text-body text-white shadow-pop"
-        >
-          {toast}
-        </div>
-      )}
+      {/* Bottom-right Toast Stack with Undo support */}
+      <ToastStack items={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

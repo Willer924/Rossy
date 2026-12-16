@@ -31,6 +31,12 @@ export interface DerivedNodeState {
   status: InferredNodeStatus;
   isManualOverride: boolean;
   reasons: string[];
+  /** Machine-readable flag: true whenever any upstream dependency is not yet completed. */
+  hasUnmetDependencies?: boolean;
+  /** Machine-readable flag: true when blocked solely by unfinished upstream dependencies. */
+  waitingOnPredecessorsOnly?: boolean;
+  /** Visible IDs of unfinished upstream dependencies (filtered for viewer privacy). */
+  unmetDependencyIds: string[];
   openRequestIds: string[];
   openElicitationIds: string[];
   pendingOwnerDraftCount: number;
@@ -148,6 +154,8 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
       status: node.manualStatusOverride.status,
       isManualOverride: true,
       reasons: [`人工纠正状态：${node.manualStatusOverride.reason}`],
+      hasUnmetDependencies: false,
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -207,6 +215,9 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
       status: "blocked",
       isManualOverride: false,
       reasons,
+      hasUnmetDependencies: unmetDeps.length > 0,
+      waitingOnPredecessorsOnly: unmetDeps.length > 0 && reasons.length === 1,
+      unmetDependencyIds: unmetDeps,
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -224,6 +235,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
           ? "待确认负责人"
           : `${openElicitations.length} 项分工待确认`,
       ],
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -241,6 +253,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
       status: "pending_owner_confirm",
       isManualOverride: false,
       reasons: [`${pendingDrafts.length} 份回复草稿待确认`],
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: pendingDrafts.length,
@@ -248,15 +261,28 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     };
   }
 
-  // 4. Completed: explicit completion reply (or all requests resolved with completion >= 100) and zero open requests.
+  // 4. Completed: explicit completion reply, objective merged GitHub PR (engineering), or all requests resolved at 100%.
+  const mergedPrWorktree =
+    node.track === "engineering"
+      ? worktrees.find(
+          (wt) => wt.nodeId === node.id && wt.githubPr?.state === "MERGED",
+        )
+      : undefined;
   if (
     openRequests.length === 0 &&
-    (hasNodeCompletionReply || (resolvedRequestIds.size > 0 && latestCompletionPercent >= 100))
+    (hasNodeCompletionReply ||
+      Boolean(mergedPrWorktree?.githubPr) ||
+      (resolvedRequestIds.size > 0 && latestCompletionPercent >= 100))
   ) {
     return {
       status: "completed",
       isManualOverride: false,
-      reasons: ["已完成"],
+      reasons: [
+        mergedPrWorktree?.githubPr
+          ? `PR #${mergedPrWorktree.githubPr.number} 已合并`
+          : "已完成",
+      ],
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -314,6 +340,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
       status: "active",
       isManualOverride: false,
       reasons: activeReasons.length > 0 ? activeReasons : ["推进中"],
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -327,6 +354,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
       status: "unassigned",
       isManualOverride: false,
       reasons: [`${openRequests.length} 条请求待认领`],
+      unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,
       pendingOwnerDraftCount: 0,
@@ -339,6 +367,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     status: "idle",
     isManualOverride: false,
     reasons: ["暂无进行中的请求"],
+    unmetDependencyIds: [],
     openRequestIds: [],
     openElicitationIds: [],
     pendingOwnerDraftCount: 0,

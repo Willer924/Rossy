@@ -22,6 +22,10 @@ import {
   validateSubNodeCreation,
   wouldCreateDependencyCycle,
   wouldCreateParentCycle,
+  type AgentExecutionMode,
+  type AgentExecutionRun,
+  type AgentExecutionStatus,
+  type AgentKind,
   type AgentScope,
   type ArtifactProvider,
   type ArtifactRef,
@@ -98,6 +102,7 @@ export interface ProjectSnapshot {
   conflicts: FileConflictAdvisory[];
   recentWebhooks: WebhookDeliveryLog[];
   recentAuditLogs: McpAuditLogEntry[];
+  agentRuns: AgentExecutionRun[];
 }
 
 export interface AgentAuthContext {
@@ -111,6 +116,10 @@ export class RossyService {
   readonly store: RossyStore;
   readonly realtime: RealtimeHub;
   private readonly triageTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly sseTickets = new Map<
+    string,
+    { auth: AgentAuthContext; projectId?: string; expiresAt: number }
+  >();
   readonly defaultTriageWindowMs: number;
   readonly authMode: "strict" | "demo";
   readonly bootstrapToken?: string;
@@ -402,6 +411,9 @@ export class RossyService {
       projectId,
       ...(viewer && !isAdminViewer ? { memberId: viewer.id } : {}),
     });
+    const agentRuns = this.store
+      .listAgentRunsForProject(projectId, 60)
+      .filter((r) => visibleNodeIds.has(r.nodeId));
 
     // Derive node statuses in topological order (fallback to iterative fixed-point for safety).
     // S23: derive over ALL nodes of the project (internally) so that a dependency the viewer
@@ -475,6 +487,9 @@ export class RossyService {
         derivedState: {
           ...derived,
           reasons: readableReasons,
+          hasUnmetDependencies: derived.unmetDependencyIds.length > 0,
+          // S23: never leak ids of hidden dependencies to viewers who cannot see them.
+          unmetDependencyIds: derived.unmetDependencyIds.filter((id) => visibleNodeIds.has(id)),
         },
       };
     });
@@ -493,7 +508,38 @@ export class RossyService {
       conflicts,
       recentWebhooks,
       recentAuditLogs,
+      agentRuns,
     };
+  }
+
+  // ---- Short-Lived Single-Use SSE Tickets (avoid long-lived session tokens in URLs) ----
+
+  issueSseTicket(auth: AgentAuthContext, projectId?: string): { ticket: string; expiresInSeconds: number } {
+    const now = Date.now();
+    for (const [k, v] of this.sseTickets.entries()) {
+      if (v.expiresAt <= now) this.sseTickets.delete(k);
+    }
+    const ticket = `rsy_sse_${randomUUID().replace(/-/g, "")}`;
+    this.sseTickets.set(ticket, {
+      auth,
+      ...(projectId ? { projectId } : {}),
+      expiresAt: now + 60_000,
+    });
+    return { ticket, expiresInSeconds: 60 };
+  }
+
+  consumeSseTicket(
+    ticket: string,
+    requestedProjectId?: string,
+  ): AgentAuthContext | null {
+    const entry = this.sseTickets.get(ticket);
+    if (!entry) return null;
+    this.sseTickets.delete(ticket);
+    if (entry.expiresAt <= Date.now()) return null;
+    if (entry.projectId && requestedProjectId && entry.projectId !== requestedProjectId) {
+      return null;
+    }
+    return entry.auth;
   }
 
   // ---- Project / Node / Member / Agent Management ----
@@ -995,7 +1041,7 @@ export class RossyService {
     nodeId: string;
     memberIds: string[];
     actorMemberId: string;
-    mode: "assign" | "claim" | "triage";
+    mode: "assign" | "claim" | "takeover" | "triage";
   }): { node: StoredWorkNode; triageOutcome?: ReturnType<RossyService["finalizeTriage"]> } {
     const node = this.store.getNode(input.nodeId);
     if (!node) throw new Error(`Node not found: ${input.nodeId}`);
@@ -1027,8 +1073,10 @@ export class RossyService {
 
     const finalOwners =
       input.mode === "claim"
-        ? Array.from(new Set([input.actorMemberId, ...input.memberIds]))
-        : Array.from(new Set(input.memberIds));
+        ? Array.from(new Set([...node.ownerMemberIds, input.actorMemberId, ...input.memberIds]))
+        : input.mode === "takeover"
+          ? [input.actorMemberId]
+          : Array.from(new Set(input.memberIds));
 
     const updated: StoredWorkNode = {
       ...node,
@@ -1060,8 +1108,10 @@ export class RossyService {
       approvedByOwner: true,
       body:
         input.mode === "claim"
-          ? `${nameOf(input.actorMemberId)} 认领了 ${node.title}`
-          : `${nameOf(input.actorMemberId)} 将 ${node.title} 分派给 ${finalOwners.map(nameOf).join("、")}`,
+          ? `${nameOf(input.actorMemberId)} 加入负责 ${node.title}`
+          : input.mode === "takeover"
+            ? `${nameOf(input.actorMemberId)} 接手了 ${node.title}`
+            : `${nameOf(input.actorMemberId)} 将 ${node.title} 分派给 ${finalOwners.map(nameOf).join("、")}`,
       chainDepth: 0,
       idempotencyKey: `assign_${node.id}_${finalOwners.join("_")}_${Date.now()}`,
       claim: {
@@ -1317,19 +1367,35 @@ export class RossyService {
 
     const posById = new Map<string, { x: number; y: number }>();
 
+    // Count direct children per root so stacked roots never collide with child satellites.
+    const childCountByRoot = new Map<string, number>();
+    for (const cn of childNodes) {
+      const parents = getAllParentIds(cn).filter((pid) => rootById.has(pid));
+      if (parents.length === 1) {
+        const pid = parents[0]!;
+        childCountByRoot.set(pid, (childCountByRoot.get(pid) ?? 0) + 1);
+      }
+    }
+
     for (const [col, list] of Array.from(byCol.entries()).sort((a, b) => a[0] - b[0])) {
-      const totalHeight = list.length * 420;
-      const startY = Math.max(-20, 310 - totalHeight / 2);
+      const rowHeights = list.map((rn) => {
+        const cc = childCountByRoot.get(rn.id) ?? 0;
+        const childRows = cc > 0 ? Math.ceil(cc / 2) : 0;
+        return 260 + childRows * 145 + (childRows > 0 ? 110 : 70);
+      });
+      const totalHeight = rowHeights.reduce((sum, h) => sum + h, 0);
+      let cursorY = Math.max(20, 320 - totalHeight / 2);
       list.forEach((rn, idx) => {
-        const x = 30 + col * 395;
-        const y = startY + idx * 450;
+        const x = 36 + col * 420;
+        const y = Math.round(cursorY);
         posById.set(rn.id, { x, y });
         // S24: layout is cosmetic -> keep updatedAt so "stale >48h" filters stay meaningful.
         this.store.upsertNode({ ...rn, posX: x, posY: y });
+        cursorY += rowHeights[idx] ?? 330;
       });
     }
 
-    // Orbit child / shared sub-nodes neatly near the centroid of their parent(s) with zero overlap
+    // Orbit child / shared sub-nodes neatly below their parent(s) with guaranteed clearance.
     const childSlotByAnchor = new Map<string, number>();
     for (const cn of childNodes) {
       const parents = getAllParentIds(cn)
@@ -1343,11 +1409,14 @@ export class RossyService {
       const slot = childSlotByAnchor.get(anchorKey) ?? 0;
       childSlotByAnchor.set(anchorKey, slot + 1);
 
-      const x = parents.length >= 2 ? avgX + 28 : avgX + 28 + (slot % 2) * 240;
+      const x =
+        parents.length >= 2
+          ? Math.round(avgX + 24)
+          : Math.round(avgX + 16 + (slot % 2) * 248);
       const y =
         parents.length >= 2
-          ? avgY + 85 + slot * 125
-          : avgY + 295 + Math.floor(slot / 2) * 125;
+          ? Math.round(avgY + 95 + slot * 140)
+          : Math.round(avgY + 285 + Math.floor(slot / 2) * 140);
       posById.set(cn.id, { x, y });
       this.store.upsertNode({ ...cn, posX: x, posY: y });
     }
@@ -1358,6 +1427,142 @@ export class RossyService {
       data: { reason: "project.auto_layout" },
     });
     return this.store.listNodes(projectId);
+  }
+
+  addNodeDependency(nodeId: string, depNodeId: string): StoredWorkNode {
+    const node = this.store.getNode(nodeId);
+    if (!node) throw this.httpError(`Node not found: ${nodeId}`, 404);
+    const dep = this.store.getNode(depNodeId);
+    if (!dep || dep.projectId !== node.projectId) {
+      throw this.httpError("前置节点不存在或不在同一项目中", 400);
+    }
+    if (depNodeId === nodeId) {
+      throw this.httpError("不能把节点设为自己的前置依赖", 400);
+    }
+    if (node.dependsOn.includes(depNodeId)) {
+      return node;
+    }
+    const nextDeps = [...node.dependsOn, depNodeId];
+    const allNodes = this.store.listNodes(node.projectId);
+    if (wouldCreateDependencyCycle(allNodes, nodeId, nextDeps)) {
+      throw this.httpError("不能形成循环依赖：目标前置节点已在当前节点的下游", 400);
+    }
+    const updated: StoredWorkNode = {
+      ...node,
+      dependsOn: nextDeps,
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.upsertNode(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "node.dependency_added", nodeId, depNodeId },
+    });
+    return updated;
+  }
+
+  removeNodeDependency(nodeId: string, depNodeId: string): StoredWorkNode {
+    const node = this.store.getNode(nodeId);
+    if (!node) throw this.httpError(`Node not found: ${nodeId}`, 404);
+    if (!node.dependsOn.includes(depNodeId)) {
+      return node;
+    }
+    const updated: StoredWorkNode = {
+      ...node,
+      dependsOn: node.dependsOn.filter((id) => id !== depNodeId),
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.upsertNode(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "node.dependency_removed", nodeId, depNodeId },
+    });
+    return updated;
+  }
+
+  batchUpdateNodePositions(
+    projectId: string,
+    positions: Array<{ nodeId: string; posX: number; posY: number }>,
+  ): StoredWorkNode[] {
+    const updated: StoredWorkNode[] = [];
+    this.store.transaction(() => {
+      for (const item of positions) {
+        if (!Number.isFinite(item.posX) || !Number.isFinite(item.posY)) {
+          throw this.httpError("posX / posY 必须是有效数值", 400);
+        }
+        const node = this.store.getNode(item.nodeId);
+        if (!node || node.projectId !== projectId) continue;
+        const next: StoredWorkNode = { ...node, posX: item.posX, posY: item.posY };
+        this.store.upsertNode(next);
+        updated.push(next);
+      }
+    });
+    return updated;
+  }
+
+  resolveRequest(input: {
+    requestId: string;
+    actorMemberId: string;
+    replyBody?: string;
+    marksNodeComplete?: boolean;
+  }): { requestItem: ThreadItem; replyItem?: ThreadItem } {
+    const reqItem = this.store.findRequestThreadItem(input.requestId);
+    if (!reqItem || !reqItem.request) {
+      throw this.httpError(`请求不存在：${input.requestId}`, 404);
+    }
+    const node = this.store.getNode(reqItem.nodeId);
+    if (!node) {
+      throw this.httpError("关联节点不存在", 404);
+    }
+    const now = new Date().toISOString();
+    const trimmedReply = input.replyBody?.trim() ?? "";
+
+    const replyItem = this.store.transaction(() => {
+      this.store.updateRequestStatus(input.requestId, "resolved");
+      this.clearTriageTimer(input.requestId);
+      const openEl = this.store
+        .listElicitationsForProject(node.projectId)
+        .find((e) => e.requestId === input.requestId && e.status === "open");
+      if (openEl) {
+        this.store.upsertElicitation({
+          ...openEl,
+          status: "resolved",
+          resolvedByMemberId: input.actorMemberId,
+        });
+      }
+      let createdReply: ThreadItem | undefined;
+      if (trimmedReply.length > 0 || input.marksNodeComplete) {
+        createdReply = {
+          id: `ti_${randomUUID().slice(0, 8)}`,
+          nodeId: node.id,
+          kind: "reply",
+          visibility: "public",
+          authorMemberId: input.actorMemberId,
+          approvedByOwner: true,
+          body: trimmedReply || "已处理并标记完成",
+          chainDepth: 0,
+          idempotencyKey: `human_resolve_${input.requestId}_${Date.now()}`,
+          reply: {
+            inReplyToRequestId: input.requestId,
+            ...(input.marksNodeComplete ? { marksNodeComplete: true, completionPercent: 100 } : {}),
+            evidence: [],
+          },
+          createdAt: now,
+        };
+        this.store.insertThreadItem(createdReply);
+      }
+      this.store.bumpThreadVersion(node.id, now);
+      return createdReply;
+    });
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "request.resolved", nodeId: node.id, requestId: input.requestId },
+    });
+    const refreshed = this.store.findRequestThreadItem(input.requestId) ?? reqItem;
+    return { requestItem: refreshed, ...(replyItem ? { replyItem } : {}) };
   }
 
   updateNodePosition(nodeId: string, posX: number, posY: number): StoredWorkNode {
@@ -1429,8 +1634,20 @@ export class RossyService {
     allowedProjectIds?: string[];
     webhookUrl?: string;
     webhookSecret?: string;
+    reuseExisting?: boolean;
   }): StoredAgentIdentity {
-    const existing = input.id ? this.store.getAgent(input.id) : undefined;
+    let existing = input.id ? this.store.getAgent(input.id) : undefined;
+    if (!existing && input.reuseExisting) {
+      existing = this.store
+        .listAgents()
+        .find(
+          (a) =>
+            a.ownerMemberId === input.ownerMemberId &&
+            a.kind === input.kind &&
+            a.transport === input.transport &&
+            !a.revokedAt,
+        );
+    }
     if (input.webhookUrl && input.webhookUrl.trim()) {
       const urlError = validateWebhookUrl(input.webhookUrl, this.webhookPolicy());
       if (urlError) throw this.httpError(urlError, 400);
@@ -1441,7 +1658,7 @@ export class RossyService {
     }
     const now = new Date().toISOString();
     const agent: StoredAgentIdentity = {
-      id: input.id ?? `ag_${input.kind}_${randomUUID().slice(0, 6)}`,
+      id: existing?.id ?? input.id ?? `ag_${input.kind}_${randomUUID().slice(0, 6)}`,
       name: input.name.trim(),
       ownerMemberId: existing?.ownerMemberId ?? input.ownerMemberId,
       kind: input.kind,
@@ -2225,6 +2442,13 @@ export class RossyService {
         data: { reason: "draft.dismissed", nodeId: node.id },
       });
       return { draft: dismissed, publishedItems: [] as ThreadItem[] };
+    }
+
+    if (
+      draft.questionsForOwner.length > 0 &&
+      (!input.ownerAnswerNote || input.ownerAnswerNote.trim().length === 0)
+    ) {
+      throw this.httpError("发布前请先回答 Agent 提出的问题", 400);
     }
 
     const isEdited =
@@ -4239,6 +4463,146 @@ export class RossyService {
       data: { reason: "project.governance_updated", projectId },
     });
     return updated;
+  }
+
+  updateProjectSettings(
+    actorMemberId: string,
+    projectId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      defaultTrack?: ProjectTrack;
+      maxAutoHops?: number;
+    },
+  ): Project {
+    const actor = this.store.getMember(actorMemberId);
+    const project = this.store.getProject(projectId);
+    if (!project) throw this.httpError("项目不存在", 404);
+    if (this.authMode === "strict" && !isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可修改项目设置", 403);
+    }
+    const nextName = patch.name !== undefined ? patch.name.trim() : project.name;
+    if (!nextName) {
+      throw this.httpError("项目名称不能为空", 400);
+    }
+    const nextHops =
+      patch.maxAutoHops !== undefined && Number.isFinite(patch.maxAutoHops)
+        ? Math.max(0, Math.min(5, Math.round(patch.maxAutoHops)))
+        : project.maxAutoHops;
+    const updated: Project = {
+      ...project,
+      name: nextName,
+      description:
+        patch.description !== undefined ? patch.description.trim() : project.description,
+      defaultTrack: patch.defaultTrack ?? project.defaultTrack,
+      maxAutoHops: nextHops,
+    };
+    this.store.upsertProject(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "project.updated", projectId },
+    });
+    return updated;
+  }
+
+  // ---- Agent Execution Runs (Wave 2 Dual-Track Execution Loop) ----
+
+  createAgentRun(input: {
+    nodeId: string;
+    memberId: string;
+    agentId?: string;
+    agentKind: AgentKind;
+    mode: AgentExecutionMode;
+    prompt: string;
+    repoPath?: string;
+    branch?: string;
+    worktreePath?: string;
+    runnerCli?: string;
+  }): AgentExecutionRun {
+    const node = this.store.getNode(input.nodeId);
+    if (!node) throw this.httpError("节点不存在", 404);
+    const now = new Date().toISOString();
+    const run: AgentExecutionRun = {
+      id: `run_${randomUUID().slice(0, 8)}`,
+      projectId: node.projectId,
+      nodeId: node.id,
+      memberId: input.memberId,
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      agentKind: input.agentKind,
+      mode: input.mode,
+      status: "running",
+      prompt: input.prompt.trim() || node.title,
+      ...(input.repoPath ? { repoPath: input.repoPath } : {}),
+      ...(input.branch ? { branch: input.branch } : {}),
+      ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+      ...(input.runnerCli ? { runnerCli: input.runnerCli } : {}),
+      logTail: "",
+      startedAt: now,
+      updatedAt: now,
+    };
+    this.store.upsertAgentRun(run);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "run.started", nodeId: node.id, runId: run.id },
+    });
+    return run;
+  }
+
+  updateAgentRun(
+    runId: string,
+    actorMemberId: string,
+    patch: {
+      status?: AgentExecutionStatus;
+      branch?: string;
+      worktreePath?: string;
+      runnerCli?: string;
+      logTail?: string;
+      summary?: string;
+      error?: string;
+      prUrl?: string;
+      artifactId?: string;
+    },
+  ): AgentExecutionRun {
+    const existing = this.store.getAgentRun(runId);
+    if (!existing) throw this.httpError("执行记录不存在", 404);
+    if (this.authMode === "strict" && existing.memberId !== actorMemberId) {
+      throw this.httpError("权限不足：仅发起人可更新该执行会话", 403);
+    }
+    const now = new Date().toISOString();
+    const nextStatus = patch.status ?? existing.status;
+    const isTerminal =
+      nextStatus === "completed" || nextStatus === "failed" || nextStatus === "cancelled";
+    const nextLog =
+      patch.logTail !== undefined
+        ? patch.logTail.slice(-8000)
+        : existing.logTail;
+    const updated: AgentExecutionRun = {
+      ...existing,
+      status: nextStatus,
+      logTail: nextLog,
+      ...(patch.branch !== undefined ? { branch: patch.branch } : {}),
+      ...(patch.worktreePath !== undefined ? { worktreePath: patch.worktreePath } : {}),
+      ...(patch.runnerCli !== undefined ? { runnerCli: patch.runnerCli } : {}),
+      ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.prUrl !== undefined ? { prUrl: patch.prUrl } : {}),
+      ...(patch.artifactId !== undefined ? { artifactId: patch.artifactId } : {}),
+      ...(isTerminal && !existing.finishedAt ? { finishedAt: now } : {}),
+      updatedAt: now,
+    };
+    this.store.upsertAgentRun(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: existing.projectId,
+      data: { reason: "run.updated", nodeId: existing.nodeId, runId: existing.id, status: nextStatus },
+    });
+    return updated;
+  }
+
+  listAgentRunsForNode(nodeId: string): AgentExecutionRun[] {
+    return this.store.listAgentRunsForNode(nodeId);
   }
 
   assertCanManageAgent(

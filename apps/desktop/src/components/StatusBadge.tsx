@@ -97,6 +97,8 @@ export function PriorityBadge({ priority }: { priority?: PriorityLevel }) {
 
 const AGENT_KIND_LABELS: Record<AgentKind, string> = {
   codex: "Codex",
+  claude_code: "Claude Code",
+  cursor: "Cursor",
   antigravity: "Antigravity",
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",

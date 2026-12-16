@@ -7,7 +7,7 @@ import type {
   WorkflowFilterState,
 } from "../types";
 
-export { GROUP_COLOR_TOKENS } from "../tokens";
+export { GROUP_COLOR_TOKENS } from "../tokens.ts";
 
 export function getGroupLensSets(
   nodes: EnrichedWorkNode[],
@@ -104,6 +104,10 @@ export function classifySubNodeVisibility(input: {
   }
 
   const primaryParent = parentNodes.find((p) => p.id === node.parentId) ?? parentNodes[0];
+  // B-8 fix: if parent is deleted or hidden by group_only visibility, promote child to canvas so it never vanishes.
+  if (!primaryParent) {
+    reasons.push("独立展示子项");
+  }
   const viewerOwnsPrimary = primaryParent
     ? primaryParent.ownerMemberIds.includes(viewerMemberId)
     : false;
@@ -333,14 +337,13 @@ export function formatRelativeTime(iso: string): string {
 export function filterSnapshotNodes(
   snapshot: ProjectSnapshot,
   filter: WorkflowFilterState,
-  currentMemberId: string,
+  _currentMemberId?: string,
 ): EnrichedWorkNode[] {
   const q = filter.q.trim().toLowerCase();
   const nowMs = Date.now();
   const dayMs = 24 * 60 * 60 * 1000;
 
   return snapshot.nodes.filter((n) => {
-    if (filter.onlyMine && !n.ownerMemberIds.includes(currentMemberId)) return false;
     if (filter.groupId && filter.groupId !== "all") {
       if (filter.groupId === "__ungrouped__") {
         if ((n.groupIds ?? []).length > 0) return false;
@@ -420,7 +423,10 @@ export function getContextNeighborhoodIds(
 export function isWaitingOnPredecessorsOnly(
   node: Pick<EnrichedWorkNode, "derivedState">,
 ): boolean {
-  const { status, isManualOverride, reasons } = node.derivedState;
+  const { status, isManualOverride, reasons, waitingOnPredecessorsOnly } = node.derivedState;
+  if (typeof waitingOnPredecessorsOnly === "boolean") {
+    return status === "blocked" && !isManualOverride && waitingOnPredecessorsOnly;
+  }
   return (
     status === "blocked" &&
     !isManualOverride &&
@@ -429,6 +435,34 @@ export function isWaitingOnPredecessorsOnly(
       (r) => r.startsWith("等待前置：") || r.startsWith("前置依赖未完成："),
     )
   );
+}
+
+/**
+ * Extracts member IDs from hand-typed `@成员名` or `@小组名` in text so users don't lose
+ * target assignment when typing `@姓名` directly without clicking the autocomplete popup.
+ */
+export function extractMentionedMemberIds(
+  text: string,
+  members: Array<{ id: string; displayName: string }>,
+  groups: Array<{ id: string; name: string; memberIds: string[]; archivedAt?: string }>,
+): string[] {
+  if (!text || !text.includes("@")) return [];
+  const lower = text.toLowerCase();
+  const found = new Set<string>();
+  for (const m of members) {
+    const name = m.displayName.trim().toLowerCase();
+    if (name && lower.includes(`@${name}`)) {
+      found.add(m.id);
+    }
+  }
+  for (const g of groups) {
+    if (g.archivedAt) continue;
+    const gName = g.name.trim().toLowerCase();
+    if (gName && lower.includes(`@${gName}`)) {
+      for (const mid of g.memberIds) found.add(mid);
+    }
+  }
+  return Array.from(found);
 }
 
 /**

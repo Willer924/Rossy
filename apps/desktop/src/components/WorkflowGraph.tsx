@@ -112,15 +112,15 @@ function statusDotColor(status: EnrichedWorkNode["derivedState"]["status"]): str
 }
 
 function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean, dimLevel: string) {
+  // Respect active search/filter dimming even when a group lens is active!
+  if (dimmed) return dimLevel;
   return lensState === "primary"
     ? "opacity-100"
     : lensState === "neighbor"
       ? "opacity-[0.68]"
       : lensState === "dimmed"
         ? "opacity-[0.22]"
-        : dimmed
-          ? dimLevel
-          : "opacity-100";
+        : "opacity-100";
 }
 
 /** Border treatment: selected = 2px ink outline; drop target = dashed ink-2; unowned = dashed rule. */
@@ -244,6 +244,8 @@ function DragGrip({
 
 const AGENT_SHORT: Record<string, string> = {
   codex: "Codex",
+  claude_code: "Claude",
+  cursor: "Cursor",
   antigravity: "Antigravity",
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",
@@ -695,9 +697,10 @@ function SpatialWorkflowCanvas({
   draggingNodeId,
   onStartAssignDrag,
   onEndAssignDrag,
-  showNewNodeModal,
-  newNodePreset = null,
-  onCloseNewNodeModal,
+  unmatchedDisplay = "dim",
+  onToggleUnmatchedDisplay,
+  isVisible = true,
+  hasOpenModal = false,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -710,75 +713,41 @@ function SpatialWorkflowCanvas({
   onSelectNode: (nodeId: string | null) => void;
   onSelectGroup: (groupId: string | null) => void;
   onRefresh: () => void;
-  onToast: (msg: string) => void;
+  onToast: (
+    msg: string,
+    undo?: { label?: string; onUndo: () => void | Promise<void> },
+  ) => void;
   draggingNodeId: string | null;
   onStartAssignDrag: (nodeId: string) => void;
   onEndAssignDrag: () => void;
-  showNewNodeModal: boolean;
-  newNodePreset?: {
-    dependsOnIds?: string[];
-    groupIds?: string[];
-    track?: ProjectTrack;
-  } | null;
-  onCloseNewNodeModal: () => void;
+  unmatchedDisplay?: "dim" | "hide";
+  onToggleUnmatchedDisplay?: () => void;
+  isVisible?: boolean;
+  hasOpenModal?: boolean;
 }) {
   const reactFlow = useReactFlow();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [canvasWidth, setCanvasWidth] = useState(1000);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<RossyFlowNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [zoom, setZoom] = useState(0.85);
+  const lastZoomRef = useRef(0.85);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
 
-  // New Node Modal state
-  const [newTitle, setNewTitle] = useState("");
-  const [newDesc, setNewDesc] = useState("");
-  const [newTrack, setNewTrack] = useState<ProjectTrack>("general");
-  const [newPriority, setNewPriority] = useState<PriorityLevel>("P2");
-  const [newManualDepIds, setNewManualDepIds] = useState<string[]>([]);
-  const [newDismissedAutoDepIds, setNewDismissedAutoDepIds] = useState<string[]>([]);
-  const [newParentId, setNewParentId] = useState("");
-  const [newOwnerId, setNewOwnerId] = useState("");
-  const [newGroupIds, setNewGroupIds] = useState<string[]>([]);
-  const [newGroupVis, setNewGroupVis] = useState<NodeGroupVisibility>("project");
-  const [creating, setCreating] = useState(false);
-
-  // Apply preset whenever the New Node Modal opens (e.g. "+ 后续节点" or active group).
+  // Responsive MiniMap guard: measure available canvas width so zoom controls never overlap MiniMap
   useEffect(() => {
-    if (!showNewNodeModal) return;
-    setNewManualDepIds(newNodePreset?.dependsOnIds ?? []);
-    setNewDismissedAutoDepIds([]);
-    setNewGroupIds(
-      newNodePreset?.groupIds ?? (activeGroupId ? [activeGroupId] : []),
-    );
-    setNewTrack(newNodePreset?.track ?? snapshot.project.defaultTrack);
-  }, [showNewNodeModal, newNodePreset, activeGroupId, snapshot.project.defaultTrack]);
-
-  const modalActiveGroupId = newGroupIds[0] ?? activeGroupId ?? null;
-  const modalPredecessorSuggestions = useMemo(
-    () =>
-      suggestPredecessorNodes(snapshot.nodes, `${newTitle} ${newDesc}`.trim(), {
-        activeGroupId: modalActiveGroupId,
-      }),
-    [snapshot.nodes, newTitle, newDesc, modalActiveGroupId],
-  );
-  const modalAutoDepIds = useMemo(
-    () =>
-      modalPredecessorSuggestions
-        .filter(
-          (s) =>
-            s.autoSelect &&
-            !newDismissedAutoDepIds.includes(s.nodeId) &&
-            !newManualDepIds.includes(s.nodeId),
-        )
-        .map((s) => s.nodeId),
-    [modalPredecessorSuggestions, newDismissedAutoDepIds, newManualDepIds],
-  );
-  const effectiveNewDepIds = useMemo(
-    () => Array.from(new Set([...newManualDepIds, ...modalAutoDepIds])),
-    [newManualDepIds, modalAutoDepIds],
-  );
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === "number" && w > 0) setCanvasWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const selectedDepEdge = useMemo(() => {
     if (!selectedEdgeId || !selectedEdgeId.startsWith("dep_")) return null;
@@ -813,14 +782,20 @@ function SpatialWorkflowCanvas({
         onToast(`${src.title} 已是前置节点`);
         return;
       }
-      const nextDeps = [...dst.dependsOn, src.id];
-      if (wouldCreateDependencyCycleLocal(snapshot.nodes, dst.id, nextDeps)) {
+      if (wouldCreateDependencyCycleLocal(snapshot.nodes, dst.id, [...dst.dependsOn, src.id])) {
         onToast("无法连线：存在循环依赖");
         return;
       }
       try {
-        await rossyApi.updateNode(dst.id, { dependsOn: nextDeps });
-        onToast(`已关联前置：${src.title} → ${dst.title}`);
+        // B-6 fix: atomic server add-dependency instead of overwriting full dependsOn array
+        await rossyApi.addNodeDependency(dst.id, src.id);
+        onToast(`已关联前置：${src.title} → ${dst.title}`, {
+          label: "撤销",
+          onUndo: async () => {
+            await rossyApi.removeNodeDependency(dst.id, src.id);
+            onRefresh();
+          },
+        });
         onRefresh();
       } catch (err) {
         onToast(err instanceof Error ? err.message : String(err));
@@ -834,10 +809,16 @@ function SpatialWorkflowCanvas({
     setEdgeBusy(true);
     try {
       const { sourceNode, targetNode } = selectedDepEdge;
-      const nextDeps = targetNode.dependsOn.filter((id) => id !== sourceNode.id);
-      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
+      // B-6 fix: atomic dependency removal with undo
+      await rossyApi.removeNodeDependency(targetNode.id, sourceNode.id);
       setSelectedEdgeId(null);
-      onToast(`已断开依赖：${sourceNode.title} → ${targetNode.title}`);
+      onToast(`已断开依赖：${sourceNode.title} → ${targetNode.title}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.addNodeDependency(targetNode.id, sourceNode.id);
+          onRefresh();
+        },
+      });
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -848,6 +829,7 @@ function SpatialWorkflowCanvas({
 
   const prevFocusedRef = useRef<string | null>(null);
   const prevGroupRef = useRef<string | null>(null);
+  const prevProjectRef = useRef<string>(snapshot.project.id);
   // F9: positions the user dragged locally that the snapshot hasn't caught up with yet,
   // plus the pre-drag position so a failed save can be reverted.
   const localPositionsRef = useRef<
@@ -948,6 +930,15 @@ function SpatialWorkflowCanvas({
 
   useEffect(() => {
     const visibleCanvasNodes = snapshot.nodes.filter((wn) => {
+      // Unified filter display mode: when user chooses "隐藏", hide unmatched nodes unless selected
+      if (
+        hasActiveFilter &&
+        unmatchedDisplay === "hide" &&
+        wn.id !== selectedNodeId &&
+        !filteredNodeIds.has(wn.id)
+      ) {
+        return false;
+      }
       if (!isSubNode(wn)) return true;
       const vis = visibilityMap.get(wn.id);
       return vis?.displayMode === "satellite" || wn.id === selectedNodeId;
@@ -995,7 +986,9 @@ function SpatialWorkflowCanvas({
       if (selectedNodeId) {
         dimmed = !inCtx;
       } else if (hasActiveFilter) {
-        dimmed = !matchesFilter;
+        // When a group filter is active, preserve direct cross-group neighbors lightly via lensState
+        // unless another filter criterion (member/priority/search) explicitly filtered them out.
+        dimmed = !matchesFilter && !(activeGroupId && groupLens.neighborIds.has(wn.id));
       } else if (!activeGroupId && myAssignedCount === 0) {
         // Fallback when user has 0 assigned items: gently highlight unassigned/clarification items
         const needsAttention =
@@ -1190,6 +1183,7 @@ function SpatialWorkflowCanvas({
     currentMemberId,
     filteredNodeIds,
     hasActiveFilter,
+    unmatchedDisplay,
     visibilityMap,
     contextIds,
     lodMode,
@@ -1273,35 +1267,67 @@ function SpatialWorkflowCanvas({
     return () => clearTimeout(timer);
   }, [selectedNodeId, contextIds, reactFlow, snapshot.nodes]);
 
-  // Keyboard shortcuts: Esc = Overview, Cmd+0 = Overview, Cmd+1 = Focus Mine
+  // Re-fit camera cleanly when switching projects
   useEffect(() => {
+    if (prevProjectRef.current === snapshot.project.id) return;
+    prevProjectRef.current = snapshot.project.id;
+    const timer = setTimeout(() => {
+      void reactFlow.fitView({ padding: 0.14, duration: 360, maxZoom: 0.96 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [snapshot.project.id, reactFlow]);
+
+  // Scoped keyboard shortcuts: ONLY active when canvas is visible and no dialog/settings is open!
+  useEffect(() => {
+    if (!isVisible || hasOpenModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "Escape" && (selectedNodeId || activeGroupId || selectedEdgeId)) {
-        setSelectedEdgeId(null);
-        onSelectNode(null);
-        onSelectGroup(null);
+      if (e.key === "Escape") {
+        // Layered Esc exit: selected edge -> selected node -> active group
+        if (selectedEdgeId) {
+          setSelectedEdgeId(null);
+        } else if (selectedNodeId) {
+          onSelectNode(null);
+        } else if (activeGroupId) {
+          onSelectGroup(null);
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
         e.preventDefault();
-        onSelectNode(null);
-        onSelectGroup(null);
         void reactFlow.fitView({ padding: 0.15, duration: 360 });
       } else if ((e.metaKey || e.ctrlKey) && e.key === "1") {
         e.preventDefault();
-        const mine = snapshot.nodes.find((n) => n.ownerMemberIds.includes(currentMemberId));
-        if (mine) onSelectNode(mine.id);
+        const mine = snapshot.nodes.filter((n) => n.ownerMemberIds.includes(currentMemberId));
+        if (mine.length > 0) {
+          void reactFlow.fitView({
+            nodes: mine.map((n) => ({ id: n.id })),
+            padding: 0.2,
+            duration: 360,
+            maxZoom: 1.05,
+          });
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedNodeId, activeGroupId, selectedEdgeId, onSelectNode, onSelectGroup, reactFlow, snapshot.nodes, currentMemberId]);
+  }, [isVisible, hasOpenModal, selectedNodeId, activeGroupId, selectedEdgeId, onSelectNode, onSelectGroup, reactFlow, snapshot.nodes, currentMemberId]);
 
   async function handleAutoLayout() {
+    const previousPositions = snapshot.nodes.map((n) => ({
+      nodeId: n.id,
+      posX: n.posX,
+      posY: n.posY,
+    }));
     setLayoutBusy(true);
     try {
       await rossyApi.autoLayoutProject(snapshot.project.id);
-      onToast("已按依赖关系重新排布");
+      onToast("已按依赖关系重新排布", {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.batchUpdateNodePositions(snapshot.project.id, previousPositions);
+          onRefresh();
+        },
+      });
       onRefresh();
       setTimeout(() => {
         void reactFlow.fitView({ padding: 0.15, duration: 380 });
@@ -1310,48 +1336,6 @@ function SpatialWorkflowCanvas({
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setLayoutBusy(false);
-    }
-  }
-
-  async function handleCreateNode() {
-    if (!newTitle.trim()) return;
-    setCreating(true);
-    try {
-      await rossyApi.createNode({
-        projectId: snapshot.project.id,
-        title: newTitle.trim(),
-        description: newDesc.trim(),
-        track: newTrack,
-        priority: newPriority,
-        ...(newParentId ? { parentId: newParentId } : {}),
-        dependsOn: effectiveNewDepIds,
-        ownerMemberIds: newOwnerId ? [newOwnerId] : [],
-        groupIds:
-          newGroupIds.length > 0 ? newGroupIds : activeGroupId ? [activeGroupId] : [],
-        groupVisibility: newGroupVis,
-      });
-      setNewTitle("");
-      setNewDesc("");
-      setNewManualDepIds([]);
-      setNewDismissedAutoDepIds([]);
-      setNewParentId("");
-      setNewOwnerId("");
-      setNewGroupIds([]);
-      setNewGroupVis("project");
-      setNewPriority("P2");
-      onCloseNewNodeModal();
-      onToast(
-        newParentId
-          ? "已创建子项"
-          : effectiveNewDepIds.length > 0
-            ? `已创建节点，并自动关联 ${effectiveNewDepIds.length} 个前置依赖`
-            : "已创建节点",
-      );
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreating(false);
     }
   }
 
@@ -1368,11 +1352,12 @@ function SpatialWorkflowCanvas({
     snapshot.members.find((m) => m.id === currentMemberId)?.displayName ?? "";
 
   return (
-    <div className="relative h-full w-full bg-paper">
+    <div ref={containerRef} className="relative h-full w-full bg-paper">
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        deleteKeyCode={null}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={(connection) => void handleConnectDependency(connection)}
@@ -1389,41 +1374,74 @@ function SpatialWorkflowCanvas({
           setSelectedEdgeId(null);
           if (selectedNodeId) onSelectNode(null);
         }}
-        onNodeDragStart={(_e, node) => {
-          if (!dragOriginRef.current.has(node.id)) {
-            dragOriginRef.current.set(node.id, { ...node.position });
+        onNodeDragStart={(_e, node, draggedNodes) => {
+          const all = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+          for (const item of all) {
+            if (!dragOriginRef.current.has(item.id)) {
+              dragOriginRef.current.set(item.id, { ...item.position });
+            }
           }
         }}
-        onNodeDragStop={(_e, node) => {
-          const nodeId = node.id;
-          const position: { x: number; y: number; savedWithSnapshot?: ProjectSnapshot } = {
-            x: node.position.x,
-            y: node.position.y,
-          };
-          const origin = dragOriginRef.current.get(nodeId);
-          dragOriginRef.current.delete(nodeId);
-          localPositionsRef.current.set(nodeId, position);
-          rossyApi
-            .updateNodePosition(nodeId, position.x, position.y)
+        onNodeDragStop={(_e, node, draggedNodes) => {
+          // B-7 fix: save ALL dragged nodes when multi-selecting on canvas
+          const moved = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+          const entries = moved.map((m) => {
+            const pos: { x: number; y: number; savedWithSnapshot?: ProjectSnapshot } = {
+              x: m.position.x,
+              y: m.position.y,
+            };
+            const origin = dragOriginRef.current.get(m.id);
+            dragOriginRef.current.delete(m.id);
+            localPositionsRef.current.set(m.id, pos);
+            return { nodeId: m.id, pos, origin };
+          });
+
+          const savePromise =
+            entries.length === 1
+              ? rossyApi.updateNodePosition(
+                  entries[0]!.nodeId,
+                  entries[0]!.pos.x,
+                  entries[0]!.pos.y,
+                )
+              : rossyApi.batchUpdateNodePositions(
+                  snapshot.project.id,
+                  entries.map((e) => ({ nodeId: e.nodeId, posX: e.pos.x, posY: e.pos.y })),
+                );
+
+          savePromise
             .then(() => {
-              position.savedWithSnapshot = latestSnapshotRef.current;
+              for (const e of entries) {
+                e.pos.savedWithSnapshot = latestSnapshotRef.current;
+              }
             })
             .catch((err: unknown) => {
-              // F9: surface the failure and put the node back where the server thinks it is.
-              if (localPositionsRef.current.get(nodeId) === position) {
-                localPositionsRef.current.delete(nodeId);
-                if (origin) {
-                  setNodes((prev) =>
-                    prev.map((n) => (n.id === nodeId ? { ...n, position: origin } : n)),
-                  );
+              // F9: surface the failure and put nodes back where the server thinks they are.
+              const revertMap = new Map<string, { x: number; y: number }>();
+              for (const e of entries) {
+                if (localPositionsRef.current.get(e.nodeId) === e.pos) {
+                  localPositionsRef.current.delete(e.nodeId);
+                  if (e.origin) revertMap.set(e.nodeId, e.origin);
                 }
+              }
+              if (revertMap.size > 0) {
+                setNodes((prev) =>
+                  prev.map((n) => {
+                    const orig = revertMap.get(n.id);
+                    return orig ? { ...n, position: orig } : n;
+                  }),
+                );
               }
               onToast(
                 `节点位置没保存上，已放回原处：${err instanceof Error ? err.message : String(err)}`,
               );
             });
         }}
-        onMove={(_ev, viewport) => setZoom(viewport.zoom)}
+        onMove={(_ev, viewport) => {
+          if (Math.abs(viewport.zoom - lastZoomRef.current) >= 0.03) {
+            lastZoomRef.current = viewport.zoom;
+            setZoom(viewport.zoom);
+          }
+        }}
         zoomOnScroll
         zoomOnPinch
         panOnDrag
@@ -1434,26 +1452,28 @@ function SpatialWorkflowCanvas({
         fitViewOptions={{ padding: 0.14, maxZoom: 0.96 }}
       >
         <Background color={COLOR.ruleStrong} gap={22} size={1.15} />
-        <MiniMap
-          pannable
-          zoomable
-          nodeColor={(n) => {
-            const d = n.data as RossyFlowNodeData | undefined;
-            if (!d) return COLOR.ruleStrong;
-            if (d.selected) return COLOR.ink;
-            if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
-            if (d.lensState === "dimmed") return COLOR.rule;
-            if (d.workNode.derivedState.status === "blocked") {
-              return isWaitingOnPredecessorsOnly(d.workNode) ? COLOR.ink3 : COLOR.collide;
-            }
-            if (d.workNode.derivedState.status === "needs_clarification") return COLOR.wait;
-            if (d.workNode.derivedState.status === "completed") return COLOR.done;
-            if (d.isMine) return COLOR.ink3;
-            return COLOR.ruleStrong;
-          }}
-          maskColor="color-mix(in srgb, var(--color-paper) 72%, transparent)"
-          style={{ width: 204, height: 124 }}
-        />
+        {canvasWidth >= 680 && (
+          <MiniMap
+            pannable
+            zoomable
+            nodeColor={(n) => {
+              const d = n.data as RossyFlowNodeData | undefined;
+              if (!d) return COLOR.ruleStrong;
+              if (d.selected) return COLOR.ink;
+              if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
+              if (d.lensState === "dimmed") return COLOR.rule;
+              if (d.workNode.derivedState.status === "blocked") {
+                return isWaitingOnPredecessorsOnly(d.workNode) ? COLOR.ink3 : COLOR.collide;
+              }
+              if (d.workNode.derivedState.status === "needs_clarification") return COLOR.wait;
+              if (d.workNode.derivedState.status === "completed") return COLOR.done;
+              if (d.isMine) return COLOR.ink3;
+              return COLOR.ruleStrong;
+            }}
+            maskColor="color-mix(in srgb, var(--color-paper) 72%, transparent)"
+            style={{ width: 196, height: 118 }}
+          />
+        )}
       </ReactFlow>
 
       {/* Top-left: what the canvas is showing */}
@@ -1557,229 +1577,27 @@ function SpatialWorkflowCanvas({
             : `显示全部子项${microSubCount > 0 ? `（还有 ${microSubCount} 个）` : ""}`}
         </button>
 
+        {hasActiveFilter && onToggleUnmatchedDisplay && (
+          <button
+            type="button"
+            onClick={onToggleUnmatchedDisplay}
+            className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+            title="切换未命中筛选节点的显示方式：淡显可保留上下游关系，隐藏更聚焦"
+          >
+            筛选外节点：{unmatchedDisplay === "dim" ? "淡显" : "隐藏"}
+          </button>
+        )}
+
         <button
           type="button"
           disabled={layoutBusy}
           onClick={() => void handleAutoLayout()}
           className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-          title="按依赖关系重新排布整张图"
+          title="按依赖关系重新排布整张图（支持撤销）"
         >
           {layoutBusy ? "正在排布…" : "自动排布"}
         </button>
       </div>
-
-      {/* New Dual-Track Node / Sub-Node Modal */}
-      {showNewNodeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4">
-          <div className="w-full max-w-md rounded-modal border border-rule bg-surface p-6 shadow-modal">
-            <h3 className="mb-4 text-title font-semibold text-ink">新建节点</h3>
-            <div className="space-y-3.5 text-caption">
-              <div>
-                <label className="mb-1.5 block font-medium text-ink-2">类型</label>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setNewTrack("engineering")}
-                    aria-pressed={newTrack === "engineering"}
-                    className={`rounded-card border p-3 text-left ${
-                      newTrack === "engineering"
-                        ? "border-ink outline-1 outline-ink"
-                        : "border-rule hover:border-rule-strong"
-                    }`}
-                  >
-                    <div className="text-body font-semibold text-ink">研发</div>
-                    <div className="mt-0.5 text-caption text-ink-2">
-                      关联分支与冲突检测，完成前确认
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewTrack("general")}
-                    aria-pressed={newTrack === "general"}
-                    className={`rounded-card border p-3 text-left ${
-                      newTrack === "general"
-                        ? "border-ink outline-1 outline-ink"
-                        : "border-rule hover:border-rule-strong"
-                    }`}
-                  >
-                    <div className="text-body font-semibold text-ink">非研发</div>
-                    <div className="mt-0.5 text-caption text-ink-2">
-                      文档与交付物，Agent 自动推进
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div className="col-span-2">
-                  <label className="mb-1 block font-medium text-ink-2">标题</label>
-                  <input
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="例如：写灰度发布方案"
-                    className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block font-medium text-ink-2">优先级</label>
-                  <select
-                    value={newPriority}
-                    onChange={(e) => setNewPriority(e.target.value as PriorityLevel)}
-                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
-                  >
-                    <option value="P0">P0 最高</option>
-                    <option value="P1">P1 高</option>
-                    <option value="P2">P2 常规</option>
-                    <option value="P3">P3 低</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">目标和验收标准</label>
-                <MentionTextarea
-                  value={newDesc}
-                  onChange={setNewDesc}
-                  members={snapshot.members}
-                  groups={snapshot.groups}
-                  nodes={snapshot.nodes}
-                  activeGroupId={modalActiveGroupId}
-                  onReferenceNodeId={(nid) => {
-                    setNewDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
-                    setNewManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
-                  }}
-                  rows={2}
-                  placeholder="验收标准，输入 # 选前置节点"
-                  className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-
-              <div className="rounded-tag border border-rule bg-surface p-2.5">
-                <PredecessorPicker
-                  nodes={snapshot.nodes}
-                  groups={snapshot.groups}
-                  activeGroupId={modalActiveGroupId}
-                  selectedIds={effectiveNewDepIds}
-                  autoSelectedIds={modalAutoDepIds}
-                  suggestions={modalPredecessorSuggestions}
-                  onAdd={(nid) => {
-                    setNewDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
-                    setNewManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
-                  }}
-                  onRemove={(nid) => {
-                    setNewManualDepIds((prev) => prev.filter((id) => id !== nid));
-                    setNewDismissedAutoDepIds((prev) =>
-                      prev.includes(nid) ? prev : [...prev, nid],
-                    );
-                  }}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="mb-1 block font-medium text-ink-2">放在哪个节点下（可选）</label>
-                  <select
-                    value={newParentId}
-                    onChange={(e) => setNewParentId(e.target.value)}
-                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
-                  >
-                    <option value="">主节点</option>
-                    {snapshot.nodes
-                      .filter((n) => !isSubNode(n))
-                      .map((n) => (
-                        <option key={n.id} value={n.id}>
-                          归属 {n.title}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block font-medium text-ink-2">负责人</label>
-                  <select
-                    value={newOwnerId}
-                    onChange={(e) => setNewOwnerId(e.target.value)}
-                    className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
-                  >
-                    <option value="">先不指定，让 Agent 判断谁合适</option>
-                    {snapshot.members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.displayName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {snapshot.groups.filter((g) => !g.archivedAt).length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="font-medium text-ink-2">小组（可选）</label>
-                    <label className="inline-flex cursor-pointer items-center gap-1 text-caption text-ink-2">
-                      <input
-                        type="checkbox"
-                        checked={newGroupVis === "group_only"}
-                        onChange={(e) =>
-                          setNewGroupVis(e.target.checked ? "group_only" : "project")
-                        }
-                        className="accent-ink"
-                      />
-                      只让小组成员和管理员看到
-                    </label>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {snapshot.groups
-                      .filter((g) => !g.archivedAt)
-                      .map((g) => {
-                        const checked = newGroupIds.includes(g.id);
-                        const gt = GROUP_COLOR_TOKENS[g.color] ?? GROUP_COLOR_TOKENS.terracotta;
-                        return (
-                          <button
-                            key={g.id}
-                            type="button"
-                            onClick={() =>
-                              setNewGroupIds((prev) =>
-                                prev.includes(g.id)
-                                  ? prev.filter((id) => id !== g.id)
-                                  : [...prev, g.id],
-                              )
-                            }
-                            aria-pressed={checked}
-                            className={`inline-flex items-center gap-1.5 rounded-tag border px-2 py-0.5 text-caption font-medium ${
-                              checked
-                                ? "border-ink text-ink"
-                                : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                            }`}
-                          >
-                            <GroupSwatch color={gt.spine} />
-                            {g.name}
-                          </button>
-                        );
-                      })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={onCloseNewNodeModal}
-                className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={creating || !newTitle.trim()}
-                onClick={() => void handleCreateNode()}
-                className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-              >
-                {creating ? "正在创建…" : "创建"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

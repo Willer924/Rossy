@@ -4,10 +4,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Clock,
   GitFork,
-  HelpCircle,
   Lock,
+  MapPin,
   PanelRightClose,
   Plus,
   X,
@@ -16,18 +15,18 @@ import { useMemo, useState } from "react";
 import { rossyApi } from "../api";
 import type {
   AutonomyLevel,
+  DeviceSettingsV2,
   EnrichedWorkNode,
   InferredNodeStatus,
   PriorityLevel,
-  PrivateDraft,
   ProjectGroup,
   ProjectSnapshot,
-  UnifiedElicitation,
 } from "../types";
 import {
   GROUP_COLOR_TOKENS,
   PRIORITY_ORDER,
   classifySubNodeVisibility,
+  extractMentionedMemberIds,
   findSimilarNodesLocal,
   formatRelativeTime,
   getAllParentIds,
@@ -42,8 +41,12 @@ import {
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
 import { NodeArtifactsSection } from "./NodeArtifactsSection";
+import { NodeExecutionSection } from "./NodeExecutionSection";
 import { PredecessorPicker } from "./PredecessorPicker";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
+import { DraftCard } from "./shared/DraftCard";
+import { ElicitationCard } from "./shared/ElicitationCard";
+import { ConfirmDialog } from "./ui/Dialog";
 
 type FocusTab = "stream" | "structure" | "context";
 
@@ -69,15 +72,16 @@ export function RightInspector({
   node,
   activeGroupId,
   currentMemberId,
-  isDemoMode = false,
+  isExplicitDemoTools = false,
   expandAllSubNodes,
+  deviceSettings,
+  onUpdateDeviceSettings,
   onSelectNode,
   onSelectGroup,
+  onLocateOnCanvas,
+  onOpenSettingsGroups,
   onCollapse,
   onRefresh,
-  onOpenInbox,
-  onOpenConflicts,
-  onOpenPreFlight,
   onOpenFollowUpModal,
   onToast,
 }: {
@@ -85,17 +89,21 @@ export function RightInspector({
   node: EnrichedWorkNode | null;
   activeGroupId: string | null;
   currentMemberId: string;
-  isDemoMode?: boolean;
+  isExplicitDemoTools?: boolean;
   expandAllSubNodes: boolean;
+  deviceSettings: DeviceSettingsV2;
+  onUpdateDeviceSettings: (next: DeviceSettingsV2) => void;
   onSelectNode: (nodeId: string | null) => void;
   onSelectGroup: (groupId: string | null) => void;
+  onLocateOnCanvas?: (nodeId: string) => void;
+  onOpenSettingsGroups?: () => void;
   onCollapse: () => void;
   onRefresh: () => void;
-  onOpenInbox?: () => void;
-  onOpenConflicts?: () => void;
-  onOpenPreFlight: () => void;
   onOpenFollowUpModal?: (node: EnrichedWorkNode) => void;
-  onToast: (msg: string) => void;
+  onToast: (
+    msg: string,
+    undo?: { label?: string; onUndo: () => void | Promise<void> },
+  ) => void;
 }) {
   const [focusTab, setFocusTab] = useState<FocusTab>("stream");
   const [streamFilter, setStreamFilter] = useState<StreamFilter>("all");
@@ -103,16 +111,21 @@ export function RightInspector({
   const [text, setText] = useState("");
   const [selectedTargetsState, setSelectedTargets] = useState<string[]>([]);
   const selectedTargets = selectedTargetsState;
-  const [globalMentionTargets, setGlobalMentionTargets] = useState<string[]>([]);
   const [priority, setPriority] = useState<PriorityLevel>("P2");
   const [blocking, setBlocking] = useState(false);
   const [groundingEventIdState, setGroundingEventId] = useState<string | null>(null);
   const groundingEventId = groundingEventIdState;
-  const [globalTargetNodeId, setGlobalTargetNodeId] = useState<string>("");
   const [groupComposerText, setGroupComposerText] = useState("");
   const [groupComposerPrivate, setGroupComposerPrivate] = useState(false);
   const [groupManualDepIds, setGroupManualDepIds] = useState<string[]>([]);
   const [groupDismissedAutoDepIds, setGroupDismissedAutoDepIds] = useState<string[]>([]);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
   const [groupMentionTargets, setGroupMentionTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [showOverrideMenu, setShowOverrideMenu] = useState(false);
@@ -171,61 +184,8 @@ export function RightInspector({
     );
   }
 
-  async function handleQuickApproveDraft(draft: PrivateDraft) {
-    setBusy(true);
-    try {
-      await rossyApi.decideDraft({
-        draftId: draft.id,
-        actorMemberId: currentMemberId,
-        decision: "approve",
-      });
-      onToast("已发布。Agent 以你的名义发出了回复和附带的请求。");
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResolveElicitationSplit(el: UnifiedElicitation) {
-    setBusy(true);
-    try {
-      await rossyApi.resolveElicitation({
-        elicitationId: el.id,
-        resolvedByMemberId: currentMemberId,
-        splitPlan: el.candidates.map((c) => ({
-          memberId: c.memberId,
-          scope: c.suggestedScope || c.reason,
-        })),
-      });
-      onToast("已按建议分好了");
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleResolveSingle(el: UnifiedElicitation, memberId: string) {
-    setBusy(true);
-    try {
-      await rossyApi.resolveElicitation({
-        elicitationId: el.id,
-        resolvedByMemberId: currentMemberId,
-        assignedMemberIds: [memberId],
-      });
-      onToast(`已交给 ${memberName(memberId)}`);
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleClaimCurrentNode(targetNode: EnrichedWorkNode) {
+    const prevOwners = [...targetNode.ownerMemberIds];
     setBusy(true);
     try {
       await rossyApi.assignNode({
@@ -234,7 +194,42 @@ export function RightInspector({
         actorMemberId: currentMemberId,
         mode: "claim",
       });
-      onToast(`已认领 ${targetNode.title}`);
+      onToast(
+        prevOwners.length === 0
+          ? `已认领 ${targetNode.title}`
+          : `已加入负责 ${targetNode.title}`,
+        {
+          label: "撤销",
+          onUndo: async () => {
+            await rossyApi.assignNode({
+              nodeId: targetNode.id,
+              memberIds: prevOwners,
+              actorMemberId: currentMemberId,
+              mode: "assign",
+            });
+            onRefresh();
+          },
+        },
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTakeoverNode(targetNode: EnrichedWorkNode) {
+    setBusy(true);
+    try {
+      await rossyApi.assignNode({
+        nodeId: targetNode.id,
+        memberIds: [currentMemberId],
+        actorMemberId: currentMemberId,
+        mode: "takeover",
+      });
+      setShowReassignMenu(false);
+      onToast(`已接手 ${targetNode.title}`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -244,6 +239,7 @@ export function RightInspector({
   }
 
   async function handleReassignNode(targetNode: EnrichedWorkNode, memberId: string) {
+    const prevOwners = [...targetNode.ownerMemberIds];
     setBusy(true);
     try {
       await rossyApi.assignNode({
@@ -253,7 +249,18 @@ export function RightInspector({
         mode: "assign",
       });
       setShowReassignMenu(false);
-      onToast(`已转派给 ${memberName(memberId)}`);
+      onToast(`已转给 ${memberName(memberId)}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.assignNode({
+            nodeId: targetNode.id,
+            memberIds: prevOwners,
+            actorMemberId: currentMemberId,
+            mode: "assign",
+          });
+          onRefresh();
+        },
+      });
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -324,7 +331,15 @@ export function RightInspector({
   ) {
     if (!text.trim()) return;
     const mode = override?.mode ?? composerMode;
-    const selectedTargets = override?.targetMemberIds ?? selectedTargetsState;
+    // Also parse hand-typed `@成员名` or `@小组名` so users don't lose targets without clicking popup
+    const textMentioned = extractMentionedMemberIds(
+      text.trim(),
+      snapshot.members,
+      snapshot.groups,
+    );
+    const selectedTargets = Array.from(
+      new Set([...(override?.targetMemberIds ?? selectedTargetsState), ...textMentioned]),
+    );
     const groundingEventId =
       override && "groundingEventId" in override
         ? (override.groundingEventId ?? null)
@@ -375,7 +390,6 @@ export function RightInspector({
       }
       setText("");
       setSelectedTargets([]);
-      setGlobalMentionTargets([]);
       setBlocking(false);
       setGroundingEventId(null);
       onRefresh();
@@ -392,7 +406,8 @@ export function RightInspector({
     setBusy(true);
     try {
       const deps = groupEffectiveDepIds;
-      const mentioned = groupMentionTargets;
+      const textMentioned = extractMentionedMemberIds(body, snapshot.members, snapshot.groups);
+      const mentioned = Array.from(new Set([...groupMentionTargets, ...textMentioned]));
       // F16: atomic single-transaction node + initial Request creation on server.
       await rossyApi.createNode({
         projectId: snapshot.project.id,
@@ -480,14 +495,14 @@ export function RightInspector({
         ...(openReq?.request ? { inReplyToRequestId: openReq.request.requestId } : {}),
         replyBody:
           targetNode.track === "general"
-            ? "已自动汇总本节点交付物并核对验收标准，无风险项，直接发布更新并推进流程。"
-            : "代码实现与单元测试已跑通，准备标记本节点完工并通知联调。",
+            ? "[模拟] 已自动汇总本节点交付物并核对验收标准，无风险项，直接发布更新并推进流程。"
+            : "[模拟] 代码实现与单元测试已跑通，准备标记本节点完工并通知联调。",
         completionPercent: 100,
         marksNodeComplete: true,
         evidence:
           targetNode.track === "general"
-            ? ["文档与交付物校验通过"]
-            : ["本地分支单测全部通过", "没有阻塞的冲突"],
+            ? ["[模拟] 文档与交付物校验通过"]
+            : ["[模拟] 本地分支单测全部通过", "[模拟] 没有阻塞的冲突"],
         confidence: 0.93,
         questionsForOwner:
           targetNode.track === "engineering"
@@ -514,8 +529,6 @@ export function RightInspector({
   // STATE A: OVERVIEW MODE ("今日协作简报" — when no node is focused)
   // =========================================================================
   if (!node) {
-    const pendingDrafts = snapshot.ownerDrafts.filter((d) => d.status === "pending_owner");
-    const openElicitations = snapshot.elicitations.filter((e) => e.status === "open");
     const myQueue = snapshot.nodes
       .filter((n) => n.ownerMemberIds.includes(currentMemberId))
       .sort((a, b) => {
@@ -528,11 +541,7 @@ export function RightInspector({
         }
         return 0;
       });
-    const recentPulse = [...snapshot.threadItems].slice(-6).reverse();
-    const defaultGlobalNode =
-      snapshot.nodes.find((n) => n.id === globalTargetNodeId) ??
-      myQueue[0] ??
-      snapshot.nodes[0];
+    const recentPulse = [...snapshot.threadItems].slice(-8).reverse();
 
     // ---- GROUP BRIEF STATE (node === null && activeGroup !== null) ----
     const activeGroup: ProjectGroup | null = activeGroupId
@@ -591,23 +600,33 @@ export function RightInspector({
                 >
                   {isInGroup ? "退出小组" : "加入小组"}
                 </button>
+                {canArchive && onOpenSettingsGroups && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettingsGroups}
+                    className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                  >
+                    编辑
+                  </button>
+                )}
                 {canArchive && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await rossyApi.archiveGroup(activeGroup.id, true);
-                        onSelectGroup(null);
-                        onToast(`已归档 ${activeGroup.name}`);
-                        onRefresh();
-                      } catch (err) {
-                        onToast(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onClick={() =>
+                      setConfirmState({
+                        title: `归档小组 ${activeGroup.name}`,
+                        description: "归档后该小组会从侧栏隐藏，已有节点和讨论记录保持不变，随时可在设置中恢复。",
+                        confirmLabel: "确认归档",
+                        danger: true,
+                        onConfirm: async () => {
+                          await rossyApi.archiveGroup(activeGroup.id, true);
+                          onSelectGroup(null);
+                          onToast(`已归档 ${activeGroup.name}`);
+                          onRefresh();
+                        },
+                      })
+                    }
                     title="归档小组，节点和历史记录都会保留"
                     aria-label="归档小组"
                     className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
@@ -824,27 +843,26 @@ export function RightInspector({
               </button>
             </div>
           </div>
+
+          {confirmState && (
+            <ConfirmDialog
+              open
+              title={confirmState.title}
+              description={confirmState.description}
+              confirmLabel={confirmState.confirmLabel}
+              danger={confirmState.danger}
+              busy={busy}
+              onCancel={() => setConfirmState(null)}
+              onConfirm={async () => {
+                const fn = confirmState.onConfirm;
+                setConfirmState(null);
+                await fn();
+              }}
+            />
+          )}
         </aside>
       );
     }
-
-    const incomingRequests = snapshot.threadItems
-      .filter(
-        (ti) =>
-          ti.kind === "request" &&
-          ti.request?.status !== "resolved" &&
-          (ti.request?.targetMemberIds ?? []).includes(currentMemberId),
-      )
-      .sort((a, b) => {
-        const aBlock = a.request?.blocking ? 1 : 0;
-        const bBlock = b.request?.blocking ? 1 : 0;
-        if (aBlock !== bBlock) return bBlock - aBlock;
-        return b.createdAt.localeCompare(a.createdAt);
-      });
-
-    const inboxTotal =
-      pendingDrafts.length + openElicitations.length + incomingRequests.length;
-    const actionCount = inboxTotal + snapshot.conflicts.length;
 
     return (
       <aside className="flex h-full flex-col border-l border-rule bg-paper">
@@ -863,84 +881,7 @@ export function RightInspector({
         </div>
 
         <div className="flex-1 divide-y divide-rule overflow-y-auto px-5">
-          {/* 1. Compact pending summary (full triage lives in the dedicated Inbox view) */}
-          <section className="py-5">
-            <div className="mb-2.5 flex items-center justify-between">
-              <h3 className="text-section font-semibold text-ink">
-                待处理
-                {actionCount > 0 && (
-                  <span className="ml-1.5 tabular-nums text-wait">{actionCount}</span>
-                )}
-              </h3>
-              {inboxTotal > 0 && onOpenInbox && (
-                <button
-                  type="button"
-                  onClick={onOpenInbox}
-                  className="inline-flex items-center gap-1 text-caption font-medium text-ink hover:underline"
-                >
-                  全部处理
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {actionCount === 0 ? (
-              <p className="text-body text-ink-2">暂无待处理事项</p>
-            ) : (
-              <div className="divide-y divide-rule rounded-card border border-rule bg-surface text-body">
-                {incomingRequests.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInbox?.()}
-                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
-                  >
-                    <span className="text-ink">发给我的请求</span>
-                    <span className="font-mono text-caption font-semibold text-wait">
-                      {incomingRequests.length}
-                    </span>
-                  </button>
-                )}
-                {openElicitations.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInbox?.()}
-                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
-                  >
-                    <span className="text-ink">分工待确认</span>
-                    <span className="font-mono text-caption font-semibold text-wait">
-                      {openElicitations.length}
-                    </span>
-                  </button>
-                )}
-                {pendingDrafts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInbox?.()}
-                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
-                  >
-                    <span className="text-ink">待确认草稿</span>
-                    <span className="font-mono text-caption font-semibold text-wait">
-                      {pendingDrafts.length}
-                    </span>
-                  </button>
-                )}
-                {snapshot.conflicts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenConflicts?.()}
-                    className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-sunken"
-                  >
-                    <span className="text-collide">文件冲突</span>
-                    <span className="font-mono text-caption font-semibold text-collide">
-                      {snapshot.conflicts.length}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* 2. My queue */}
+          {/* 1. My queue */}
           <section className="py-5">
             <h3 className="mb-2 text-section font-semibold text-ink">
               我负责的（{myQueue.length}）
@@ -1024,85 +965,6 @@ export function RightInspector({
             </div>
           </section>
         </div>
-
-        {/* 4. Quick request composer */}
-        {defaultGlobalNode && (
-          <div className="border-t border-rule bg-surface p-3.5">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
-              <span className="font-medium text-ink-2">发请求</span>
-              <select
-                value={defaultGlobalNode.id}
-                onChange={(e) => setGlobalTargetNodeId(e.target.value)}
-                aria-label="发到哪个节点"
-                className="max-w-[200px] truncate rounded-tag border border-rule bg-surface px-2 py-0.5 text-caption text-ink outline-none focus:border-ink"
-              >
-                {snapshot.nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    发到：{n.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {globalMentionTargets.length > 0 && (
-              <div className="mb-1.5 flex flex-wrap items-center gap-1 text-caption text-ink-2">
-                <span>将提醒：</span>
-                {globalMentionTargets.map((mid) => (
-                  <button
-                    key={mid}
-                    type="button"
-                    onClick={() =>
-                      setGlobalMentionTargets((prev) => prev.filter((id) => id !== mid))
-                    }
-                    className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-1.5 py-0.5 text-ink hover:bg-sunken"
-                    title="点击移除提醒"
-                  >
-                    <IdentityDot memberId={mid} />
-                    {memberName(mid)}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex items-end gap-2">
-              <MentionTextarea
-                value={text}
-                onChange={setText}
-                members={snapshot.members}
-                groups={snapshot.groups}
-                onMentionMemberIds={(ids) =>
-                  setGlobalMentionTargets((prev) => Array.from(new Set([...prev, ...ids])))
-                }
-                onSubmitShortcut={() => {
-                  if (!text.trim() || busy) return;
-                  setComposerMode("request");
-                  void handleSubmitComposer(defaultGlobalNode, false, {
-                    mode: "request",
-                    targetMemberIds: globalMentionTargets,
-                    groundingEventId: null,
-                  });
-                }}
-                rows={2}
-                placeholder="输入请求，@ 提及成员或小组"
-                className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-              />
-              <button
-                type="button"
-                disabled={busy || !text.trim()}
-                onClick={() => {
-                  setComposerMode("request");
-                  // F3: pass the mode explicitly; state updates aren't visible in this closure.
-                  void handleSubmitComposer(defaultGlobalNode, false, {
-                    mode: "request",
-                    targetMemberIds: globalMentionTargets,
-                    groundingEventId: null,
-                  });
-                }}
-                className="rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-              >
-                发出
-              </button>
-            </div>
-          </div>
-        )}
       </aside>
     );
   }
@@ -1219,9 +1081,15 @@ export function RightInspector({
     }
     setBusy(true);
     try {
-      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
+      await rossyApi.addNodeDependency(targetNode.id, depNodeId);
       setDepCandidateId("");
-      onToast(`已关联前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`);
+      onToast(`已关联前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.removeNodeDependency(targetNode.id, depNodeId);
+          onRefresh();
+        },
+      });
       onRefresh();
     } catch (err) {
       toastError(err);
@@ -1234,9 +1102,14 @@ export function RightInspector({
     if (busy) return;
     setBusy(true);
     try {
-      const nextDeps = targetNode.dependsOn.filter((id) => id !== depNodeId);
-      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
-      onToast(`已移除前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`);
+      await rossyApi.removeNodeDependency(targetNode.id, depNodeId);
+      onToast(`已移除前置 ${nodeOf(depNodeId)?.title ?? depNodeId}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.addNodeDependency(targetNode.id, depNodeId);
+          onRefresh();
+        },
+      });
       onRefresh();
     } catch (err) {
       toastError(err);
@@ -1250,6 +1123,7 @@ export function RightInspector({
     blocked: "已阻塞",
     completed: "已完成",
   };
+  const nodeRunCount = (snapshot.agentRuns ?? []).filter((r) => r.nodeId === node.id).length;
   const tabs: Array<{ id: FocusTab; label: string }> = [
     { id: "stream", label: `讨论（${nodeItems.length}）` },
     {
@@ -1260,26 +1134,42 @@ export function RightInspector({
       id: "context",
       label:
         node.track === "engineering"
-          ? `分支和文档（${nodeWorktrees.length + node.artifactRefs.length}）`
-          : `交付物（${node.artifactRefs.length}）`,
+          ? `执行与分支（${nodeWorktrees.length + node.artifactRefs.length + nodeRunCount}）`
+          : `执行与交付（${node.artifactRefs.length + nodeRunCount}）`,
     },
   ];
+
+  const isUnclaimedOrClarifying =
+    node.ownerMemberIds.length === 0 ||
+    node.derivedState.status === "unassigned" ||
+    node.derivedState.status === "needs_clarification";
 
   return (
     <aside className="flex h-full flex-col border-l border-rule bg-paper">
       {/* Node header */}
       <div className="border-b border-rule px-4 pt-3.5">
-        {/* Row 1: back + status controls + collapse */}
+        {/* Row 1: back + locate on canvas + status controls + collapse */}
         <div className="flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={() => onSelectNode(null)}
-            title="返回概览（Esc）"
-            className="inline-flex items-center gap-1 rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            概览
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSelectNode(null)}
+              className="inline-flex items-center gap-1 rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              概览
+            </button>
+            {onLocateOnCanvas && (
+              <button
+                type="button"
+                onClick={() => onLocateOnCanvas(node.id)}
+                className="inline-flex items-center gap-1 rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+              >
+                <MapPin className="h-3 w-3" />
+                画布定位
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-1">
             <div title={`判断依据：${node.derivedState.reasons.join("；")}`} className="mr-1">
@@ -1332,7 +1222,7 @@ export function RightInspector({
           </div>
         </div>
 
-        {/* Row 2: title + claim / reassign */}
+        {/* Row 2: title + claim / join / follow-up / reassign */}
         <div className="mt-2 flex items-start justify-between gap-2">
           <h2 className="min-w-0 text-title font-semibold text-ink">{node.title}</h2>
           <div className="relative flex shrink-0 items-center gap-1 pt-0.5">
@@ -1341,9 +1231,18 @@ export function RightInspector({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleClaimCurrentNode(node)}
-                className="rounded-btn bg-ink px-2.5 py-0.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                title={
+                  isUnclaimedOrClarifying
+                    ? "认领该节点"
+                    : "以协作者身份加入负责，不移除原有负责人"
+                }
+                className={`rounded-btn px-2.5 py-0.5 text-body font-medium disabled:opacity-50 ${
+                  isUnclaimedOrClarifying
+                    ? "bg-ink text-white hover:bg-ink-hover"
+                    : "border border-rule bg-surface text-ink hover:bg-sunken"
+                }`}
               >
-                认领
+                {isUnclaimedOrClarifying ? "认领" : "加入负责"}
               </button>
             )}
             {onOpenFollowUpModal && (
@@ -1361,15 +1260,34 @@ export function RightInspector({
               type="button"
               onClick={() => setShowReassignMenu((v) => !v)}
               aria-expanded={showReassignMenu}
-              title="按匹配度推荐，转给别人"
+              title="按匹配度推荐转给他人或接手"
               className="rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-body font-medium text-ink hover:bg-sunken"
             >
               转给…
             </button>
             {showReassignMenu && (
               <div className="absolute right-0 top-8 z-30 w-64 rounded-card border border-rule bg-surface p-1.5 shadow-pop">
+                {!isMine && node.ownerMemberIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowReassignMenu(false);
+                      setConfirmState({
+                        title: `接手 ${node.title}`,
+                        description: `接手将把负责人替换为本人，并移除原负责人（${node.ownerMemberIds
+                          .map(memberName)
+                          .join("、")}）。如果只想共同参与，请点击“加入负责”。`,
+                        confirmLabel: "确认接手",
+                        onConfirm: () => handleTakeoverNode(node),
+                      });
+                    }}
+                    className="mb-1 flex w-full items-center justify-between rounded-btn border-b border-rule px-2 py-1.5 text-left text-body font-medium text-wait hover:bg-sunken"
+                  >
+                    <span>由我接手（替换原负责人）</span>
+                  </button>
+                )}
                 <div className="mb-1 px-2 pt-1 text-caption text-ink-3">
-                  按匹配度排序，参考了工作流和 Agent 上下文
+                  按匹配度排序，参考工作流和 Agent 上下文
                 </div>
                 {nodeRecommendations.map((rec) => (
                   <button
@@ -1498,6 +1416,10 @@ export function RightInspector({
                       checked={node.groupVisibility === "group_only"}
                       onChange={async (e) => {
                         const toGroupOnly = e.target.checked;
+                        if (toGroupOnly && (node.groupIds ?? []).length === 0) {
+                          onToast("请先至少勾选一个小组，再开启仅小组可见");
+                          return;
+                        }
                         try {
                           await rossyApi.updateNode(node.id, {
                             groupVisibility: toGroupOnly ? "group_only" : "project",
@@ -1601,123 +1523,32 @@ export function RightInspector({
                 </button>
               </div>
             )}
-            {/* Pinned private drafts */}
-            {nodeOwnerDrafts.map((draft) => {
-              const ag = agentOf(draft.agentId);
-              return (
-                <div key={draft.id} className="rounded-card border border-rule bg-surface p-3.5">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-caption font-medium text-wait">
-                      <Clock className="h-3.5 w-3.5" />
-                      等你确认
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-caption text-ink-2">
-                      <Lock className="h-3.5 w-3.5" />
-                      {ag?.name ?? "Agent"} 代 {memberName(draft.ownerMemberId)} 起草，自评完成{" "}
-                      <span className="font-mono">{draft.completionPercent ?? 0}%</span>
-                    </span>
-                  </div>
-                  {draft.questionsForOwner.length > 0 && (
-                    <p className="mb-1.5 text-section text-ink">{draft.questionsForOwner[0]}</p>
-                  )}
-                  {draft.proposedReplyBody && (
-                    <p className="text-body text-ink-2">{draft.proposedReplyBody}</p>
-                  )}
-                  <div className="mt-3 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleQuickApproveDraft(draft)}
-                      className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-                    >
-                      发布
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onOpenPreFlight}
-                      className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
-                    >
-                      修改后发布
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* Pinned open elicitations */}
-            {openElicitations.map((el) => (
-              <div key={el.id} className="rounded-card border border-rule bg-surface p-3.5">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-caption font-medium text-wait">
-                    <HelpCircle className="h-3.5 w-3.5" />
-                    分工待确认
-                  </span>
-                  <span className="text-caption text-ink-3">多方建议汇总</span>
-                </div>
-                <p className="text-section text-ink">{el.question}</p>
-
-                {el.candidates.length > 0 && (
-                  <div className="mt-2.5 divide-y divide-rule border-y border-rule">
-                    {el.candidates.map((c) => (
-                      <div
-                        key={`${c.memberId}_${c.agentId ?? ""}`}
-                        className="flex items-center justify-between gap-2 py-1.5 text-body"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <IdentityDot memberId={c.memberId} />
-                          <span className="shrink-0 font-medium text-ink">{memberName(c.memberId)}</span>
-                          <span className="truncate text-caption text-ink-2">
-                            {c.suggestedScope || c.reason}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="font-mono text-caption text-ink-3">
-                            {Math.round(c.confidence * 100)}%
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleResolveSingle(el, c.memberId)}
-                            className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                          >
-                            只给 {memberName(c.memberId)}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {el.offlineHints.length > 0 && (
-                  <div className="mt-2 text-caption text-ink-3">
-                    不在线：{el.offlineHints.map((h) => h.reason).join("；")}
-                  </div>
-                )}
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {el.candidates.length > 1 && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleResolveElicitationSplit(el)}
-                      className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
-                    >
-                      按建议分给 {el.candidates.length} 人
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleResolveSingle(el, currentMemberId)}
-                    className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                  >
-                    我来做
-                  </button>
-                </div>
-              </div>
+            {/* Pinned private drafts (shared DraftCard enforcing B-10 required Q&A) */}
+            {nodeOwnerDrafts.map((draft) => (
+              <DraftCard
+                key={draft.id}
+                draft={draft}
+                snapshot={snapshot}
+                currentMemberId={currentMemberId}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
             ))}
 
-            {/* Filter + agent completion trigger */}
+            {/* Pinned open elicitations (shared ElicitationCard) */}
+            {openElicitations.map((el) => (
+              <ElicitationCard
+                key={el.id}
+                elicitation={el}
+                snapshot={snapshot}
+                currentMemberId={currentMemberId}
+                compact
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            ))}
+
+            {/* Filter + explicit demo simulator (only when ?demo=1) */}
             <div className="flex items-center justify-between gap-2 pt-1">
               <div className="inline-flex gap-3 text-caption">
                 {(
@@ -1742,7 +1573,7 @@ export function RightInspector({
                   </button>
                 ))}
               </div>
-              {isDemoMode && (
+              {isExplicitDemoTools && (
                 <button
                   type="button"
                   disabled={busy || !hasActiveOwnAgent}
@@ -1810,7 +1641,7 @@ export function RightInspector({
                                 : "没指定人，由各 Agent 判断该谁接"}
                             </div>
                             <div className="flex items-center gap-1">
-                              {isDemoMode && item.request.status === "triaging" && (
+                              {isExplicitDemoTools && item.request.status === "triaging" && (
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -2098,9 +1929,21 @@ export function RightInspector({
           </div>
         )}
 
-        {/* ==================== TAB 3: BRANCH / DELIVERABLES ==================== */}
+        {/* ==================== TAB 3: EXECUTION / BRANCH / DELIVERABLES ==================== */}
         {focusTab === "context" && (
           <div className="divide-y divide-rule text-caption">
+            <section className="py-4">
+              <NodeExecutionSection
+                snapshot={snapshot}
+                node={node}
+                currentMemberId={currentMemberId}
+                deviceSettings={deviceSettings}
+                onUpdateDeviceSettings={onUpdateDeviceSettings}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            </section>
+
             <section className="py-5">
               <h3 className="mb-1.5 text-section font-semibold text-ink">为什么是这个状态</h3>
               <ul className="list-inside list-disc space-y-1 text-body text-ink-2">
@@ -2399,7 +2242,7 @@ export function RightInspector({
                 ? `在 ${node.title} 下拆子项，@ 指派成员`
                 : composerMode === "request"
                   ? "输入请求，@ 提及成员或小组"
-                  : "写评论，@ 提及成员或小组"
+                  : "发表评论（仅讨论，不触发指派）"
             }
             className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
@@ -2413,6 +2256,23 @@ export function RightInspector({
           </button>
         </div>
       </div>
+
+      {confirmState && (
+        <ConfirmDialog
+          open
+          title={confirmState.title}
+          description={confirmState.description}
+          confirmLabel={confirmState.confirmLabel}
+          danger={confirmState.danger}
+          busy={busy}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={async () => {
+            const fn = confirmState.onConfirm;
+            setConfirmState(null);
+            await fn();
+          }}
+        />
+      )}
     </aside>
   );
 }

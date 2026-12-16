@@ -80,6 +80,7 @@ export interface SavedAccountProfile {
   workspaceRole: WorkspaceRole;
   githubLogin?: string;
   sessionToken: string;
+  expired?: boolean;
   authMode: "strict" | "demo";
   addedAt: string;
 }
@@ -91,6 +92,8 @@ export type AutonomyLevel =
 
 export type AgentKind =
   | "codex"
+  | "claude_code"
+  | "cursor"
   | "antigravity"
   | "workbuddy"
   | "openclaw"
@@ -207,6 +210,9 @@ export interface DerivedNodeState {
   status: InferredNodeStatus;
   isManualOverride: boolean;
   reasons: string[];
+  hasUnmetDependencies?: boolean;
+  waitingOnPredecessorsOnly?: boolean;
+  unmetDependencyIds?: string[];
   openRequestIds: string[];
   openElicitationIds: string[];
   pendingOwnerDraftCount: number;
@@ -387,6 +393,70 @@ export interface WebhookDeliveryLog {
   createdAt: string;
 }
 
+export type AgentExecutionStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type AgentExecutionMode = "engineering_worktree" | "general_task";
+
+export interface AgentExecutionRun {
+  id: string;
+  projectId: string;
+  nodeId: string;
+  memberId: string;
+  agentId?: string;
+  agentKind: AgentKind;
+  mode: AgentExecutionMode;
+  status: AgentExecutionStatus;
+  prompt: string;
+  repoPath?: string;
+  branch?: string;
+  worktreePath?: string;
+  runnerCli?: string;
+  logTail: string;
+  summary?: string;
+  error?: string;
+  prUrl?: string;
+  artifactId?: string;
+  startedAt: string;
+  finishedAt?: string;
+  updatedAt: string;
+}
+
+export interface ExecutionRunnerInfo {
+  id: string;
+  label: string;
+  installed: boolean;
+  binaryPath: string;
+}
+
+export interface ExecutionStartResponse {
+  runId: string;
+  runner: string;
+  mode: string;
+  branch?: string | null;
+  worktreePath?: string | null;
+  workingDir: string;
+}
+
+export interface ExecutionFinishEvent {
+  runId: string;
+  ok: boolean;
+  exitCode?: number;
+  branch?: string | null;
+  worktreePath?: string | null;
+  repoName?: string | null;
+  changedFiles?: string[];
+  latestCommit?: string;
+  outputText?: string;
+  deliverablePath?: string | null;
+  deliverableContent?: string | null;
+  error?: string | null;
+}
+
 export interface ProjectSnapshot {
   workspace?: Workspace;
   project: Project;
@@ -401,6 +471,7 @@ export interface ProjectSnapshot {
   conflicts: FileConflictAdvisory[];
   recentWebhooks: WebhookDeliveryLog[];
   recentAuditLogs: McpAuditLogEntry[];
+  agentRuns?: AgentExecutionRun[];
 }
 
 export interface DetectedLocalAgent {
@@ -471,5 +542,30 @@ export interface WorkflowFilterState {
   priority: PriorityLevel | "P0_P1" | "all";
   timeRange: "all" | "today" | "7d" | "stale_48h";
   track: ProjectTrack | "all";
-  onlyMine: boolean;
+  /** How filtered-out nodes appear on canvas: dim (preserves upstream/downstream context) or hide. */
+  unmatchedDisplay?: "dim" | "hide";
+}
+
+export interface NotificationPrefs {
+  desktopEnabled: boolean;
+  requests: boolean;
+  elicitations: boolean;
+  drafts: boolean;
+  conflicts: boolean;
+  dndEnabled: boolean;
+  dndStart: string;
+  dndEnd: string;
+}
+
+export interface DeviceSettingsV2 {
+  version: 2;
+  repoPath: string;
+  autoWatchEnabled: boolean;
+  autoWatchTargetNodeId: string;
+  tier1Enabled: boolean;
+  tier1ApiBase: string;
+  tier1Model: string;
+  tier1HasKeychainKey: boolean;
+  preferredRunner: "auto" | "codex" | "claude";
+  notifications: NotificationPrefs;
 }

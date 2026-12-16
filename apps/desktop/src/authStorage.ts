@@ -1,16 +1,19 @@
-import type { AuthenticatedUser, SavedAccountProfile } from "./types";
+import type { AuthenticatedUser, DeviceSettingsV2, SavedAccountProfile } from "./types";
 
 const PROFILES_KEY = "rossy_saved_profiles_v1";
 const ACTIVE_PROFILE_KEY = "rossy_active_profile_id_v1";
 const SERVER_URL_KEY = "rossy_server_url";
+const DEVICE_SETTINGS_KEY = "rossy_device_settings_v2";
 const KEYCHAIN_PLACEHOLDER = "__keychain__";
 
 /**
- * F12: In Tauri desktop runtime, real user session tokens are kept in macOS Keychain
- * (`dev.rossy.desktop`) and hydrated into this in-memory map at startup, while `localStorage`
- * stores only non-secret profile metadata + `__keychain__` placeholder.
+ * F12 + B-12 fix: In Tauri desktop runtime on macOS, session tokens are kept in macOS Keychain
+ * (`dev.rossy.desktop`) and hydrated into `keychainTokenCache`. Only profiles that are
+ * *confirmed* saved in Keychain (`keychainBackedIds`) are written with `__keychain__` in
+ * `localStorage`, so non-macOS fallbacks never get clobbered on subsequent `saveProfiles` calls.
  */
 const keychainTokenCache = new Map<string, string>();
+const keychainBackedIds = new Set<string>();
 
 function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -69,6 +72,7 @@ export async function hydrateKeychainTokens(): Promise<void> {
         value: p.sessionToken,
       });
       if (saved) {
+        keychainBackedIds.add(p.id);
         nextProfiles.push({ ...p, sessionToken: KEYCHAIN_PLACEHOLDER });
         migrated = true;
       } else {
@@ -77,6 +81,7 @@ export async function hydrateKeychainTokens(): Promise<void> {
     } else if (p.sessionToken === KEYCHAIN_PLACEHOLDER) {
       const token = await invokeKeychain<string | null>("load_secret_token", { key: kKey });
       if (token) {
+        keychainBackedIds.add(p.id);
         keychainTokenCache.set(p.id, token);
       }
       nextProfiles.push(p);
@@ -87,6 +92,20 @@ export async function hydrateKeychainTokens(): Promise<void> {
 
   if (migrated) {
     localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+  }
+
+  // Migrate legacy plaintext Tier-1 API key out of localStorage into macOS Keychain.
+  const legacyKey = localStorage.getItem("rossy_tier1_api_key")?.trim();
+  if (legacyKey) {
+    const saved = await invokeKeychain<boolean>("save_secret_token", {
+      key: "tier1_api_key",
+      value: legacyKey,
+    });
+    if (saved) {
+      localStorage.removeItem("rossy_tier1_api_key");
+      const ds = loadDeviceSettings();
+      saveDeviceSettings({ ...ds, tier1HasKeychainKey: true });
+    }
   }
 }
 
@@ -119,7 +138,12 @@ export function listSavedProfiles(): SavedAccountProfile[] {
 
 function saveProfiles(profiles: SavedAccountProfile[]): void {
   const sanitized = profiles.map((p) => {
-    if (isTauriEnv() && p.sessionToken && p.sessionToken !== KEYCHAIN_PLACEHOLDER) {
+    if (
+      isTauriEnv() &&
+      keychainBackedIds.has(p.id) &&
+      p.sessionToken &&
+      p.sessionToken !== KEYCHAIN_PLACEHOLDER
+    ) {
       keychainTokenCache.set(p.id, p.sessionToken);
       return { ...p, sessionToken: KEYCHAIN_PLACEHOLDER };
     }
@@ -194,29 +218,146 @@ export function upsertSavedProfile(
     workspaceRole: user.member.workspaceRole ?? "member",
     ...(user.member.githubLogin ? { githubLogin: user.member.githubLogin } : {}),
     sessionToken,
+    expired: false,
     authMode: user.authMode,
     addedAt: new Date().toISOString(),
   };
   const existing = listSavedProfiles().filter((p) => p.id !== id);
+  // Save plaintext first until Keychain confirms persistence (B-12: avoids losing token on non-macOS).
+  saveProfiles([profile, ...existing]);
   if (isTauriEnv()) {
     keychainTokenCache.set(id, sessionToken);
     void invokeKeychain<boolean>("save_secret_token", {
       key: keychainKeyForProfile(id),
       value: sessionToken,
     }).then((ok) => {
-      // Fallback: if Keychain is unavailable on this host, keep the token in localStorage.
-      if (!ok) {
-        const raw = readRawProfiles().map((p) =>
-          p.id === id ? { ...p, sessionToken } : p,
-        );
-        localStorage.setItem(PROFILES_KEY, JSON.stringify(raw));
+      if (ok) {
+        keychainBackedIds.add(id);
+        saveProfiles(listSavedProfiles());
       }
     });
   }
-  saveProfiles([profile, ...existing]);
   setActiveProfileId(id);
   localStorage.setItem(SERVER_URL_KEY, cleanUrl);
   return profile;
+}
+
+export function markProfileExpired(profileId: string, expired = true): SavedAccountProfile[] {
+  const profiles = listSavedProfiles().map((p) =>
+    p.id === profileId ? { ...p, expired, ...(expired ? { sessionToken: "" } : {}) } : p,
+  );
+  if (expired) {
+    keychainTokenCache.delete(profileId);
+    keychainBackedIds.delete(profileId);
+    if (isTauriEnv()) {
+      void invokeKeychain<boolean>("delete_secret_token", {
+        key: keychainKeyForProfile(profileId),
+      });
+    }
+  }
+  saveProfiles(profiles);
+  return listSavedProfiles();
+}
+
+export async function saveSecretValue(key: string, value: string): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  const ok = await invokeKeychain<boolean>("save_secret_token", { key, value });
+  return Boolean(ok);
+}
+
+export async function loadSecretValue(key: string): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  return invokeKeychain<string | null>("load_secret_token", { key });
+}
+
+export async function deleteSecretValue(key: string): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  const ok = await invokeKeychain<boolean>("delete_secret_token", { key });
+  return Boolean(ok);
+}
+
+export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
+  version: 2,
+  repoPath: "",
+  autoWatchEnabled: false,
+  autoWatchTargetNodeId: "",
+  tier1Enabled: true,
+  tier1ApiBase: "",
+  tier1Model: "gpt-4o-mini",
+  tier1HasKeychainKey: false,
+  preferredRunner: "auto",
+  notifications: {
+    desktopEnabled: true,
+    requests: true,
+    elicitations: true,
+    drafts: true,
+    conflicts: true,
+    dndEnabled: false,
+    dndStart: "22:00",
+    dndEnd: "09:00",
+  },
+};
+
+export function loadDeviceSettings(): DeviceSettingsV2 {
+  if (typeof window === "undefined") return { ...DEFAULT_DEVICE_SETTINGS };
+  try {
+    const raw = localStorage.getItem(DEVICE_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DeviceSettingsV2>;
+      return {
+        ...DEFAULT_DEVICE_SETTINGS,
+        ...parsed,
+        version: 2,
+        notifications: {
+          ...DEFAULT_DEVICE_SETTINGS.notifications,
+          ...(parsed.notifications ?? {}),
+        },
+      };
+    }
+  } catch {
+    // fall through to migration
+  }
+
+  // One-time migration from legacy fragmented localStorage keys
+  let legacyRepoPath = localStorage.getItem("rossy_last_repo_path") ?? "";
+  let legacyAutoWatchEnabled = false;
+  let legacyAutoWatchTargetNodeId = "";
+  try {
+    const aw = localStorage.getItem("rossy_auto_watch_v1");
+    if (aw) {
+      const parsed = JSON.parse(aw) as {
+        enabled?: boolean;
+        repoPath?: string;
+        targetNodeId?: string;
+      };
+      legacyAutoWatchEnabled = Boolean(parsed.enabled);
+      if (parsed.repoPath) legacyRepoPath = parsed.repoPath;
+      if (parsed.targetNodeId) legacyAutoWatchTargetNodeId = parsed.targetNodeId;
+    }
+  } catch {
+    // ignore malformed legacy state
+  }
+
+  const migrated: DeviceSettingsV2 = {
+    ...DEFAULT_DEVICE_SETTINGS,
+    repoPath: legacyRepoPath,
+    autoWatchEnabled: legacyAutoWatchEnabled,
+    autoWatchTargetNodeId: legacyAutoWatchTargetNodeId,
+    tier1Enabled: localStorage.getItem("rossy_tier1_enabled") !== "false",
+    tier1ApiBase: localStorage.getItem("rossy_tier1_api_base") ?? "",
+    tier1Model: localStorage.getItem("rossy_tier1_model") || "gpt-4o-mini",
+  };
+  saveDeviceSettings(migrated);
+  return migrated;
+}
+
+export function saveDeviceSettings(next: DeviceSettingsV2): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(DEVICE_SETTINGS_KEY, JSON.stringify({ ...next, version: 2 }));
+  } catch {
+    // ignore quota errors
+  }
 }
 
 export function updateProfileMemberMetadata(

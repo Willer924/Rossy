@@ -56,6 +56,8 @@ export type AutonomyLevel =
 
 export type AgentKind =
   | "codex"
+  | "claude_code"
+  | "cursor"
   | "antigravity"
   | "workbuddy"
   | "openclaw"
@@ -171,6 +173,12 @@ export interface WorkNode {
   autonomyOverride?: AutonomyLevel;
   artifactRefs: ArtifactRef[];
   manualStatusOverride?: ManualStatusOverride;
+  /** Optional external issue/doc link so Rossy can sync cleanly with Linear/GitHub/Feishu. */
+  externalRef?: {
+    provider: "linear" | "github" | "feishu" | "custom";
+    id: string;
+    url?: string;
+  };
   threadVersion: number;
   createdAt: string;
   updatedAt: string;
@@ -413,6 +421,39 @@ export interface FileConflictAdvisory {
   severity: "warning" | "high";
 }
 
+export type AgentExecutionStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type AgentExecutionMode = "engineering_worktree" | "general_task";
+
+export interface AgentExecutionRun {
+  id: string;
+  projectId: string;
+  nodeId: string;
+  memberId: string;
+  agentId?: string;
+  agentKind: AgentKind;
+  mode: AgentExecutionMode;
+  status: AgentExecutionStatus;
+  prompt: string;
+  repoPath?: string;
+  branch?: string;
+  worktreePath?: string;
+  runnerCli?: string;
+  logTail: string;
+  summary?: string;
+  error?: string;
+  prUrl?: string;
+  artifactId?: string;
+  startedAt: string;
+  finishedAt?: string;
+  updatedAt: string;
+}
+
 export type RossyWebhookEventType =
   | "request.created"
   | "elicitation.opened"
@@ -421,7 +462,9 @@ export type RossyWebhookEventType =
   | "draft.approved"
   | "reply.published"
   | "worktree.conflict_detected"
-  | "github.pr_synced";
+  | "github.pr_synced"
+  | "run.started"
+  | "run.finished";
 
 export interface RossyWebhookEvent<TPayload = Record<string, unknown>> {
   eventId: string;

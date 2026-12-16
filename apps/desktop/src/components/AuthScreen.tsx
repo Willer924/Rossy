@@ -279,7 +279,12 @@ export function AuthScreen({
               <input
                 id="rossy-server-url"
                 value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
+                onChange={(e) => {
+                  setServerUrl(e.target.value);
+                  // B-15 fix: clear stale probe result immediately when user edits server URL
+                  setStatus(null);
+                  setServerError(null);
+                }}
                 placeholder="https://rossy.yourteam.com"
                 className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none focus:border-ink"
               />

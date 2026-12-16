@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,6 +17,7 @@ use tauri_plugin_notification::NotificationExt;
 
 static WORKTREE_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static GH_CLI_CACHE: OnceLock<Mutex<Option<(Instant, GitHubCliStatus)>>> = OnceLock::new();
+static ACTIVE_EXECUTION_PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
 const GH_CACHE_TTL: Duration = Duration::from_secs(300);
 const KEYCHAIN_SERVICE: &str = "dev.rossy.desktop";
 
@@ -151,12 +154,12 @@ fn resolve_binary(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn rossy_workspace_root() -> PathBuf {
-    // Resolve monorepo root cleanly whether running via `tauri dev` or bundled binary.
+fn rossy_workspace_root() -> Option<PathBuf> {
+    // Resolve monorepo root cleanly only from explicit env or valid dev checkout; never hardcode developer paths.
     if let Ok(env_root) = std::env::var("ROSSY_ROOT") {
         let p = PathBuf::from(env_root);
         if p.exists() {
-            return p;
+            return Some(p);
         }
     }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -166,10 +169,10 @@ fn rossy_workspace_root() -> PathBuf {
         .and_then(|p| p.parent())
     {
         if root.join("packages").join("mcp-server").exists() {
-            return root.to_path_buf();
+            return Some(root.to_path_buf());
         }
     }
-    PathBuf::from("/Users/willer/special/Rossy")
+    None
 }
 
 fn file_contains(path: &Path, needle: &str) -> bool {
@@ -192,6 +195,20 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
     let codex_cfg = home.join(".codex").join("config.toml");
     let codex_skill = home
         .join(".codex")
+        .join("skills")
+        .join("rossy-collab")
+        .join("SKILL.md");
+
+    let claude_cfg = home.join(".claude.json");
+    let claude_skill = home
+        .join(".claude")
+        .join("skills")
+        .join("rossy-collab")
+        .join("SKILL.md");
+
+    let cursor_cfg = home.join(".cursor").join("mcp.json");
+    let cursor_skill = home
+        .join(".cursor")
         .join("skills")
         .join("rossy-collab")
         .join("SKILL.md");
@@ -222,24 +239,40 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
         .join("rossy-collab")
         .join("SKILL.md");
 
-    let lg_template = root
-        .join("connectors")
-        .join("langgraph")
-        .join("rossy_langgraph_agent.py");
-    let lg_env = root
-        .join("connectors")
-        .join("langgraph")
-        .join(".env.rossy");
+    let lg_dir = root
+        .as_ref()
+        .map(|r| r.join("connectors").join("langgraph"))
+        .unwrap_or_else(|| home.join(".rossy").join("langgraph"));
+    let lg_template = lg_dir.join("rossy_langgraph_agent.py");
+    let lg_env = lg_dir.join(".env.rossy");
 
     vec![
         DetectedLocalAgent {
             kind: "codex".into(),
             display_name: "OpenAI Codex CLI".into(),
-            installed: home.join(".codex").exists(),
+            installed: home.join(".codex").exists() || resolve_binary("codex").exists(),
             rossy_configured: file_contains(&codex_cfg, "mcp_servers.rossy"),
             config_path: codex_cfg.display().to_string(),
             skill_path: codex_skill.display().to_string(),
-            note: "研发主力 · 支持 MCP + codex exec 无头初筛".into(),
+            note: "支持 MCP 与本机 headless 执行闭环".into(),
+        },
+        DetectedLocalAgent {
+            kind: "claude_code".into(),
+            display_name: "Claude Code".into(),
+            installed: home.join(".claude").exists() || resolve_binary("claude").exists(),
+            rossy_configured: file_contains(&claude_cfg, "\"rossy\"") || claude_skill.exists(),
+            config_path: claude_cfg.display().to_string(),
+            skill_path: claude_skill.display().to_string(),
+            note: "支持 MCP 与本机 headless 执行闭环".into(),
+        },
+        DetectedLocalAgent {
+            kind: "cursor".into(),
+            display_name: "Cursor".into(),
+            installed: home.join(".cursor").exists(),
+            rossy_configured: file_contains(&cursor_cfg, "\"rossy\"") || cursor_skill.exists(),
+            config_path: cursor_cfg.display().to_string(),
+            skill_path: cursor_skill.display().to_string(),
+            note: "原生 MCP 接入 IDE 研发流".into(),
         },
         DetectedLocalAgent {
             kind: "antigravity".into(),
@@ -257,7 +290,7 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
             rossy_configured: file_contains(&wb_cfg, "\"rossy\""),
             config_path: wb_cfg.display().to_string(),
             skill_path: wb_skill.display().to_string(),
-            note: "非研发办公与文档交付强项 · 原生 MCP 连接器".into(),
+            note: "非研发办公与文档交付 · 原生 MCP".into(),
         },
         DetectedLocalAgent {
             kind: "openclaw".into(),
@@ -266,16 +299,16 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
             rossy_configured: oc_cfg.exists() || oc_skill.exists(),
             config_path: oc_cfg.display().to_string(),
             skill_path: oc_skill.display().to_string(),
-            note: "24h 在线私人助理 · Streamable HTTP MCP + Webhook".into(),
+            note: "常驻私人助理 · Streamable HTTP MCP + Webhook".into(),
         },
         DetectedLocalAgent {
             kind: "langgraph".into(),
             display_name: "LangGraph (私人编排)".into(),
-            installed: lg_template.exists(),
+            installed: lg_template.exists() || lg_env.exists(),
             rossy_configured: lg_env.exists(),
             config_path: lg_env.display().to_string(),
             skill_path: lg_template.display().to_string(),
-            note: "代码级高可控状态机 · MCP Client + HITL Checkpoint".into(),
+            note: "自定义状态机 · MCP Client + Webhook".into(),
         },
     ]
 }
@@ -299,19 +332,22 @@ fn resolve_mcp_cli_path(app: &AppHandle) -> PathBuf {
             return bundled_flat;
         }
     }
-    let root = rossy_workspace_root();
-    let dist_cli = root
-        .join("packages")
-        .join("mcp-server")
-        .join("dist")
-        .join("rossy-mcp.mjs");
-    if dist_cli.exists() {
-        return dist_cli;
+    if let Some(root) = rossy_workspace_root() {
+        let dist_cli = root
+            .join("packages")
+            .join("mcp-server")
+            .join("dist")
+            .join("rossy-mcp.mjs");
+        if dist_cli.exists() {
+            return dist_cli;
+        }
+        return root
+            .join("packages")
+            .join("mcp-server")
+            .join("src")
+            .join("index.ts");
     }
-    root.join("packages")
-        .join("mcp-server")
-        .join("src")
-        .join("index.ts")
+    PathBuf::from("rossy-mcp.mjs")
 }
 
 fn copy_rossy_skill(app: &AppHandle, dest: &Path) -> Result<(), String> {
@@ -320,13 +356,14 @@ fn copy_rossy_skill(app: &AppHandle, dest: &Path) -> Result<(), String> {
         candidates.push(res_dir.join("resources").join("SKILL.md"));
         candidates.push(res_dir.join("SKILL.md"));
     }
-    let root = rossy_workspace_root();
-    candidates.push(
-        root.join("packages")
-            .join("skill")
-            .join("rossy-collab")
-            .join("SKILL.md"),
-    );
+    if let Some(root) = rossy_workspace_root() {
+        candidates.push(
+            root.join("packages")
+                .join("skill")
+                .join("rossy-collab")
+                .join("SKILL.md"),
+        );
+    }
 
     let src = candidates
         .into_iter()
@@ -475,6 +512,34 @@ fn install_agent_bridge_sync(
                 cfg_path.display()
             ))
         }
+        "claude_code" => {
+            let cfg_path = home.join(".claude.json");
+            merge_json_mcp_server(&cfg_path, &mcp_entry, &server_url, &agent_id, &agent_token)?;
+            let skill_dest = home
+                .join(".claude")
+                .join("skills")
+                .join("rossy-collab")
+                .join("SKILL.md");
+            copy_rossy_skill(&app, &skill_dest)?;
+            Ok(format!(
+                "已将 Rossy MCP 与 Skill 写入 Claude Code（{}）",
+                cfg_path.display()
+            ))
+        }
+        "cursor" => {
+            let cfg_path = home.join(".cursor").join("mcp.json");
+            merge_json_mcp_server(&cfg_path, &mcp_entry, &server_url, &agent_id, &agent_token)?;
+            let skill_dest = home
+                .join(".cursor")
+                .join("skills")
+                .join("rossy-collab")
+                .join("SKILL.md");
+            copy_rossy_skill(&app, &skill_dest)?;
+            Ok(format!(
+                "已将 Rossy MCP 与 Skill 写入 Cursor（{}）",
+                cfg_path.display()
+            ))
+        }
         "antigravity" => {
             let cfg_path = home
                 .join(".gemini")
@@ -533,16 +598,19 @@ fn install_agent_bridge_sync(
         }
         "langgraph" => {
             let env_path = root
-                .join("connectors")
-                .join("langgraph")
-                .join(".env.rossy");
+                .as_ref()
+                .map(|r| r.join("connectors").join("langgraph").join(".env.rossy"))
+                .unwrap_or_else(|| home.join(".rossy").join("langgraph").join(".env.rossy"));
+            if let Some(parent) = env_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
             let content = format!(
                 "ROSSY_SERVER_URL={}\nROSSY_AGENT_ID={}\nROSSY_AGENT_TOKEN={}\n",
                 server_url, agent_id, agent_token
             );
             fs::write(&env_path, content).map_err(|e| e.to_string())?;
             Ok(format!(
-                "已为 LangGraph 模板写入鉴权配置（{}）",
+                "已为 LangGraph 写入鉴权配置（{}）",
                 env_path.display()
             ))
         }
@@ -653,7 +721,8 @@ async fn start_local_sync_server() -> Result<String, String> {
 }
 
 fn start_local_sync_server_sync() -> Result<String, String> {
-    let root = rossy_workspace_root();
+    let root = rossy_workspace_root()
+        .ok_or_else(|| "当前为独立安装包，未找到本机源码仓库；请连接团队服务器或设置 ROSSY_ROOT".to_string())?;
     let launcher = root.join("start-rossy.command");
     if launcher.exists() {
         let output = Command::new("/bin/bash")
@@ -988,7 +1057,7 @@ fn run_tier1_triage_heuristic(
             verdict: "unsure".into(),
             confidence: 0.62,
             reason: format!(
-                "命中单个关键词「{}」（{}），建议统一澄清确认",
+                "命中单个关键词 {}（{}），建议确认分工",
                 hits[0], member_summary
             ),
             engine: "local_fast_manifest".into(),
@@ -1103,6 +1172,35 @@ fn try_tier1_llm_triage(
     })
 }
 
+fn load_secret_token_sync(key: &str) -> Result<Option<String>, String> {
+    let account = sanitize_secret_key(key)?;
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/security")
+            .args([
+                "find-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                &account,
+                "-w",
+            ])
+            .output()
+            .map_err(|e| format!("读取 macOS 钥匙串失败：{}", e))?;
+        if out.status.success() {
+            let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(if token.is_empty() { None } else { Some(token) })
+        } else {
+            Ok(None)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = account;
+        Ok(None)
+    }
+}
+
 #[tauri::command]
 async fn run_tier1_triage(
     request_text: String,
@@ -1113,10 +1211,18 @@ async fn run_tier1_triage(
     api_key: Option<String>,
 ) -> Tier1TriageResult {
     tauri::async_runtime::spawn_blocking(move || {
+        let effective_key = api_key
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| load_secret_token_sync("tier1_api_key").ok().flatten());
         if let (Some(base), Some(mdl)) = (api_base_url.as_deref(), model.as_deref()) {
-            if let Some(llm_res) =
-                try_tier1_llm_triage(&request_text, &member_summary, &keywords, base, mdl, api_key.as_deref())
-            {
+            if let Some(llm_res) = try_tier1_llm_triage(
+                &request_text,
+                &member_summary,
+                &keywords,
+                base,
+                mdl,
+                effective_key.as_deref(),
+            ) {
                 return llm_res;
             }
         }
@@ -1126,9 +1232,432 @@ async fn run_tier1_triage(
     .unwrap_or_else(|_| Tier1TriageResult {
         verdict: "unsure".into(),
         confidence: 0.5,
-        reason: "Tier-1 后台初筛未完成，交由统一澄清".into(),
+        reason: "初筛未完成，交由分工确认".into(),
         engine: "local_fast_manifest".into(),
     })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionRunnerInfo {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+    pub binary_path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionStartResponse {
+    pub run_id: String,
+    pub runner: String,
+    pub mode: String,
+    pub branch: Option<String>,
+    pub worktree_path: Option<String>,
+    pub working_dir: String,
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    let collapsed: String = trimmed
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if collapsed.is_empty() {
+        "task".to_string()
+    } else {
+        collapsed.chars().take(28).collect()
+    }
+}
+
+fn register_active_pid(run_id: &str, pid: u32) {
+    let map = ACTIVE_EXECUTION_PIDS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(run_id.to_string(), pid);
+    }
+}
+
+fn unregister_active_pid(run_id: &str) {
+    if let Some(map) = ACTIVE_EXECUTION_PIDS.get() {
+        if let Ok(mut guard) = map.lock() {
+            guard.remove(run_id);
+        }
+    }
+}
+
+fn is_binary_available(name: &str) -> (bool, String) {
+    let resolved = resolve_binary(name);
+    if resolved.exists() {
+        return (true, resolved.display().to_string());
+    }
+    let check = Command::new("/usr/bin/which").arg(name).output().ok();
+    if let Some(o) = check {
+        if o.status.success() {
+            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !p.is_empty() {
+                return (true, p);
+            }
+        }
+    }
+    (false, String::new())
+}
+
+#[tauri::command]
+async fn detect_execution_runners() -> Vec<ExecutionRunnerInfo> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (has_codex, codex_path) = is_binary_available("codex");
+        let (has_claude, claude_path) = is_binary_available("claude");
+        let (has_git, git_path) = is_binary_available("git");
+        let (has_gh, gh_path) = is_binary_available("gh");
+        vec![
+            ExecutionRunnerInfo {
+                id: "codex".into(),
+                label: "Codex CLI (codex exec)".into(),
+                installed: has_codex,
+                binary_path: codex_path,
+            },
+            ExecutionRunnerInfo {
+                id: "claude".into(),
+                label: "Claude Code (claude -p)".into(),
+                installed: has_claude,
+                binary_path: claude_path,
+            },
+            ExecutionRunnerInfo {
+                id: "git".into(),
+                label: "Git Worktree".into(),
+                installed: has_git,
+                binary_path: git_path,
+            },
+            ExecutionRunnerInfo {
+                id: "gh".into(),
+                label: "GitHub CLI".into(),
+                installed: has_gh,
+                binary_path: gh_path,
+            },
+        ]
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn ensure_worktree_excluded(repo_root: &Path) {
+    let exclude = repo_root.join(".git").join("info").join("exclude");
+    if exclude.exists() {
+        if let Ok(content) = fs::read_to_string(&exclude) {
+            if !content.contains(".rossy-worktrees") {
+                let mut next = content;
+                if !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                next.push_str(".rossy-worktrees/\n");
+                let _ = fs::write(&exclude, next);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn start_agent_execution(
+    app: AppHandle,
+    run_id: String,
+    mode: String,
+    runner: String,
+    prompt: String,
+    repo_path: Option<String>,
+    node_slug: Option<String>,
+) -> Result<ExecutionStartResponse, String> {
+    let clean_run_id = sanitize_secret_key(&run_id)?;
+    let slug = sanitize_slug(node_slug.as_deref().unwrap_or("task"));
+    let short_id: String = clean_run_id
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+
+    let (chosen_runner, runner_bin) = match runner.as_str() {
+        "claude" | "claude_code" => {
+            let (ok, p) = is_binary_available("claude");
+            if !ok {
+                return Err("未检测到本机 Claude Code CLI（claude），请先安装或改选 Codex CLI".into());
+            }
+            ("claude".to_string(), p)
+        }
+        "codex" => {
+            let (ok, p) = is_binary_available("codex");
+            if !ok {
+                return Err("未检测到本机 Codex CLI（codex），请先安装或改选 Claude Code".into());
+            }
+            ("codex".to_string(), p)
+        }
+        _ => {
+            let (has_codex, codex_p) = is_binary_available("codex");
+            if has_codex {
+                ("codex".to_string(), codex_p)
+            } else {
+                let (has_claude, claude_p) = is_binary_available("claude");
+                if has_claude {
+                    ("claude".to_string(), claude_p)
+                } else {
+                    return Err("本机未检测到 codex 或 claude CLI，无法拉起本地执行".into());
+                }
+            }
+        }
+    };
+
+    let (work_dir, branch_opt, worktree_opt, repo_name_opt) = if mode == "engineering_worktree" {
+        let raw_repo = repo_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "研发模式需要先填写本机 Git 仓库绝对路径".to_string())?;
+        let canonical_repo = validate_git_repo_path(raw_repo)?;
+        ensure_worktree_excluded(&canonical_repo);
+        let wt_parent = canonical_repo.join(".rossy-worktrees");
+        fs::create_dir_all(&wt_parent).map_err(|e| format!("无法创建 worktree 目录：{}", e))?;
+        let branch_name = format!("rossy/{}-{}", slug, short_id);
+        let wt_dir = wt_parent.join(format!("{}-{}", slug, short_id));
+        if !wt_dir.exists() {
+            let out = Command::new("git")
+                .args([
+                    "-C",
+                    &canonical_repo.to_string_lossy(),
+                    "worktree",
+                    "add",
+                    "-b",
+                    &branch_name,
+                    &wt_dir.to_string_lossy(),
+                    "HEAD",
+                ])
+                .output()
+                .map_err(|e| format!("执行 git worktree add 失败：{}", e))?;
+            if !out.status.success() {
+                let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(format!("创建隔离分支失败：{}", err_msg));
+            }
+        }
+        let repo_name = canonical_repo
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("local-repo")
+            .to_string();
+        (
+            wt_dir.clone(),
+            Some(branch_name),
+            Some(wt_dir.display().to_string()),
+            Some(repo_name),
+        )
+    } else {
+        let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        let run_dir = home
+            .join(".rossy")
+            .join("runs")
+            .join(format!("{}-{}", slug, short_id));
+        fs::create_dir_all(&run_dir).map_err(|e| format!("创建任务工作目录失败：{}", e))?;
+        (run_dir, None, None, None)
+    };
+
+    let response = ExecutionStartResponse {
+        run_id: clean_run_id.clone(),
+        runner: chosen_runner.clone(),
+        mode: mode.clone(),
+        branch: branch_opt.clone(),
+        worktree_path: worktree_opt.clone(),
+        working_dir: work_dir.display().to_string(),
+    };
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let full_prompt = if mode == "general_task" {
+            format!(
+                "{}\n\n请将最终交付文档（Markdown 格式）写入当前目录的 deliverable.md，并在输出末尾给出简洁的完成摘要。",
+                prompt
+            )
+        } else {
+            prompt
+        };
+
+        let mut cmd = Command::new(&runner_bin);
+        if chosen_runner == "codex" {
+            cmd.args(["exec", "--skip-git-repo-check", &full_prompt]);
+        } else {
+            cmd.args(["-p", &full_prompt]);
+        }
+        cmd.current_dir(&work_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let _ = app_clone.emit(
+            "rossy://run-log",
+            json!({
+                "runId": clean_run_id,
+                "chunk": format!("[rossy] 已在 {} 启动 {} 执行任务…\n", work_dir.display(), chosen_runner)
+            }),
+        );
+
+        let spawned = cmd.spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = app_clone.emit(
+                    "rossy://run-finished",
+                    json!({
+                        "runId": clean_run_id,
+                        "ok": false,
+                        "error": format!("启动执行进程失败：{}", e),
+                        "branch": branch_opt,
+                        "worktreePath": worktree_opt,
+                        "repoName": repo_name_opt
+                    }),
+                );
+                return;
+            }
+        };
+
+        register_active_pid(&clean_run_id, child.id());
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let mut collected = String::new();
+
+        let app_err = app_clone.clone();
+        let run_id_err = clean_run_id.clone();
+        let err_handle = std::thread::spawn(move || {
+            let mut err_buf = String::new();
+            if let Some(se) = stderr {
+                let reader = BufReader::new(se);
+                for line in reader.lines().map_while(Result::ok) {
+                    err_buf.push_str(&line);
+                    err_buf.push('\n');
+                    let _ = app_err.emit(
+                        "rossy://run-log",
+                        json!({ "runId": run_id_err, "chunk": format!("{}\n", line) }),
+                    );
+                }
+            }
+            err_buf
+        });
+
+        if let Some(so) = stdout {
+            let reader = BufReader::new(so);
+            for line in reader.lines().map_while(Result::ok) {
+                collected.push_str(&line);
+                collected.push('\n');
+                let _ = app_clone.emit(
+                    "rossy://run-log",
+                    json!({ "runId": clean_run_id, "chunk": format!("{}\n", line) }),
+                );
+            }
+        }
+
+        let stderr_text = err_handle.join().unwrap_or_default();
+        let status = child.wait();
+        unregister_active_pid(&clean_run_id);
+
+        let (ok, exit_code) = match status {
+            Ok(s) => (s.success(), s.code().unwrap_or(-1)),
+            Err(_) => (false, -1),
+        };
+
+        // Scan worktree changes if engineering mode
+        let mut changed_files: Vec<String> = Vec::new();
+        let mut latest_commit = String::new();
+        if mode == "engineering_worktree" {
+            if let Ok(st_out) = Command::new("git")
+                .args(["-C", &work_dir.to_string_lossy(), "status", "--porcelain"])
+                .output()
+            {
+                changed_files = String::from_utf8_lossy(&st_out.stdout)
+                    .lines()
+                    .filter_map(|l| if l.len() > 3 { Some(l[3..].trim().to_string()) } else { None })
+                    .collect();
+            }
+            if let Ok(c_out) = Command::new("git")
+                .args(["-C", &work_dir.to_string_lossy(), "log", "-1", "--oneline"])
+                .output()
+            {
+                latest_commit = String::from_utf8_lossy(&c_out.stdout).trim().to_string();
+            }
+        }
+
+        // For non-dev track, ensure deliverable.md exists if agent only printed markdown to stdout
+        let mut deliverable_path: Option<String> = None;
+        let mut deliverable_content: Option<String> = None;
+        if mode == "general_task" {
+            let deliv = work_dir.join("deliverable.md");
+            if deliv.exists() {
+                if let Ok(text) = fs::read_to_string(&deliv) {
+                    deliverable_path = Some(deliv.display().to_string());
+                    deliverable_content = Some(text.chars().take(32000).collect());
+                }
+            } else if ok && !collected.trim().is_empty() {
+                let _ = fs::write(&deliv, &collected);
+                deliverable_path = Some(deliv.display().to_string());
+                deliverable_content = Some(collected.chars().take(32000).collect());
+            }
+        }
+
+        let summary_tail: String = collected
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let _ = app_clone.emit(
+            "rossy://run-finished",
+            json!({
+                "runId": clean_run_id,
+                "ok": ok,
+                "exitCode": exit_code,
+                "branch": branch_opt,
+                "worktreePath": worktree_opt,
+                "repoName": repo_name_opt,
+                "changedFiles": changed_files,
+                "latestCommit": latest_commit,
+                "outputText": summary_tail,
+                "deliverablePath": deliverable_path,
+                "deliverableContent": deliverable_content,
+                "error": if ok { Value::Null } else { Value::String(stderr_text.chars().take(600).collect()) }
+            }),
+        );
+    });
+
+    Ok(response)
+}
+
+#[tauri::command]
+fn cancel_agent_execution(run_id: String) -> Result<bool, String> {
+    let clean_run_id = sanitize_secret_key(&run_id)?;
+    let pid_opt = ACTIVE_EXECUTION_PIDS
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|mut g| g.remove(&clean_run_id)));
+    if let Some(pid) = pid_opt {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("/bin/kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -1169,35 +1698,9 @@ async fn save_secret_token(key: String, value: String) -> Result<bool, String> {
 #[tauri::command]
 async fn load_secret_token(key: String) -> Result<Option<String>, String> {
     let account = sanitize_secret_key(&key)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "macos")]
-        {
-            let out = Command::new("/usr/bin/security")
-                .args([
-                    "find-generic-password",
-                    "-s",
-                    KEYCHAIN_SERVICE,
-                    "-a",
-                    &account,
-                    "-w",
-                ])
-                .output()
-                .map_err(|e| format!("读取 macOS 钥匙串失败：{}", e))?;
-            if out.status.success() {
-                let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Ok(if token.is_empty() { None } else { Some(token) })
-            } else {
-                Ok(None)
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = account;
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || load_secret_token_sync(&account))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1252,14 +1755,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "打开 Rossy 协作中枢", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "打开 Rossy", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出 Rossy", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Rossy · 多人 × 多异构 Agent 协作中枢")
+                .tooltip("Rossy")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
@@ -1284,17 +1787,18 @@ pub fn run() {
 
             let _tray = tray_builder.build(app)?;
 
-            // Auto-ensure local Rossy Sync Server is running and up to date on app launch.
-            let root = rossy_workspace_root();
-            let launcher = root.join("start-rossy.command");
-            if launcher.exists() {
-                std::thread::spawn(move || {
-                    let _ = Command::new("/bin/bash")
-                        .arg(&launcher)
-                        .arg("--server-only")
-                        .current_dir(&root)
-                        .output();
-                });
+            // Auto-ensure local Rossy Sync Server is running and up to date when running from a dev checkout.
+            if let Some(root) = rossy_workspace_root() {
+                let launcher = root.join("start-rossy.command");
+                if launcher.exists() {
+                    std::thread::spawn(move || {
+                        let _ = Command::new("/bin/bash")
+                            .arg(&launcher)
+                            .arg("--server-only")
+                            .current_dir(&root)
+                            .output();
+                    });
+                }
             }
 
             // Pre-warm gh CLI status cache in background so opening "分支和冲突" is instantaneous.
@@ -1316,6 +1820,9 @@ pub fn run() {
             detect_github_cli,
             scan_local_github_prs,
             run_tier1_triage,
+            detect_execution_runners,
+            start_agent_execution,
+            cancel_agent_execution,
             save_secret_token,
             load_secret_token,
             delete_secret_token,

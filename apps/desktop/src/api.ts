@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import type {
+  AgentExecutionMode,
+  AgentExecutionRun,
+  AgentExecutionStatus,
   AgentKind,
   AgentScope,
   ArtifactRef,
@@ -8,6 +11,9 @@ import type {
   AuthStatusResponse,
   AutonomyLevel,
   DetectedLocalAgent,
+  ExecutionFinishEvent,
+  ExecutionRunnerInfo,
+  ExecutionStartResponse,
   GitHubCliStatus,
   GitHubPrInfo,
   GroupColor,
@@ -216,6 +222,20 @@ export const rossyApi = {
       { method: "PATCH", body: JSON.stringify(patch) },
     ),
 
+  updateProjectSettings: (
+    projectId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      defaultTrack?: ProjectTrack;
+      maxAutoHops?: number;
+    },
+  ) =>
+    apiJson<{ project: Project }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+
   // ---- Project Peer Collaboration Groups ----
   createGroup: (
     projectId: string,
@@ -391,7 +411,7 @@ export const rossyApi = {
     nodeId: string;
     memberIds: string[];
     actorMemberId: string;
-    mode: "assign" | "claim" | "triage";
+    mode: "assign" | "claim" | "takeover" | "triage";
   }) =>
     apiJson<{ node: { id: string; title: string }; triageOutcome?: { decision: string; reason?: string } }>(
       `/api/v1/nodes/${encodeURIComponent(input.nodeId)}/assign`,
@@ -445,6 +465,97 @@ export const rossyApi = {
   autoLayoutProject: (projectId: string) =>
     apiJson(`/api/v1/projects/${encodeURIComponent(projectId)}/auto-layout`, {
       method: "POST",
+    }),
+
+  batchUpdateNodePositions: (
+    projectId: string,
+    positions: Array<{ nodeId: string; posX: number; posY: number }>,
+  ) =>
+    apiJson(`/api/v1/projects/${encodeURIComponent(projectId)}/positions`, {
+      method: "POST",
+      body: JSON.stringify({ positions }),
+    }),
+
+  addNodeDependency: (nodeId: string, dependsOnNodeId: string) =>
+    apiJson(`/api/v1/nodes/${encodeURIComponent(nodeId)}/dependencies`, {
+      method: "POST",
+      body: JSON.stringify({ dependsOnNodeId }),
+    }),
+
+  removeNodeDependency: (nodeId: string, depNodeId: string) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/dependencies/${encodeURIComponent(depNodeId)}`,
+      { method: "DELETE" },
+    ),
+
+  resolveRequest: (input: {
+    requestId: string;
+    actorMemberId: string;
+    replyBody?: string;
+    marksNodeComplete?: boolean;
+  }) =>
+    apiJson(
+      `/api/v1/requests/${encodeURIComponent(input.requestId)}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          actorMemberId: input.actorMemberId,
+          ...(input.replyBody !== undefined ? { replyBody: input.replyBody } : {}),
+          ...(input.marksNodeComplete ? { marksNodeComplete: true } : {}),
+        }),
+      },
+      input.actorMemberId,
+    ),
+
+  createAgentRun: (
+    nodeId: string,
+    input: {
+      memberId: string;
+      agentId?: string;
+      agentKind: AgentKind;
+      mode: AgentExecutionMode;
+      prompt: string;
+      repoPath?: string;
+      branch?: string;
+      worktreePath?: string;
+      runnerCli?: string;
+    },
+  ) =>
+    apiJson<{ run: AgentExecutionRun }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/runs`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      input.memberId,
+    ),
+
+  updateAgentRun: (
+    runId: string,
+    patch: {
+      status?: AgentExecutionStatus;
+      branch?: string;
+      worktreePath?: string;
+      runnerCli?: string;
+      logTail?: string;
+      summary?: string;
+      error?: string;
+      prUrl?: string;
+      artifactId?: string;
+    },
+  ) =>
+    apiJson<{ run: AgentExecutionRun }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  issueSseTicket: (projectId: string) =>
+    apiJson<{ ticket: string; expiresInSeconds: number }>("/api/v1/events/ticket", {
+      method: "POST",
+      body: JSON.stringify({ projectId }),
     }),
 
   submitOwnershipVote: (input: {
@@ -687,31 +798,12 @@ export function subscribeRossyEvents(
     onError?: (closed: boolean) => void;
   } = {},
 ): () => void {
-  const token = getActiveSessionToken();
-  const qs = new URLSearchParams({ projectId });
-  if (token) {
-    qs.set("token", token);
-  } else {
-    qs.set("memberId", memberId);
-  }
-  const url = `${getServerUrl()}/api/v1/events?${qs.toString()}`;
-  const es = new EventSource(url);
+  let closed = false;
+  let es: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let openedOnce = false;
   let disconnectedSinceOpen = false;
-  const markOpen = () => {
-    // Native 'open' and the server's 'connected' hello both land here; only report once per connection.
-    if (openedOnce && !disconnectedSinceOpen) return;
-    const isReconnect = openedOnce;
-    openedOnce = true;
-    disconnectedSinceOpen = false;
-    hooks.onOpen?.(isReconnect);
-  };
-  es.addEventListener("open", markOpen);
-  es.addEventListener("connected", markOpen);
-  es.addEventListener("error", () => {
-    disconnectedSinceOpen = true;
-    hooks.onError?.(es.readyState === EventSource.CLOSED);
-  });
+
   const events = [
     "snapshot.changed",
     "request.created",
@@ -719,17 +811,76 @@ export function subscribeRossyEvents(
     "draft.created",
     "worktree.conflict_detected",
   ];
-  for (const ev of events) {
-    es.addEventListener(ev, (msg) => {
+
+  const connect = async () => {
+    if (closed) return;
+    const qs = new URLSearchParams({ projectId });
+    const token = getActiveSessionToken();
+    if (token) {
       try {
-        const parsed = JSON.parse((msg as MessageEvent).data) as Record<string, unknown>;
-        onEvent(ev, parsed);
+        // Security: exchange session token for a 60s single-use SSE ticket so long-lived
+        // session tokens never appear in URLs or reverse-proxy access logs.
+        const issued = await rossyApi.issueSseTicket(projectId);
+        if (closed) return;
+        qs.set("ticket", issued.ticket);
       } catch {
-        onEvent(ev, {});
+        if (closed) return;
+        disconnectedSinceOpen = true;
+        hooks.onError?.(false);
+        reconnectTimer = setTimeout(() => void connect(), 2500);
+        return;
       }
+    } else {
+      qs.set("memberId", memberId);
+    }
+
+    const url = `${getServerUrl()}/api/v1/events?${qs.toString()}`;
+    const source = new EventSource(url);
+    es = source;
+
+    const markOpen = () => {
+      if (closed || es !== source) return;
+      if (openedOnce && !disconnectedSinceOpen) return;
+      const isReconnect = openedOnce;
+      openedOnce = true;
+      disconnectedSinceOpen = false;
+      hooks.onOpen?.(isReconnect);
+    };
+    source.addEventListener("open", markOpen);
+    source.addEventListener("connected", markOpen);
+    source.addEventListener("error", () => {
+      if (closed || es !== source) return;
+      disconnectedSinceOpen = true;
+      // Since SSE tickets are single-use, always close and obtain a fresh ticket on reconnect.
+      source.close();
+      es = null;
+      hooks.onError?.(false);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => void connect(), 2200);
     });
-  }
-  return () => es.close();
+    for (const ev of events) {
+      source.addEventListener(ev, (msg) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse((msg as MessageEvent).data) as Record<string, unknown>;
+          onEvent(ev, parsed);
+        } catch {
+          onEvent(ev, {});
+        }
+      });
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (es) {
+      es.close();
+      es = null;
+    }
+  };
 }
 
 // ---- Tauri Native IPC Helpers ----
@@ -805,6 +956,49 @@ export const nativeBridge = {
         }
       });
       return unlisten;
+    } catch {
+      return () => {};
+    }
+  },
+
+  detectExecutionRunners: () =>
+    safeTauriInvoke<ExecutionRunnerInfo[]>("detect_execution_runners"),
+
+  startAgentExecution: (input: {
+    runId: string;
+    mode: AgentExecutionMode;
+    runner: string;
+    prompt: string;
+    repoPath?: string;
+    nodeSlug?: string;
+  }) => safeTauriInvoke<ExecutionStartResponse>("start_agent_execution", input),
+
+  cancelAgentExecution: (runId: string) =>
+    safeTauriInvoke<boolean>("cancel_agent_execution", { runId }),
+
+  listenRunLog: async (
+    handler: (ev: { runId: string; chunk: string }) => void,
+  ): Promise<() => void> => {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      return await listen<{ runId: string; chunk: string }>("rossy://run-log", (e) => {
+        if (e.payload?.runId) handler(e.payload);
+      });
+    } catch {
+      return () => {};
+    }
+  },
+
+  listenRunFinished: async (
+    handler: (ev: ExecutionFinishEvent) => void,
+  ): Promise<() => void> => {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      return await listen<ExecutionFinishEvent>("rossy://run-finished", (e) => {
+        if (e.payload?.runId) handler(e.payload);
+      });
     } catch {
       return () => {};
     }
