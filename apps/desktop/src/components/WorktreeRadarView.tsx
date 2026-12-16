@@ -1,12 +1,13 @@
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   GitPullRequest,
   RefreshCw,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
-import type { FileConflictAdvisory, GitHubCliStatus, ProjectSnapshot } from "../types";
+import type { FileConflictAdvisory, GitHubCliStatus, ProjectSnapshot, ThreadItem } from "../types";
 import { IdentityDot } from "./Identity";
 import { AgentPill } from "./StatusBadge";
 
@@ -15,11 +16,13 @@ const REPO_PATH_STORAGE_KEY = "rossy_last_repo_path";
 export function WorktreeRadarView({
   snapshot,
   currentMemberId,
+  onOpenNode,
   onRefresh,
   onToast,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
+  onOpenNode: (nodeId: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -38,6 +41,7 @@ export function WorktreeRadarView({
   }, [snapshot.nodes, targetNodeId, defaultTargetNodeId]);
   const [scanning, setScanning] = useState(false);
   const [syncingGithub, setSyncingGithub] = useState(false);
+  const [raisingKey, setRaisingKey] = useState<string | null>(null);
   const [ghStatus, setGhStatus] = useState<GitHubCliStatus | null>(null);
 
   useEffect(() => {
@@ -138,10 +142,30 @@ export function WorktreeRadarView({
     }
   }
 
+  function findActiveConflictRequest(conflict: FileConflictAdvisory): ThreadItem | undefined {
+    const participantNodeIds = new Set(conflict.participants.map((p) => p.nodeId));
+    const matches = snapshot.threadItems.filter(
+      (ti) =>
+        ti.kind === "request" &&
+        ti.request?.status !== "resolved" &&
+        participantNodeIds.has(ti.nodeId) &&
+        ti.body.includes(conflict.filePath),
+    );
+    return matches.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  }
+
   async function handleRaiseConflictRequest(conflict: FileConflictAdvisory) {
+    const conflictKey = `${conflict.repoName}:${conflict.filePath}`;
+    const existing = findActiveConflictRequest(conflict);
+    if (existing) {
+      onOpenNode(existing.nodeId);
+      return;
+    }
     const firstNodeId = conflict.participants[0]?.nodeId;
-    if (!firstNodeId) return;
+    if (!firstNodeId || raisingKey === conflictKey) return;
     const targets = Array.from(new Set(conflict.participants.map((p) => p.memberId)));
+    const targetNames = targets.map((id) => memberName(id)).join("、");
+    setRaisingKey(conflictKey);
     try {
       await rossyApi.createRequest({
         nodeId: firstNodeId,
@@ -153,10 +177,13 @@ export function WorktreeRadarView({
         blocking: conflict.severity === "high",
         acceptanceCriteria: ["明确先合并分支", "消除类型或接口冲突"],
       });
-      onToast("已发出对齐请求");
+      onToast(`已向 ${targetNames} 发出对齐请求，正在打开节点讨论`);
       onRefresh();
+      onOpenNode(firstNodeId);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRaisingKey(null);
     }
   }
 
@@ -189,9 +216,12 @@ export function WorktreeRadarView({
               {snapshot.conflicts.map((c) => {
                 const high = c.severity === "high";
                 const n = distinctMembers(c);
+                const conflictKey = `${c.repoName}:${c.filePath}`;
+                const existingReq = findActiveConflictRequest(c);
+                const isRaising = raisingKey === conflictKey;
                 return (
                   <div
-                    key={`${c.repoName}:${c.filePath}`}
+                    key={conflictKey}
                     className={`rounded-card border bg-surface p-4 ${high ? "border-collide" : "border-rule"}`}
                   >
                     <div
@@ -233,14 +263,36 @@ export function WorktreeRadarView({
                         );
                       })}
                     </ul>
-                    <div className="mt-3.5 flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleRaiseConflictRequest(c)}
-                        className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
-                      >
-                        {n <= 2 ? "约两人对齐" : `约 ${n} 人对齐`}
-                      </button>
+                    <div className="mt-3.5 flex flex-wrap items-center gap-3">
+                      {existingReq ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenNode(existingReq.nodeId)}
+                            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                          >
+                            去讨论
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="inline-flex items-center gap-1.5 text-caption text-done">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            已由 {memberName(existingReq.authorMemberId)} 发起对齐，两位成员及各自的 Agent 均可在收件箱中查看
+                          </span>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isRaising}
+                          onClick={() => void handleRaiseConflictRequest(c)}
+                          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                        >
+                          {isRaising
+                            ? "正在发出…"
+                            : n <= 2
+                              ? "约两人对齐"
+                              : `约 ${n} 人对齐`}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

@@ -747,7 +747,25 @@ export function RightInspector({
       );
     }
 
-    const actionCount = pendingDrafts.length + openElicitations.length + snapshot.conflicts.length;
+    const incomingRequests = snapshot.threadItems
+      .filter(
+        (ti) =>
+          ti.kind === "request" &&
+          ti.request?.status !== "resolved" &&
+          (ti.request?.targetMemberIds ?? []).includes(currentMemberId),
+      )
+      .sort((a, b) => {
+        const aBlock = a.request?.blocking ? 1 : 0;
+        const bBlock = b.request?.blocking ? 1 : 0;
+        if (aBlock !== bBlock) return bBlock - aBlock;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+
+    const actionCount =
+      pendingDrafts.length +
+      openElicitations.length +
+      incomingRequests.length +
+      snapshot.conflicts.length;
 
     return (
       <aside className="flex h-full flex-col border-l border-rule bg-paper">
@@ -876,6 +894,58 @@ export function RightInspector({
                         </button>
                       </div>
                     </div>
+                  );
+                })}
+
+                {incomingRequests.slice(0, 5).map((req) => {
+                  const rn = nodeOf(req.nodeId);
+                  const isConflict = req.body.startsWith("【文件冲突】");
+                  const isBlocking = Boolean(req.request?.blocking);
+                  const otherTargets = (req.request?.targetMemberIds ?? [])
+                    .filter((id) => id !== currentMemberId)
+                    .map((id) => memberName(id));
+                  return (
+                    <button
+                      key={req.id}
+                      type="button"
+                      onClick={() => onSelectNode(req.nodeId)}
+                      className={`block w-full rounded-card border bg-surface p-3.5 text-left hover:bg-paper ${
+                        isBlocking ? "border-collide" : "border-rule"
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2 text-caption">
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-medium ${
+                            isBlocking ? "text-collide" : "text-wait"
+                          }`}
+                        >
+                          {isBlocking ? (
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                          ) : (
+                            <Clock className="h-3.5 w-3.5" />
+                          )}
+                          {isConflict ? "冲突对齐请求" : isBlocking ? "阻塞请求" : "待你回复"}
+                        </span>
+                        <span className="shrink-0 text-ink-3">
+                          {memberName(req.authorMemberId)} 发出
+                        </span>
+                      </div>
+                      <div className="truncate text-body font-medium text-ink">
+                        {rn?.title ?? req.nodeId}
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-body text-ink-2">{req.body}</p>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-caption text-ink-3">
+                        <span>
+                          {otherTargets.length > 0
+                            ? `同时抄送 ${otherTargets.join("、")}`
+                            : formatRelativeTime(req.createdAt)}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-medium text-ink">
+                          去回复
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </span>
+                      </div>
+                    </button>
                   );
                 })}
 

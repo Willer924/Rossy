@@ -1411,7 +1411,10 @@ export class RossyService {
       projectId: node.projectId,
       data: {
         nodeId: node.id,
+        nodeTitle: node.title,
         requestId,
+        authorMemberId: item.authorMemberId,
+        blocking: Boolean(input.blocking),
         body: item.body,
         targetMemberIds: targets,
       },

@@ -387,7 +387,31 @@ export function App() {
             : [];
           const requestId = typeof data.requestId === "string" ? data.requestId : "";
           const bodyText = typeof data.body === "string" ? data.body : "";
+          const authorMemberId =
+            typeof data.authorMemberId === "string" ? data.authorMemberId : "";
+          const isBlocking = data.blocking === true;
           const snap = snapshotRef.current;
+
+          if (targets.includes(memberId) && authorMemberId !== memberId) {
+            const sender =
+              snap?.members.find((m) => m.id === authorMemberId)?.displayName ?? "队友";
+            const isConflictReq = bodyText.startsWith("【文件冲突】");
+            const preview = bodyText.length > 72 ? `${bodyText.slice(0, 72)}…` : bodyText;
+            notify(
+              isConflictReq
+                ? "Rossy：收到文件冲突对齐请求"
+                : isBlocking
+                  ? "Rossy：收到阻塞请求"
+                  : "Rossy：收到新的请求",
+              `${sender}：${preview || "请在「发给我的请求」中查看并回复"}`,
+            );
+            showToast(
+              isConflictReq
+                ? `${sender} 发起了文件冲突对齐请求，可在左侧「发给我的请求」查看`
+                : `收到 ${sender} 发来的新请求`,
+            );
+          }
+
           if (tier1Enabled && targets.length === 0 && requestId && bodyText && snap) {
             const me = snap.members.find((m) => m.id === memberId);
             const myAgent = snap.agents.find((a) => a.ownerMemberId === memberId && !a.revokedAt);
@@ -460,7 +484,7 @@ export function App() {
       if (resubscribeTimer) clearTimeout(resubscribeTimer);
       unsubscribe();
     };
-  }, [activeProfile, activeProjectId, serverOnline, sseEpoch, loadProjectsAndSnapshot]);
+  }, [activeProfile, activeProjectId, serverOnline, sseEpoch, loadProjectsAndSnapshot, showToast]);
 
   const handleSelectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
@@ -729,8 +753,18 @@ export function App() {
     snapshot?.ownerDrafts.filter((d) => d.status === "pending_owner").length ?? 0;
   const openElicitationCount =
     snapshot?.elicitations.filter((e) => e.status === "open").length ?? 0;
+  const myIncomingRequests =
+    snapshot?.threadItems.filter(
+      (ti) =>
+        ti.kind === "request" &&
+        ti.request?.status !== "resolved" &&
+        (ti.request?.targetMemberIds ?? []).includes(currentMemberId),
+    ) ?? [];
+  const incomingRequestCount = myIncomingRequests.length;
+  const hasBlockingIncomingRequest = myIncomingRequests.some((ti) => ti.request?.blocking);
   const conflictCount = snapshot?.conflicts.length ?? 0;
-  const actionNeededTotal = pendingDraftCount + openElicitationCount + conflictCount;
+  const actionNeededTotal =
+    pendingDraftCount + openElicitationCount + incomingRequestCount + conflictCount;
 
   const selectedNode =
     snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
@@ -855,7 +889,29 @@ export function App() {
         {/* Needs you */}
         <h3 className="mb-1 px-2 text-body font-semibold text-ink-2">需要你处理</h3>
         <div className="space-y-0.5">
-          <button type="button" onClick={() => setActiveTab("workflow")} className={sideRow(false)}>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("workflow");
+              setSelectedNodeId(null);
+              setActiveGroupId(null);
+              setInspectorCollapsed(false);
+            }}
+            className={sideRow(false)}
+          >
+            <span>发给我的请求</span>
+            {count(incomingRequestCount, hasBlockingIncomingRequest ? "collide" : "wait")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("workflow");
+              setSelectedNodeId(null);
+              setActiveGroupId(null);
+              setInspectorCollapsed(false);
+            }}
+            className={sideRow(false)}
+          >
             <span>等你回答</span>
             {count(openElicitationCount, "wait")}
           </button>
@@ -1520,6 +1576,11 @@ export function App() {
                 <WorktreeRadarView
                   snapshot={snapshot}
                   currentMemberId={currentMemberId}
+                  onOpenNode={(nodeId) => {
+                    setActiveTab("workflow");
+                    setActiveGroupId(null);
+                    handleSelectNode(nodeId);
+                  }}
                   onRefresh={refreshWorkspace}
                   onToast={showToast}
                 />
