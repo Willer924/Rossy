@@ -20,6 +20,8 @@ import type {
   AgentKind,
   AgentScope,
   AutonomyLevel,
+  CanvasInputMode,
+  DeletedWorkNodeSummary,
   DetectedLocalAgent,
   DeviceSettingsV2,
   ExecutionRunnerInfo,
@@ -36,6 +38,7 @@ import type {
   WorkspaceInvite,
   WorkspaceRole,
 } from "../types";
+import { formatRelativeTime } from "../utils/workflow";
 import { GroupSwatch, IdentityDot } from "./Identity";
 import { ConfirmDialog } from "./ui/Dialog";
 
@@ -81,7 +84,7 @@ const SECTION_META: Array<{
     group: "我的 Agent 与本机",
     label: "本机配置",
     scopeHint: "仅这台电脑生效",
-    keywords: "服务器 地址 仓库 监听 git worktree 初筛 模型 api key 钥匙串 gh cli 执行器",
+    keywords: "服务器 地址 仓库 监听 git worktree 初筛 模型 api key 钥匙串 gh cli 执行器 触控板 鼠标 滚轮 快捷键 手势",
   },
   {
     id: "members_invites",
@@ -102,7 +105,7 @@ const SECTION_META: Array<{
     group: "工作空间与项目",
     label: "项目与 Agent 治理",
     scopeHint: "对当前项目或工作空间生效",
-    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销",
+    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复",
   },
 ];
 
@@ -293,6 +296,26 @@ export function SettingsCenter({
   const [projTrack, setProjTrack] = useState<ProjectTrack>("engineering");
   const [projMaxHops, setProjMaxHops] = useState(2);
   const [savingProject, setSavingProject] = useState(false);
+  const [deletedNodes, setDeletedNodes] = useState<DeletedWorkNodeSummary[]>([]);
+  const [restoringNodeId, setRestoringNodeId] = useState<string | null>(null);
+
+  const loadDeletedNodes = useCallback(async () => {
+    if (!snapshot) {
+      setDeletedNodes([]);
+      return;
+    }
+    try {
+      const res = await rossyApi.listDeletedNodes(snapshot.project.id);
+      setDeletedNodes(res.nodes);
+    } catch {
+      setDeletedNodes([]);
+    }
+  }, [snapshot?.project.id]);
+
+  useEffect(() => {
+    if (!open || section !== "project_governance" || !snapshot) return;
+    void loadDeletedNodes();
+  }, [open, section, snapshot?.project.id, loadDeletedNodes]);
 
   useEffect(() => {
     if (!open || !snapshot) return;
@@ -675,6 +698,7 @@ export function SettingsCenter({
       role="dialog"
       aria-modal="true"
       aria-label="设置中心"
+      data-allow-swipe-nav="true"
       className="fixed inset-0 z-50 flex flex-col bg-paper"
     >
       {/* Top bar */}
@@ -1334,6 +1358,73 @@ export function SettingsCenter({
                     >
                       立即重试连接
                     </button>
+                  </div>
+                </section>
+
+                {/* Trackpad & Mouse Canvas Ergonomics */}
+                <section className="space-y-3 rounded-card border border-rule bg-surface p-4 text-caption">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-section font-semibold text-ink">画布触控板与滚轮</h4>
+                    <span className="text-ink-3">仅这台电脑生效</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: "auto" as CanvasInputMode,
+                          title: "自动检测",
+                          desc: "触控板双指平移，外接滚轮自动切缩放",
+                        },
+                        {
+                          id: "trackpad" as CanvasInputMode,
+                          title: "触控板优先",
+                          desc: "双指二维平移画布，双指捏合缩放",
+                        },
+                        {
+                          id: "mouse" as CanvasInputMode,
+                          title: "鼠标滚轮优先",
+                          desc: "滚轮直接缩放，按住空格拖曳平移",
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (deviceSettings.canvasInputMode ?? "auto") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            onUpdateDeviceSettings({
+                              ...deviceSettings,
+                              canvasInputMode: opt.id,
+                            });
+                            onToast(`画布交互已切换为 ${opt.title}`);
+                          }}
+                          className={`rounded-card border p-2.5 text-left transition-colors ${
+                            active
+                              ? "border-ink bg-sunken"
+                              : "border-rule bg-paper hover:border-rule-strong"
+                          }`}
+                        >
+                          <div className="text-body font-medium text-ink">{opt.title}</div>
+                          <div className="mt-0.5 text-caption text-ink-2">{opt.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-rule pt-2.5 text-caption text-ink-2">
+                    <span>
+                      返回 / 前进：<span className="font-mono text-ink">⌘←</span> /{" "}
+                      <span className="font-mono text-ink">⌘→</span>（非画布区支持双指右滑返回）
+                    </span>
+                    <span>
+                      缩放：<span className="font-mono text-ink">⌘+</span> /{" "}
+                      <span className="font-mono text-ink">⌘-</span> /{" "}
+                      <span className="font-mono text-ink">⌘0</span>
+                    </span>
+                    <span>
+                      删除选中节点：<span className="font-mono text-ink">⌘⌫</span>
+                    </span>
                   </div>
                 </section>
 
@@ -2002,6 +2093,65 @@ export function SettingsCenter({
                       </button>
                     )}
                   </div>
+                </section>
+
+                {/* Recently Deleted Nodes (soft-delete recovery) */}
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-section font-semibold text-ink">
+                      最近删除的节点（{deletedNodes.length}）
+                    </h4>
+                    <span className="text-caption text-ink-3">
+                      恢复后自动接回原上下游依赖与子项
+                    </span>
+                  </div>
+                  {deletedNodes.length === 0 ? (
+                    <div className="rounded-card border border-rule bg-surface px-4 py-4 text-caption text-ink-3">
+                      暂无已删除节点
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
+                      {deletedNodes.map((dn) => (
+                        <div
+                          key={dn.id}
+                          className="flex items-center justify-between gap-3 px-4 py-3 text-body"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-ink">{dn.title}</div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-caption text-ink-3">
+                              <span>{dn.priority}</span>
+                              <span>{dn.track === "engineering" ? "研发" : "非研发"}</span>
+                              <span>删除于 {formatRelativeTime(dn.deletedAt)}</span>
+                              {dn.deletedByMemberId && (
+                                <span>操作人 {memberName(dn.deletedByMemberId)}</span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={restoringNodeId === dn.id}
+                            onClick={async () => {
+                              setRestoringNodeId(dn.id);
+                              try {
+                                await rossyApi.restoreNode(dn.id);
+                                onToast(`已恢复节点 ${dn.title}`);
+                                await loadDeletedNodes();
+                                onRefresh();
+                              } catch (err) {
+                                onToast(err instanceof Error ? err.message : String(err));
+                              } finally {
+                                setRestoringNodeId(null);
+                              }
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {restoringNodeId === dn.id ? "恢复中…" : "恢复"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
 
                 {/* All workspace agents governance */}

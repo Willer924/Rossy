@@ -33,7 +33,6 @@ import {
   setActiveProfileId,
 } from "./authStorage";
 import { AuthScreen } from "./components/AuthScreen";
-import { FloatingAssignTray } from "./components/FloatingAssignTray";
 import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
@@ -42,8 +41,9 @@ import { RightInspector } from "./components/RightInspector";
 import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
 import { WorkflowGraph } from "./components/WorkflowGraph";
 import { WorktreeRadarView } from "./components/WorktreeRadarView";
-import { Dialog } from "./components/ui/Dialog";
+import { ConfirmDialog, Dialog } from "./components/ui/Dialog";
 import { ToastStack, type ToastNotice } from "./components/ui/ToastStack";
+import { useTrackpadSwipeNav } from "./hooks/useTrackpadSwipeNav";
 import { setIdentityOrder } from "./tokens";
 import type {
   DeviceSettingsV2,
@@ -57,7 +57,22 @@ import type {
   WorkflowFilterState,
 } from "./types";
 import { selectInboxSummary } from "./utils/inbox";
-import { GROUP_COLOR_TOKENS, filterSnapshotNodes } from "./utils/workflow";
+import {
+  canNavBack,
+  canNavForward,
+  createNavHistory,
+  isEditableElement,
+  pushNavEntry,
+  stepNavBack,
+  stepNavForward,
+  type NavEntry,
+  type NavHistoryState,
+} from "./utils/navHistory";
+import {
+  GROUP_COLOR_TOKENS,
+  describeNodeDeleteImpact,
+  filterSnapshotNodes,
+} from "./utils/workflow";
 
 const AGENT_KIND_SHORT: Record<string, string> = {
   codex: "Codex",
@@ -161,8 +176,24 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
 
-  // Floating Assign Tray drag state
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  // Delete confirmation & node composer focus nonce
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<EnrichedWorkNode | null>(null);
+  const [deletingNode, setDeletingNode] = useState(false);
+  const [focusComposerNonce, setFocusComposerNonce] = useState(0);
+
+  // In-app Navigation History Stack (supports ⌘←/⌘→, ⌘[/⌘], mouse side buttons, and macOS non-canvas swipe)
+  const [navHistory, setNavHistory] = useState<NavHistoryState>(() =>
+    createNavHistory({
+      tab: initialQuery.view,
+      workflowViewMode: "map",
+      groupId: "all",
+      nodeId: initialQuery.nodeId,
+      settingsSection: initialQuery.settings,
+    }),
+  );
+  const navHistoryRef = useRef(navHistory);
+  navHistoryRef.current = navHistory;
+  const isApplyingNavRef = useRef(false);
 
   // Modals
   const [showNewNodeModal, setShowNewNodeModal] = useState(false);
@@ -198,6 +229,50 @@ export function App() {
 
   const isDrawerInspector = windowWidth < 1260;
   const isCompactNav = sidebarCompact || windowWidth < 1080;
+
+  // Push navigation state transitions into the history stack (skipped during back/forward restoration)
+  useEffect(() => {
+    const entry: NavEntry = {
+      tab: activeTab,
+      workflowViewMode,
+      groupId: filter.groupId,
+      nodeId: selectedNodeId,
+      settingsSection,
+    };
+    if (isApplyingNavRef.current) {
+      isApplyingNavRef.current = false;
+      return;
+    }
+    setNavHistory((prev) => pushNavEntry(prev, entry));
+  }, [activeTab, workflowViewMode, filter.groupId, selectedNodeId, settingsSection]);
+
+  const applyNavEntry = useCallback((entry: NavEntry) => {
+    isApplyingNavRef.current = true;
+    setActiveTab(entry.tab);
+    setWorkflowViewMode(entry.workflowViewMode);
+    setFilter((f) => (f.groupId === entry.groupId ? f : { ...f, groupId: entry.groupId }));
+    setSelectedNodeId(entry.nodeId);
+    setSettingsSection(entry.settingsSection as SettingsSectionId | null);
+    if (entry.nodeId !== null || entry.groupId !== "all") {
+      setInspectorCollapsed(false);
+    }
+  }, []);
+
+  const handleNavBack = useCallback(() => {
+    const { state, entry } = stepNavBack(navHistoryRef.current);
+    if (!entry) return;
+    navHistoryRef.current = state;
+    setNavHistory(state);
+    applyNavEntry(entry);
+  }, [applyNavEntry]);
+
+  const handleNavForward = useCallback(() => {
+    const { state, entry } = stepNavForward(navHistoryRef.current);
+    if (!entry) return;
+    navHistoryRef.current = state;
+    setNavHistory(state);
+    applyNavEntry(entry);
+  }, [applyNavEntry]);
 
   // URL query sync (safe in both Web & Tauri because pathname is never modified)
   useEffect(() => {
@@ -329,9 +404,18 @@ export function App() {
     setSnapshot(null);
     setSelectedNodeId(null);
     setFilter(INITIAL_FILTER);
-    setDraggingNodeId(null);
+    setPendingDeleteNode(null);
     setShowNewNodeModal(false);
     setShowNewGroupModal(false);
+    const freshNav = createNavHistory({
+      tab: "workflow",
+      workflowViewMode: "map",
+      groupId: "all",
+      nodeId: null,
+      settingsSection: null,
+    });
+    navHistoryRef.current = freshNav;
+    setNavHistory(freshNav);
     setServerOnline(true);
     setOfflineFailures(0);
     setRealtimeState("connecting");
@@ -451,8 +535,10 @@ export function App() {
     setExpandAllSubNodes((v) => !v);
   }, []);
 
-  const handleEndAssignDrag = useCallback(() => {
-    setDraggingNodeId(null);
+  const handleFocusNodeComposer = useCallback((nodeId: string) => {
+    setSelectedNodeId(nodeId);
+    setInspectorCollapsed(false);
+    setFocusComposerNonce((n) => n + 1);
   }, []);
 
   const handleCloseNewNodeModal = useCallback(() => {
@@ -484,17 +570,76 @@ export function App() {
     return () => clearTimeout(timer);
   }, [serverOnline, offlineFailures, activeProfile, loadProjectsAndSnapshot]);
 
-  const hasOpenModal = Boolean(
-    settingsSection ||
-      showNewNodeModal ||
+  const hasBlockingDialog = Boolean(
+    showNewNodeModal ||
       showNewProject ||
       showNewGroupModal ||
-      showAddAccountModal,
+      showAddAccountModal ||
+      pendingDeleteNode,
   );
+  const hasOpenModal = Boolean(settingsSection || hasBlockingDialog);
 
-  // Scoped global shortcuts: ⌘K search, ⌘, settings, ⌘\ right inspector, N new node, G+I/W/B nav
+  const canGoBack = canNavBack(navHistory);
+  const canGoForward = canNavForward(navHistory);
+
+  // Non-canvas macOS two-finger horizontal swipe navigation (right = back, left = forward)
+  const swipeIndicator = useTrackpadSwipeNav({
+    enabled: Boolean(activeProfile && !hasBlockingDialog),
+    canGoBack,
+    canGoForward,
+    onBack: handleNavBack,
+    onForward: handleNavForward,
+  });
+
+  // Mouse hardware Back / Forward side buttons (button 3 / button 4)
+  useEffect(() => {
+    const onMouseUp = (e: MouseEvent) => {
+      if (hasBlockingDialog) return;
+      if (e.button === 3) {
+        e.preventDefault();
+        handleNavBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        handleNavForward();
+      }
+    };
+    window.addEventListener("mouseup", onMouseUp);
+    return () => window.removeEventListener("mouseup", onMouseUp);
+  }, [hasBlockingDialog, handleNavBack, handleNavForward]);
+
+  // Scoped global shortcuts: ⌘←/⌘→ (and ⌘[/⌘]) nav, ⌘K search, ⌘, settings, ⌘\ inspector, N new node, G+I/W/B
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const inEditable =
+        isEditableElement(e.target) || isEditableElement(document.activeElement);
+
+      // Primary navigation shortcuts: ⌘← / ⌘→ (macOS) & Alt+← / Alt+→, strictly yielding inside text inputs
+      if (
+        !hasBlockingDialog &&
+        !inEditable &&
+        ((e.metaKey && !e.ctrlKey && !e.altKey) || (e.altKey && !e.metaKey && !e.ctrlKey)) &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      ) {
+        e.preventDefault();
+        if (e.key === "ArrowLeft") handleNavBack();
+        else handleNavForward();
+        return;
+      }
+
+      // Secondary navigation aliases: ⌘[ / ⌘] (or Ctrl+[ / Ctrl+])
+      if (
+        !hasBlockingDialog &&
+        !inEditable &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        (e.key === "[" || e.key === "]")
+      ) {
+        e.preventDefault();
+        if (e.key === "[") handleNavBack();
+        else handleNavForward();
+        return;
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         setSettingsSection((prev) => (prev ? null : "my_agents"));
@@ -513,8 +658,7 @@ export function App() {
         return;
       }
       if (hasOpenModal) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (inEditable) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const k = e.key.toLowerCase();
@@ -546,7 +690,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasOpenModal, activeGroupId]);
+  }, [hasBlockingDialog, hasOpenModal, activeGroupId, handleNavBack, handleNavForward]);
 
   // Realtime SSE + Zero-Touch Silent Tier-1 Triage Daemon + Notification Preferences
   const [sseEpoch, setSseEpoch] = useState(0);
@@ -887,89 +1031,30 @@ export function App() {
     }
   }
 
-  async function handleDropAttachToGroup(groupId: string) {
-    const targetNodeId = draggingNodeId;
-    setDraggingNodeId(null);
-    if (!targetNodeId || !snapshot) return;
-    const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
-    const group = snapshot.groups.find((g) => g.id === groupId);
-    const prevGroups = [...(targetNode?.groupIds ?? [])];
+  async function handleConfirmDeleteNode() {
+    if (!pendingDeleteNode || deletingNode) return;
+    const target = pendingDeleteNode;
+    setDeletingNode(true);
     try {
-      await rossyApi.attachNodeToGroup({
-        nodeId: targetNodeId,
-        groupId,
-        triggerTriage: Boolean(targetNode && targetNode.ownerMemberIds.length === 0),
-      });
-      showToast(`已将 ${targetNode?.title ?? targetNodeId} 加入 ${group?.name ?? groupId}`, {
+      await rossyApi.deleteNode(target.id);
+      setPendingDeleteNode(null);
+      if (selectedNodeId === target.id) {
+        setSelectedNodeId(null);
+      }
+      showToast(`已删除节点 ${target.title}`, {
         label: "撤销",
         onUndo: async () => {
-          await rossyApi.updateNode(targetNodeId, { groupIds: prevGroups });
+          await rossyApi.restoreNode(target.id);
           void loadProjectsAndSnapshot();
+          setSelectedNodeId(target.id);
+          showToast(`已恢复节点 ${target.title}`);
         },
       });
       void loadProjectsAndSnapshot();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleDropAssignToMember(memberId: string) {
-    const targetNodeId = draggingNodeId;
-    setDraggingNodeId(null);
-    if (!targetNodeId || !snapshot) return;
-    const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
-    const member = snapshot.members.find((m) => m.id === memberId);
-    const prevOwners = [...(targetNode?.ownerMemberIds ?? [])];
-    try {
-      await rossyApi.assignNode({
-        nodeId: targetNodeId,
-        memberIds: [memberId],
-        actorMemberId: currentMemberId,
-        mode: "assign",
-      });
-      showToast(
-        `已将 ${targetNode?.title ?? targetNodeId} 转给 ${member?.displayName ?? memberId}`,
-        {
-          label: "撤销",
-          onUndo: async () => {
-            await rossyApi.assignNode({
-              nodeId: targetNodeId,
-              memberIds: prevOwners,
-              actorMemberId: currentMemberId,
-              mode: "assign",
-            });
-            void loadProjectsAndSnapshot();
-          },
-        },
-      );
-      void loadProjectsAndSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleDropSilentTriage() {
-    const targetNodeId = draggingNodeId;
-    setDraggingNodeId(null);
-    if (!targetNodeId || !snapshot) return;
-    const targetNode = snapshot.nodes.find((n) => n.id === targetNodeId);
-    try {
-      const res = await rossyApi.assignNode({
-        nodeId: targetNodeId,
-        memberIds: [],
-        actorMemberId: currentMemberId,
-        mode: "triage",
-      });
-      showToast(
-        res.triageOutcome?.decision === "auto_assigned"
-          ? `已分配：${res.triageOutcome.reason}`
-          : `多名成员可能相关，请在 ${targetNode?.title ?? "该节点"} 确认负责人`,
-      );
-      setSelectedNodeId(targetNodeId);
-      setInspectorCollapsed(false);
-      void loadProjectsAndSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingNode(false);
     }
   }
 
@@ -1050,7 +1135,6 @@ export function App() {
     [snapshot, currentMemberId],
   );
 
-  const draggingNode = snapshot?.nodes.find((n) => n.id === draggingNodeId) ?? null;
   const selectedNode = snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
   const avatarChar = (currentMember?.displayName ?? activeProfile?.displayName ?? "R").slice(-1);
@@ -1224,6 +1308,15 @@ export function App() {
               onChange={(e) => {
                 setSelectedNodeId(null);
                 setFilter(INITIAL_FILTER);
+                const freshNav = createNavHistory({
+                  tab: activeTab,
+                  workflowViewMode,
+                  groupId: "all",
+                  nodeId: null,
+                  settingsSection: null,
+                });
+                navHistoryRef.current = freshNav;
+                setNavHistory(freshNav);
                 void loadProjectsAndSnapshot(e.target.value, currentMemberId);
               }}
               aria-label="切换项目"
@@ -1574,7 +1667,29 @@ export function App() {
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <header className="shrink-0 border-b border-rule bg-paper px-4 pb-2.5 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-baseline gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="inline-flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={!canGoBack}
+                      onClick={handleNavBack}
+                      title="返回上一视图（⌘←）"
+                      aria-label="返回"
+                      className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canGoForward}
+                      onClick={handleNavForward}
+                      title="前进到下一视图（⌘→）"
+                      aria-label="前进"
+                      className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
                   <h1 className="truncate text-display font-semibold text-ink">
                     {activeTab === "workflow"
                       ? snapshot.project.name
@@ -1860,9 +1975,10 @@ export function App() {
                     onSelectGroup={handleSelectGroup}
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
-                    draggingNodeId={draggingNodeId}
-                    onStartAssignDrag={setDraggingNodeId}
-                    onEndAssignDrag={handleEndAssignDrag}
+                    canvasInputMode={deviceSettings.canvasInputMode ?? "auto"}
+                    onOpenFollowUpModal={handleOpenFollowUpModal}
+                    onRequestDeleteNode={setPendingDeleteNode}
+                    onFocusNodeComposer={handleFocusNodeComposer}
                     isVisible={activeTab === "workflow" && workflowViewMode === "map"}
                     hasOpenModal={hasOpenModal}
                   />
@@ -1872,6 +1988,7 @@ export function App() {
                     filteredNodes={filteredNodes}
                     currentMemberId={currentMemberId}
                     onLocateOnMap={(nid) => handleSelectNode(nid)}
+                    onRequestDeleteNode={setPendingDeleteNode}
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
                   />
@@ -1960,6 +2077,8 @@ export function App() {
                   onCollapse={() => setInspectorCollapsed(true)}
                   onRefresh={refreshWorkspace}
                   onOpenFollowUpModal={handleOpenFollowUpModal}
+                  onRequestDeleteNode={setPendingDeleteNode}
+                  focusComposerNonce={focusComposerNonce}
                   onToast={showToast}
                 />
               </div>
@@ -1968,16 +2087,42 @@ export function App() {
         </div>
       )}
 
-      {/* Floating Assign Tray (appears ONLY while dragging a node card's assign grip) */}
-      {snapshot && (
-        <FloatingAssignTray
-          snapshot={snapshot}
-          draggingNode={draggingNode}
-          currentMemberId={currentMemberId}
-          onDropMember={(mid) => void handleDropAssignToMember(mid)}
-          onDropGroup={(gid) => void handleDropAttachToGroup(gid)}
-          onDropTriage={() => void handleDropSilentTriage()}
+      {/* Unified Node Soft-Delete Confirmation Dialog */}
+      {snapshot && pendingDeleteNode && (
+        <ConfirmDialog
+          open
+          title={`删除节点 ${pendingDeleteNode.title}`}
+          description={describeNodeDeleteImpact(snapshot, pendingDeleteNode)}
+          confirmLabel="确认删除"
+          danger
+          busy={deletingNode}
+          onCancel={() => {
+            if (!deletingNode) setPendingDeleteNode(null);
+          }}
+          onConfirm={() => void handleConfirmDeleteNode()}
         />
+      )}
+
+      {/* macOS Trackpad Horizontal Swipe Back / Forward Edge Indicator */}
+      {swipeIndicator && (
+        <div
+          aria-hidden
+          className={`pointer-events-none fixed top-1/2 z-[60] -translate-y-1/2 ${
+            swipeIndicator.direction === "back" ? "left-3" : "right-3"
+          }`}
+          style={{
+            opacity: Math.min(1, 0.25 + swipeIndicator.progress * 0.75),
+            transform: `translateY(-50%) scale(${0.86 + swipeIndicator.progress * 0.14})`,
+          }}
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-rule-strong bg-surface text-ink shadow-pop">
+            {swipeIndicator.direction === "back" ? (
+              <ChevronLeft className="h-5 w-5" />
+            ) : (
+              <ChevronRight className="h-5 w-5" />
+            )}
+          </div>
+        </div>
       )}
 
       {/* Unified Hoisted Node Create Dialog (works from Canvas, List, Inbox, and shortcut N) */}

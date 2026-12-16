@@ -557,6 +557,19 @@ export interface NotificationPrefs {
   dndEnd: string;
 }
 
+export type CanvasInputMode = "auto" | "trackpad" | "mouse";
+
+export interface DeletedWorkNodeSummary {
+  id: string;
+  projectId: string;
+  title: string;
+  track: ProjectTrack;
+  priority: PriorityLevel;
+  ownerMemberIds: string[];
+  deletedAt: string;
+  deletedByMemberId?: string;
+}
+
 export interface DeviceSettingsV2 {
   version: 2;
   repoPath: string;
@@ -567,5 +580,6 @@ export interface DeviceSettingsV2 {
   tier1Model: string;
   tier1HasKeychainKey: boolean;
   preferredRunner: "auto" | "codex" | "claude";
+  canvasInputMode: CanvasInputMode;
   notifications: NotificationPrefs;
 }

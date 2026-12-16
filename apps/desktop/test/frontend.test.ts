@@ -3,7 +3,19 @@ import test from "node:test";
 import type { EnrichedWorkNode, ProjectSnapshot, WorkflowFilterState } from "../src/types.ts";
 import { isElicitationRelevantToMember, selectInboxSummary } from "../src/utils/inbox.ts";
 import {
+  canNavBack,
+  canNavForward,
+  createNavHistory,
+  isEditableElement,
+  pushNavEntry,
+  stepNavBack,
+  stepNavForward,
+  type NavEntry,
+} from "../src/utils/navHistory.ts";
+import {
+  canMemberDeleteNode,
   classifySubNodeVisibility,
+  describeNodeDeleteImpact,
   extractMentionedMemberIds,
   filterSnapshotNodes,
   isWaitingOnPredecessorsOnly,
@@ -238,4 +250,61 @@ test("Predecessor inference, machine-readable waitingOnPredecessorsOnly, and cyc
   );
   assert.equal(suggestions[0]?.nodeId, "n1");
   assert.equal(suggestions[0]?.autoSelect, true);
+});
+
+test("Navigation history stack: deduplicates, steps back/forward, truncates forward branch, and guards editable targets", () => {
+  const e1: NavEntry = { tab: "workflow", workflowViewMode: "map", groupId: "all", nodeId: null, settingsSection: null };
+  const e2: NavEntry = { tab: "workflow", workflowViewMode: "map", groupId: "grp_pay", nodeId: null, settingsSection: null };
+  const e3: NavEntry = { tab: "workflow", workflowViewMode: "map", groupId: "grp_pay", nodeId: "n1", settingsSection: null };
+  const e4: NavEntry = { tab: "inbox", workflowViewMode: "map", groupId: "grp_pay", nodeId: null, settingsSection: null };
+
+  let h = createNavHistory(e1);
+  assert.equal(canNavBack(h), false);
+  assert.equal(canNavForward(h), false);
+
+  h = pushNavEntry(h, e1); // duplicate ignored
+  assert.equal(h.entries.length, 1);
+
+  h = pushNavEntry(h, e2);
+  h = pushNavEntry(h, e3);
+  assert.equal(h.index, 2);
+  assert.equal(canNavBack(h), true);
+
+  const b1 = stepNavBack(h);
+  assert.deepEqual(b1.entry, e2);
+  assert.equal(canNavForward(b1.state), true);
+
+  const f1 = stepNavForward(b1.state);
+  assert.deepEqual(f1.entry, e3);
+
+  const b2 = stepNavBack(f1.state);
+  const branched = pushNavEntry(b2.state, e4);
+  assert.equal(branched.entries.length, 3);
+  assert.equal(canNavForward(branched), false);
+  assert.deepEqual(branched.entries[2], e4);
+
+  assert.equal(isEditableElement({ tagName: "INPUT" } as unknown as EventTarget), true);
+  assert.equal(isEditableElement({ tagName: "TEXTAREA" } as unknown as EventTarget), true);
+  assert.equal(isEditableElement({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget), true);
+  assert.equal(isEditableElement({ tagName: "BUTTON" } as unknown as EventTarget), false);
+});
+
+test("Node delete permission and impact summary mirror backend rules", () => {
+  const nOwned = makeNode({ id: "n1", title: "后端接口", ownerMemberIds: ["m_bob"] });
+  const nDownstream = makeNode({ id: "n2", title: "前端联调", ownerMemberIds: ["m_alice"], dependsOn: ["n1"] });
+  const nChild = makeNode({ id: "n3", title: "子项", ownerMemberIds: ["m_bob"], parentId: "n1" });
+  const nUnowned = makeNode({ id: "n4", title: "空白误建", ownerMemberIds: [] });
+  const snap = makeSnapshot([nOwned, nDownstream, nChild, nUnowned]);
+  snap.members[2]!.workspaceRole = "admin";
+
+  // Bob owns n1 -> allowed; Alice doesn't own n1 and isn't admin -> denied; Chen is admin -> allowed
+  assert.equal(canMemberDeleteNode(snap, nOwned, "m_bob"), true);
+  assert.equal(canMemberDeleteNode(snap, nOwned, "m_alice"), false);
+  assert.equal(canMemberDeleteNode(snap, nOwned, "m_chen"), true);
+  // Any member can delete an unassigned node
+  assert.equal(canMemberDeleteNode(snap, nUnowned, "m_alice"), true);
+
+  const impact = describeNodeDeleteImpact(snap, nOwned);
+  assert.ok(impact.includes("1 条下游依赖"));
+  assert.ok(impact.includes("1 个子项"));
 });

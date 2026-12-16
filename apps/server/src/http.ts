@@ -913,6 +913,15 @@ export function createRossyHttpServer(
         return;
       }
 
+      const deletedNodesMatch = /^\/api\/v1\/projects\/([^/]+)\/deleted-nodes$/.exec(path);
+      if (method === "GET" && deletedNodesMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(deletedNodesMatch[1]!);
+        const nodes = service.listDeletedNodes(auth, projectId);
+        reply(200, { nodes });
+        return;
+      }
+
       const layoutMatch = /^\/api\/v1\/projects\/([^/]+)\/auto-layout$/.exec(path);
       if (method === "POST" && layoutMatch) {
         const auth = resolveAuth(req, service);
@@ -1189,6 +1198,24 @@ export function createRossyHttpServer(
             ? { promotedToCanvas: body.promotedToCanvas }
             : {}),
         });
+        reply(200, { node });
+        return;
+      }
+
+      const deleteNodeMatch = /^\/api\/v1\/nodes\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && deleteNodeMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(deleteNodeMatch[1]!);
+        const result = service.deleteNode(auth, nodeId);
+        reply(200, result);
+        return;
+      }
+
+      const restoreNodeMatch = /^\/api\/v1\/nodes\/([^/]+)\/restore$/.exec(path);
+      if (method === "POST" && restoreNodeMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(restoreNodeMatch[1]!);
+        const node = service.restoreNode(auth, nodeId);
         reply(200, { node });
         return;
       }

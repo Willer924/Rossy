@@ -59,6 +59,28 @@ test("Wave 0: claim appends without overwriting existing owners; takeover replac
     assert.equal(takeoverRes.status, 200);
     const taken = (await takeoverRes.json()) as { node: { ownerMemberIds: string[] } };
     assert.deepEqual(taken.node.ownerMemberIds, ["m_alice"]);
+
+    // Clearing owners produces clean copy instead of trailing empty string
+    const clearRes = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api/assign`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        actorMemberId: "m_alice",
+        memberIds: [],
+        mode: "assign",
+      }),
+    });
+    assert.equal(clearRes.status, 200);
+    const cleared = (await clearRes.json()) as { node: { ownerMemberIds: string[] } };
+    assert.deepEqual(cleared.node.ownerMemberIds, []);
+    const snapRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_alice`,
+    );
+    const snap = (await snapRes.json()) as {
+      threadItems: Array<{ nodeId: string; body: string }>;
+    };
+    const lastClaim = snap.threadItems.filter((i) => i.nodeId === "n_api").slice(-1)[0];
+    assert.ok(lastClaim?.body.includes("清空了"));
   } finally {
     await srv.close();
   }
@@ -290,6 +312,132 @@ test("Wave 1 & 2: project settings update, agent execution runs CRUD, and PR mer
     assert.equal(derived.status, "completed");
     assert.equal(derived.completionPercent, 100);
     assert.ok(derived.reasons[0]?.includes("#42"));
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Node soft-delete & restore: enforces permissions & human-only, detaches deps/children cleanly, eliminates ghost counts, and restores full topology", async () => {
+  const srv = await startDemoServer();
+  try {
+    // 1. Agent token must NEVER be allowed to delete a node (human_only -> 403)
+    const bobAgent = srv.service.store
+      .listAgents()
+      .find((a) => a.ownerMemberId === "m_bob" && !a.revokedAt);
+    assert.ok(bobAgent);
+    const agentDel = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${bobAgent.token}` },
+    });
+    assert.equal(agentDel.status, 403);
+
+    // 2. Non-owner, non-admin member cannot delete someone else's owned node (403)
+    const nonOwnerDel = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api`, {
+      method: "DELETE",
+      headers: { "x-rossy-member-id": "m_alice" },
+    });
+    assert.equal(nonOwnerDel.status, 403);
+
+    // 3. Create a downstream node depending on n_api and a child sub-node mounted under n_api
+    const dsCreate = await fetch(`${srv.baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-rossy-member-id": "m_bob" },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "依赖 n_api 的下游验证节点",
+        description: "测试软删除解绑",
+        track: "engineering",
+        dependsOn: ["n_api"],
+        ownerMemberIds: ["m_bob"],
+      }),
+    });
+    assert.equal(dsCreate.status, 201);
+    const dsId = ((await dsCreate.json()) as { node: { id: string } }).node.id;
+
+    const childCreate = await fetch(`${srv.baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-rossy-member-id": "m_bob" },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "挂在 n_api 下的子项",
+        description: "删除父节点时不能被级联删除",
+        track: "engineering",
+        parentId: "n_api",
+        dependsOn: [],
+        ownerMemberIds: ["m_bob"],
+      }),
+    });
+    assert.equal(childCreate.status, 201);
+    const childId = ((await childCreate.json()) as { node: { id: string } }).node.id;
+
+    // 4. Owner deletes n_api -> succeeds, detaches downstream dep and child cleanly
+    const delRes = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api`, {
+      method: "DELETE",
+      headers: { "x-rossy-member-id": "m_bob" },
+    });
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as {
+      deletedNodeId: string;
+      detachedDownstreamCount: number;
+      detachedChildCount: number;
+    };
+    assert.equal(delBody.deletedNodeId, "n_api");
+    assert.ok(delBody.detachedDownstreamCount >= 1);
+    assert.ok(delBody.detachedChildCount >= 1);
+
+    // 5. Snapshot has zero ghost references to n_api across nodes, threads, drafts, worktrees, conflicts
+    const snapAfterDel = (await (
+      await fetch(`${srv.baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_bob`)
+    ).json()) as {
+      nodes: Array<{ id: string; parentId?: string; dependsOn: string[] }>;
+      threadItems: Array<{ nodeId: string }>;
+      ownerDrafts: Array<{ nodeId: string }>;
+      worktrees: Array<{ nodeId: string }>;
+      conflicts: Array<{ participants: Array<{ nodeId: string }> }>;
+    };
+    assert.ok(!snapAfterDel.nodes.some((n) => n.id === "n_api"));
+    assert.ok(!snapAfterDel.threadItems.some((ti) => ti.nodeId === "n_api"));
+    assert.ok(!snapAfterDel.ownerDrafts.some((d) => d.nodeId === "n_api"));
+    assert.ok(!snapAfterDel.worktrees.some((w) => w.nodeId === "n_api"));
+    assert.ok(
+      !snapAfterDel.conflicts.some((c) => c.participants.some((p) => p.nodeId === "n_api")),
+    );
+    const dsAfterDel = snapAfterDel.nodes.find((n) => n.id === dsId);
+    assert.ok(dsAfterDel && !dsAfterDel.dependsOn.includes("n_api"));
+    const childAfterDel = snapAfterDel.nodes.find((n) => n.id === childId);
+    assert.ok(childAfterDel && !childAfterDel.parentId, "child node must survive as top-level");
+
+    // 6. Deleted nodes list exposes n_api for recovery
+    const trashRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects/proj_rossy_q1/deleted-nodes`,
+      { headers: { "x-rossy-member-id": "m_bob" } },
+    );
+    assert.equal(trashRes.status, 200);
+    const trashBody = (await trashRes.json()) as { nodes: Array<{ id: string }> };
+    assert.ok(trashBody.nodes.some((n) => n.id === "n_api"));
+
+    // 7. Restore n_api -> restores node, downstream dependency, and child parentId
+    const restoreRes = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api/restore`, {
+      method: "POST",
+      headers: { "x-rossy-member-id": "m_bob" },
+    });
+    assert.equal(restoreRes.status, 200);
+
+    const snapAfterRestore = (await (
+      await fetch(`${srv.baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_bob`)
+    ).json()) as {
+      nodes: Array<{ id: string; parentId?: string; dependsOn: string[] }>;
+    };
+    assert.ok(snapAfterRestore.nodes.some((n) => n.id === "n_api"));
+    assert.ok(
+      snapAfterRestore.nodes.find((n) => n.id === dsId)?.dependsOn.includes("n_api"),
+      "downstream dependency must reconnect on restore",
+    );
+    assert.equal(
+      snapAfterRestore.nodes.find((n) => n.id === childId)?.parentId,
+      "n_api",
+      "detached child must reattach on restore",
+    );
   } finally {
     await srv.close();
   }

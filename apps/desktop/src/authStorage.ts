@@ -286,6 +286,7 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
   tier1Model: "gpt-4o-mini",
   tier1HasKeychainKey: false,
   preferredRunner: "auto",
+  canvasInputMode: "auto",
   notifications: {
     desktopEnabled: true,
     requests: true,

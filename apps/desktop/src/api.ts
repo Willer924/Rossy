@@ -407,6 +407,38 @@ export const rossyApi = {
       body: JSON.stringify(patch),
     }),
 
+  deleteNode: (nodeId: string) =>
+    apiJson<{
+      deletedNodeId: string;
+      title: string;
+      detachedDownstreamCount: number;
+      detachedChildCount: number;
+    }>(`/api/v1/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "DELETE",
+    }),
+
+  restoreNode: (nodeId: string) =>
+    apiJson<{ node: { id: string; title: string } }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/restore`,
+      {
+        method: "POST",
+      },
+    ),
+
+  listDeletedNodes: (projectId: string) =>
+    apiJson<{
+      nodes: Array<{
+        id: string;
+        projectId: string;
+        title: string;
+        track: ProjectTrack;
+        priority: PriorityLevel;
+        ownerMemberIds: string[];
+        deletedAt: string;
+        deletedByMemberId?: string;
+      }>;
+    }>(`/api/v1/projects/${encodeURIComponent(projectId)}/deleted-nodes`),
+
   assignNode: (input: {
     nodeId: string;
     memberIds: string[];

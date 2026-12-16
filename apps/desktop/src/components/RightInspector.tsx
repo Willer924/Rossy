@@ -9,9 +9,11 @@ import {
   MapPin,
   PanelRightClose,
   Plus,
+  Trash2,
+  UserPlus,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { rossyApi } from "../api";
 import type {
   AutonomyLevel,
@@ -25,6 +27,7 @@ import type {
 import {
   GROUP_COLOR_TOKENS,
   PRIORITY_ORDER,
+  canMemberDeleteNode,
   classifySubNodeVisibility,
   extractMentionedMemberIds,
   findSimilarNodesLocal,
@@ -34,10 +37,13 @@ import {
   isSharedSubNode,
   isSubNode,
   isWaitingOnPredecessorsOnly,
-  recommendMembersForNodeLocal,
   suggestPredecessorNodes,
   wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
+import {
+  AssigneePickerPopover,
+  type AssigneePickerAnchor,
+} from "./AssigneePickerPopover";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
 import { NodeArtifactsSection } from "./NodeArtifactsSection";
@@ -83,6 +89,8 @@ export function RightInspector({
   onCollapse,
   onRefresh,
   onOpenFollowUpModal,
+  onRequestDeleteNode,
+  focusComposerNonce = 0,
   onToast,
 }: {
   snapshot: ProjectSnapshot;
@@ -100,6 +108,8 @@ export function RightInspector({
   onCollapse: () => void;
   onRefresh: () => void;
   onOpenFollowUpModal?: (node: EnrichedWorkNode) => void;
+  onRequestDeleteNode?: (node: EnrichedWorkNode) => void;
+  focusComposerNonce?: number;
   onToast: (
     msg: string,
     undo?: { label?: string; onUndo: () => void | Promise<void> },
@@ -129,10 +139,21 @@ export function RightInspector({
   const [groupMentionTargets, setGroupMentionTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [showOverrideMenu, setShowOverrideMenu] = useState(false);
-  const [showReassignMenu, setShowReassignMenu] = useState(false);
+  const [assigneeAnchor, setAssigneeAnchor] = useState<AssigneePickerAnchor | null>(null);
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [linkCandidateId, setLinkCandidateId] = useState("");
   const [depCandidateId, setDepCandidateId] = useState("");
+  const composerBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!focusComposerNonce || !node) return;
+    setFocusTab("stream");
+    const timer = setTimeout(() => {
+      const ta = composerBoxRef.current?.querySelector("textarea");
+      ta?.focus();
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [focusComposerNonce, node?.id]);
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -144,12 +165,6 @@ export function RightInspector({
     if (composerMode === "comment") return [];
     return findSimilarNodesLocal(snapshot.nodes, text, node?.id);
   }, [snapshot.nodes, text, composerMode, node?.id]);
-
-  // Smart member recommendations when reassigning this node
-  const nodeRecommendations = useMemo(() => {
-    if (!node) return [];
-    return recommendMembersForNodeLocal(snapshot, node);
-  }, [snapshot, node]);
 
   // Instant 0ms predecessor inference for the Group Quick Composer
   const groupPredecessorSuggestions = useMemo(
@@ -211,56 +226,6 @@ export function RightInspector({
           },
         },
       );
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleTakeoverNode(targetNode: EnrichedWorkNode) {
-    setBusy(true);
-    try {
-      await rossyApi.assignNode({
-        nodeId: targetNode.id,
-        memberIds: [currentMemberId],
-        actorMemberId: currentMemberId,
-        mode: "takeover",
-      });
-      setShowReassignMenu(false);
-      onToast(`已接手 ${targetNode.title}`);
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleReassignNode(targetNode: EnrichedWorkNode, memberId: string) {
-    const prevOwners = [...targetNode.ownerMemberIds];
-    setBusy(true);
-    try {
-      await rossyApi.assignNode({
-        nodeId: targetNode.id,
-        memberIds: [memberId],
-        actorMemberId: currentMemberId,
-        mode: "assign",
-      });
-      setShowReassignMenu(false);
-      onToast(`已转给 ${memberName(memberId)}`, {
-        label: "撤销",
-        onUndo: async () => {
-          await rossyApi.assignNode({
-            nodeId: targetNode.id,
-            memberIds: prevOwners,
-            actorMemberId: currentMemberId,
-            mode: "assign",
-          });
-          onRefresh();
-        },
-      });
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -1210,6 +1175,18 @@ export function RightInspector({
                 </div>
               )}
             </div>
+            {onRequestDeleteNode &&
+              canMemberDeleteNode(snapshot, node, currentMemberId) && (
+                <button
+                  type="button"
+                  onClick={() => onRequestDeleteNode(node)}
+                  title="删除节点（⌘⌫）"
+                  aria-label="删除节点"
+                  className="rounded-btn p-1 text-ink-3 transition-colors hover:bg-collide-soft hover:text-collide"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             <button
               type="button"
               onClick={onCollapse}
@@ -1258,62 +1235,47 @@ export function RightInspector({
             )}
             <button
               type="button"
-              onClick={() => setShowReassignMenu((v) => !v)}
-              aria-expanded={showReassignMenu}
-              title="按匹配度推荐转给他人或接手"
+              data-assignee-trigger="true"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setAssigneeAnchor((prev) =>
+                  prev?.nodeId === node.id ? null : { nodeId: node.id, rect },
+                );
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={assigneeAnchor?.nodeId === node.id}
+              title="按匹配度推荐修改或指派负责人"
               className="rounded-btn border border-rule bg-surface px-2.5 py-0.5 text-body font-medium text-ink hover:bg-sunken"
             >
               转给…
             </button>
-            {showReassignMenu && (
-              <div className="absolute right-0 top-8 z-30 w-64 rounded-card border border-rule bg-surface p-1.5 shadow-pop">
-                {!isMine && node.ownerMemberIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowReassignMenu(false);
-                      setConfirmState({
-                        title: `接手 ${node.title}`,
-                        description: `接手将把负责人替换为本人，并移除原负责人（${node.ownerMemberIds
-                          .map(memberName)
-                          .join("、")}）。如果只想共同参与，请点击“加入负责”。`,
-                        confirmLabel: "确认接手",
-                        onConfirm: () => handleTakeoverNode(node),
-                      });
-                    }}
-                    className="mb-1 flex w-full items-center justify-between rounded-btn border-b border-rule px-2 py-1.5 text-left text-body font-medium text-wait hover:bg-sunken"
-                  >
-                    <span>由我接手（替换原负责人）</span>
-                  </button>
-                )}
-                <div className="mb-1 px-2 pt-1 text-caption text-ink-3">
-                  按匹配度排序，参考工作流和 Agent 上下文
-                </div>
-                {nodeRecommendations.map((rec) => (
-                  <button
-                    key={rec.memberId}
-                    type="button"
-                    onClick={() => void handleReassignNode(node, rec.memberId)}
-                    className="flex w-full items-start gap-2 rounded-btn px-2 py-1.5 text-left hover:bg-sunken"
-                  >
-                    <Avatar memberId={rec.memberId} name={rec.displayName} size={18} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center justify-between text-body">
-                        <span className="font-medium text-ink">{rec.displayName}</span>
-                        <span className="font-mono text-caption text-ink-2">{rec.score}%</span>
-                      </span>
-                      <span className="block truncate text-caption text-ink-2">{rec.reasons[0]}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         </div>
 
         {/* Row 3: meta (owners, priority, track, groups) */}
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-2">
-          <span className="inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            data-assignee-trigger="true"
+            aria-haspopup="dialog"
+            aria-expanded={assigneeAnchor?.nodeId === node.id}
+            title={node.ownerMemberIds.length > 0 ? "点击修改负责人" : "点击指派负责人"}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setAssigneeAnchor((prev) =>
+                prev?.nodeId === node.id ? null : { nodeId: node.id, rect },
+              );
+            }}
+            className={
+              node.ownerMemberIds.length > 0
+                ? "inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-sunken hover:text-ink"
+                : `inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+                    assigneeAnchor?.nodeId === node.id
+                      ? "border-ink bg-hover text-ink"
+                      : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
+                  }`
+            }
+          >
             {node.ownerMemberIds.length > 0 ? (
               node.ownerMemberIds.map((id) => (
                 <span key={id} className="inline-flex items-center gap-1">
@@ -1322,9 +1284,12 @@ export function RightInspector({
                 </span>
               ))
             ) : (
-              <span className="text-ink-3">没人负责</span>
+              <>
+                <UserPlus className="h-3 w-3 shrink-0" />
+                <span>待指派</span>
+              </>
             )}
-          </span>
+          </button>
           <select
             value={node.priority ?? "P2"}
             onChange={(e) => void handleUpdatePriority(e.target.value as PriorityLevel)}
@@ -2221,7 +2186,7 @@ export function RightInspector({
           </div>
         )}
 
-        <div className="flex items-end gap-2">
+        <div ref={composerBoxRef} className="flex items-end gap-2">
           <MentionTextarea
             value={text}
             onChange={setText}
@@ -2256,6 +2221,15 @@ export function RightInspector({
           </button>
         </div>
       </div>
+
+      <AssigneePickerPopover
+        anchor={assigneeAnchor}
+        snapshot={snapshot}
+        currentMemberId={currentMemberId}
+        onClose={() => setAssigneeAnchor(null)}
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
 
       {confirmState && (
         <ConfirmDialog

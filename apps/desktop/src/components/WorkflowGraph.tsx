@@ -3,6 +3,7 @@ import {
   Handle,
   MarkerType,
   MiniMap,
+  PanOnScrollMode,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -18,11 +19,11 @@ import {
   AlertTriangle,
   Clock,
   GitFork,
-  GripVertical,
   HelpCircle,
   Lock,
   Minus,
   Plus,
+  UserPlus,
 } from "lucide-react";
 import {
   useCallback,
@@ -35,18 +36,17 @@ import {
 import { rossyApi } from "../api";
 import type {
   AgentInfo,
+  CanvasInputMode,
   EnrichedWorkNode,
   FileConflictAdvisory,
   Member,
-  NodeGroupVisibility,
-  PriorityLevel,
   ProjectGroup,
   ProjectSnapshot,
-  ProjectTrack,
   WorktreeSnapshot,
 } from "../types";
 import {
   GROUP_COLOR_TOKENS,
+  canMemberDeleteNode,
   classifySubNodeVisibility,
   getAllParentIds,
   getContextNeighborhoodIds,
@@ -55,13 +55,18 @@ import {
   isSharedSubNode,
   isSubNode,
   isWaitingOnPredecessorsOnly,
-  suggestPredecessorNodes,
   wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
 import { COLOR } from "../tokens";
+import {
+  AssigneePickerPopover,
+  type AssigneePickerAnchor,
+} from "./AssigneePickerPopover";
 import { Avatar, GroupSwatch } from "./Identity";
-import { MentionTextarea } from "./MentionTextarea";
-import { PredecessorPicker } from "./PredecessorPicker";
+import {
+  NodeContextMenu,
+  type NodeContextMenuAnchor,
+} from "./NodeContextMenu";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 interface RossyFlowNodeData extends Record<string, unknown> {
@@ -85,14 +90,10 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   worktree?: WorktreeSnapshot;
   conflictFile?: string;
   microChildren: EnrichedWorkNode[];
-  isDropTarget: boolean;
+  assigneePickerOpen: boolean;
   onSelectSubNode: (id: string) => void;
   onSelectGroup: (groupId: string | null) => void;
-  onClaimNode: (id: string) => void;
-  onStartAssignDrag: (id: string) => void;
-  onEndAssignDrag: () => void;
-  onDropMountSubNode: (targetParentId: string) => void;
-  onDragHoverTarget: (targetId: string | null) => void;
+  onToggleAssigneePicker: (id: string, rect: DOMRect) => void;
 }
 
 function statusDotColor(status: EnrichedWorkNode["derivedState"]["status"]): string {
@@ -123,17 +124,14 @@ function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean,
         : "opacity-100";
 }
 
-/** Border treatment: selected = 2px ink outline; drop target = dashed ink-2; unowned = dashed rule. */
+/** Border treatment: selected = 2px ink outline; unowned = dashed rule. */
 function cardFrame({
-  isDropTarget,
   selected,
   unowned,
 }: {
-  isDropTarget: boolean;
   selected: boolean;
   unowned: boolean;
 }) {
-  if (isDropTarget) return "border-2 border-dashed border-ink-2";
   const base = unowned ? "border border-dashed border-rule-strong" : "border border-rule";
   return selected ? `${base} outline-2 -outline-offset-1 outline-ink` : `${base} hover:border-rule-strong`;
 }
@@ -148,97 +146,97 @@ function lensStyle(
     : {};
 }
 
-/** Owner avatars (people filled, agents dashed in their owner's hue) + optional claim. */
+/** Clickable owner avatars (people filled, agents dashed) or a recessed unassigned capsule. */
 function OwnerCluster({
   owners,
   agents,
   currentMemberId,
-  canQuickClaim,
-  onClaim,
+  pickerOpen,
+  compact = false,
+  onTogglePicker,
   showAgents,
 }: {
   owners: Member[];
   agents: AgentInfo[];
   currentMemberId: string;
-  canQuickClaim: boolean;
-  onClaim: () => void;
+  pickerOpen: boolean;
+  compact?: boolean;
+  onTogglePicker: (rect: DOMRect) => void;
   showAgents: boolean;
 }) {
   const people = owners.slice(0, 3);
   const bots = showAgents ? agents.slice(0, 2) : [];
-  return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {canQuickClaim && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClaim();
-          }}
-          className="nodrag rounded-tag border border-rule bg-surface px-2 text-caption font-medium text-ink hover:bg-sunken"
-        >
-          认领
-        </button>
-      )}
-      {(people.length > 0 || bots.length > 0) && (
-        <span className="flex items-center [&>*+*]:-ml-1.5">
-          {people.map((o) => (
-            <span key={o.id} className="rounded-full border-2 border-surface">
-              <Avatar
-                memberId={o.id}
-                name={o.displayName}
-                isMe={o.id === currentMemberId}
-                size={18}
-              />
-            </span>
-          ))}
-          {bots.map((a) => (
-            <span key={a.id} className="rounded-full border-2 border-surface">
-              <Avatar
-                memberId={a.ownerMemberId}
-                name={AGENT_SHORT[a.kind] ?? a.name}
-                title={`${a.name}（Agent）`}
-                agent
-                size={18}
-              />
-            </span>
-          ))}
-          {owners.length > people.length && (
-            <span className="pl-2.5 text-caption text-ink-3">+{owners.length - people.length}</span>
-          )}
-        </span>
-      )}
-    </div>
-  );
-}
 
-function DragGrip({
-  nodeId,
-  onStartAssignDrag,
-  onEndAssignDrag,
-  title,
-}: {
-  nodeId: string;
-  onStartAssignDrag: (id: string) => void;
-  onEndAssignDrag: () => void;
-  title: string;
-}) {
+  if (people.length === 0 && bots.length === 0) {
+    return (
+      <button
+        type="button"
+        data-assignee-trigger="true"
+        aria-haspopup="dialog"
+        aria-expanded={pickerOpen}
+        title="点击指派负责人"
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePicker(e.currentTarget.getBoundingClientRect());
+        }}
+        className={`nodrag nopan inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+          pickerOpen
+            ? "border-ink bg-hover text-ink"
+            : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
+        }`}
+      >
+        <UserPlus className="h-3 w-3 shrink-0" />
+        <span>{compact ? "指派" : "待指派"}</span>
+      </button>
+    );
+  }
+
   return (
-    <span
-      draggable
-      onDragStart={(e) => {
+    <button
+      type="button"
+      data-assignee-trigger="true"
+      aria-haspopup="dialog"
+      aria-expanded={pickerOpen}
+      title="点击修改负责人"
+      onClick={(e) => {
         e.stopPropagation();
-        e.dataTransfer.setData("text/rossy-node-id", nodeId);
-        e.dataTransfer.effectAllowed = "move";
-        onStartAssignDrag(nodeId);
+        onTogglePicker(e.currentTarget.getBoundingClientRect());
       }}
-      onDragEnd={() => onEndAssignDrag()}
-      onClick={(e) => e.stopPropagation()}
-      title={title}
-      className="nodrag inline-flex cursor-grab items-center rounded-tag p-0.5 text-ink-3 opacity-0 hover:bg-sunken hover:text-ink group-hover:opacity-100 active:cursor-grabbing"
+      className={`nodrag nopan inline-flex shrink-0 items-center rounded-full px-1 py-0.5 transition-colors ${
+        pickerOpen
+          ? "bg-sunken ring-1 ring-rule-strong"
+          : "hover:bg-sunken"
+      }`}
     >
-      <GripVertical className="h-3.5 w-3.5" />
-    </span>
+      <span className="flex items-center [&>*+*]:-ml-1.5">
+        {people.map((o) => (
+          <span key={o.id} className="rounded-full border-2 border-surface">
+            <Avatar
+              memberId={o.id}
+              name={o.displayName}
+              isMe={o.id === currentMemberId}
+              size={18}
+            />
+          </span>
+        ))}
+        {bots.map((a) => (
+          <span key={a.id} className="rounded-full border-2 border-surface">
+            <Avatar
+              memberId={a.ownerMemberId}
+              name={AGENT_SHORT[a.kind] ?? a.name}
+              title={`${a.name}（Agent）`}
+              agent
+              size={18}
+            />
+          </span>
+        ))}
+        {owners.length > people.length && (
+          <span className="pl-2 pr-0.5 text-caption text-ink-3">
+            +{owners.length - people.length}
+          </span>
+        )}
+      </span>
+    </button>
   );
 }
 
@@ -300,7 +298,6 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
   const {
     workNode,
     selected,
-    isMine,
     dimmed,
     lensState,
     activeLensColor,
@@ -313,44 +310,24 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     worktree,
     conflictFile,
     microChildren,
-    isDropTarget,
+    assigneePickerOpen,
     onSelectSubNode,
     onSelectGroup,
-    onClaimNode,
-    onStartAssignDrag,
-    onEndAssignDrag,
-    onDropMountSubNode,
-    onDragHoverTarget,
+    onToggleAssigneePicker,
   } = data;
   const { derivedState } = workNode;
 
   const opacityClass = lensOpacity(lensState, dimmed, "opacity-[0.30]");
   const isStale = isNodeStale48h(workNode);
-  const canQuickClaim =
-    !isMine &&
-    (derivedState.status === "unassigned" ||
-      derivedState.status === "needs_clarification" ||
-      owners.length === 0);
   const showMicroList = lodMode === "closeup" || selected;
   const completedMicro = microChildren.filter((c) => c.derivedState.status === "completed").length;
   const bird = lodMode === "bird";
 
   return (
     <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        onDragHoverTarget(workNode.id);
-      }}
-      onDragLeave={() => onDragHoverTarget(null)}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onDragHoverTarget(null);
-        onDropMountSubNode(workNode.id);
-      }}
       style={lensStyle(lensState, activeLensColor, activeLensHalo)}
       className={`group w-[278px] rounded-card bg-surface ${bird ? "p-3.5" : "px-3.5 py-3"} ${cardFrame(
-        { isDropTarget, selected, unowned: owners.length === 0 },
+        { selected, unowned: owners.length === 0 },
       )} ${opacityClass}`}
     >
       <Handle
@@ -374,22 +351,15 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
           isManualOverride={derivedState.isManualOverride}
           waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
         />
-        <div className="flex items-center gap-1">
-          <OwnerCluster
-            owners={owners}
-            agents={agents}
-            currentMemberId={currentMemberId}
-            canQuickClaim={canQuickClaim}
-            onClaim={() => onClaimNode(workNode.id)}
-            showAgents={!bird}
-          />
-          <DragGrip
-            nodeId={workNode.id}
-            onStartAssignDrag={onStartAssignDrag}
-            onEndAssignDrag={onEndAssignDrag}
-            title="拖到左侧成员上可以指派，拖到另一个节点上可以挂在它下面"
-          />
-        </div>
+        <OwnerCluster
+          owners={owners}
+          agents={agents}
+          currentMemberId={currentMemberId}
+          pickerOpen={assigneePickerOpen}
+          compact={bird}
+          onTogglePicker={(rect) => onToggleAssigneePicker(workNode.id, rect)}
+          showAgents={!bird}
+        />
       </div>
 
       {/* Title */}
@@ -558,7 +528,6 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     isShared,
     parentCount,
     selected,
-    isMine,
     dimmed,
     lensState,
     activeLensColor,
@@ -567,38 +536,17 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     owners,
     agents,
     currentMemberId,
-    isDropTarget,
+    assigneePickerOpen,
     onSelectGroup,
-    onClaimNode,
-    onStartAssignDrag,
-    onEndAssignDrag,
-    onDropMountSubNode,
-    onDragHoverTarget,
+    onToggleAssigneePicker,
   } = data;
   const { derivedState } = workNode;
   const opacityClass = lensOpacity(lensState, dimmed, "opacity-[0.28]");
-  const canQuickClaim =
-    !isMine &&
-    (derivedState.status === "unassigned" ||
-      derivedState.status === "needs_clarification" ||
-      owners.length === 0);
 
   return (
     <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        onDragHoverTarget(workNode.id);
-      }}
-      onDragLeave={() => onDragHoverTarget(null)}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onDragHoverTarget(null);
-        onDropMountSubNode(workNode.id);
-      }}
       style={lensStyle(lensState, activeLensColor, activeLensHalo)}
       className={`group w-[220px] rounded-card bg-surface px-3 py-2.5 ${cardFrame({
-        isDropTarget,
         selected,
         unowned: owners.length === 0,
       })} ${opacityClass}`}
@@ -625,22 +573,15 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
           />
         </span>
-        <div className="flex items-center gap-1">
-          <OwnerCluster
-            owners={owners}
-            agents={agents}
-            currentMemberId={currentMemberId}
-            canQuickClaim={canQuickClaim}
-            onClaim={() => onClaimNode(workNode.id)}
-            showAgents={false}
-          />
-          <DragGrip
-            nodeId={workNode.id}
-            onStartAssignDrag={onStartAssignDrag}
-            onEndAssignDrag={onEndAssignDrag}
-            title="拖给成员可以指派，拖到另一个节点上可以同时挂在它下面"
-          />
-        </div>
+        <OwnerCluster
+          owners={owners}
+          agents={agents}
+          currentMemberId={currentMemberId}
+          pickerOpen={assigneePickerOpen}
+          compact
+          onTogglePicker={(rect) => onToggleAssigneePicker(workNode.id, rect)}
+          showAgents={false}
+        />
       </div>
 
       <div className="line-clamp-2 text-body font-semibold text-ink">{workNode.title}</div>
@@ -694,9 +635,10 @@ function SpatialWorkflowCanvas({
   onSelectGroup,
   onRefresh,
   onToast,
-  draggingNodeId,
-  onStartAssignDrag,
-  onEndAssignDrag,
+  canvasInputMode = "auto",
+  onOpenFollowUpModal,
+  onRequestDeleteNode,
+  onFocusNodeComposer,
   unmatchedDisplay = "dim",
   onToggleUnmatchedDisplay,
   isVisible = true,
@@ -717,9 +659,10 @@ function SpatialWorkflowCanvas({
     msg: string,
     undo?: { label?: string; onUndo: () => void | Promise<void> },
   ) => void;
-  draggingNodeId: string | null;
-  onStartAssignDrag: (nodeId: string) => void;
-  onEndAssignDrag: () => void;
+  canvasInputMode?: CanvasInputMode;
+  onOpenFollowUpModal?: (node: EnrichedWorkNode) => void;
+  onRequestDeleteNode: (node: EnrichedWorkNode) => void;
+  onFocusNodeComposer?: (nodeId: string) => void;
   unmatchedDisplay?: "dim" | "hide";
   onToggleUnmatchedDisplay?: () => void;
   isVisible?: boolean;
@@ -727,15 +670,53 @@ function SpatialWorkflowCanvas({
 }) {
   const reactFlow = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastPaneClickAtRef = useRef(0);
   const [canvasWidth, setCanvasWidth] = useState(1000);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<RossyFlowNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [zoom, setZoom] = useState(0.85);
   const lastZoomRef = useRef(0.85);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
+  const [assigneeAnchor, setAssigneeAnchor] = useState<AssigneePickerAnchor | null>(null);
+  const [contextMenuAnchor, setContextMenuAnchor] = useState<NodeContextMenuAnchor | null>(null);
+  const [autoDetectedMouse, setAutoDetectedMouse] = useState(false);
+
+  const useTrackpadPan =
+    canvasInputMode === "trackpad" ||
+    (canvasInputMode === "auto" && !autoDetectedMouse);
+
+  const handleToggleAssigneePicker = useCallback((nodeId: string, rect: DOMRect) => {
+    setContextMenuAnchor(null);
+    setAssigneeAnchor((prev) => (prev?.nodeId === nodeId ? null : { nodeId, rect }));
+  }, []);
+
+  useEffect(() => {
+    if (!isVisible) {
+      setAssigneeAnchor(null);
+      setContextMenuAnchor(null);
+    }
+  }, [isVisible, snapshot.project.id]);
+
+  // Auto-detect stepped mouse wheel vs smooth trackpad scroll inside the canvas
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || canvasInputMode !== "auto") return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (e.deltaMode === 1) {
+        setAutoDetectedMouse(true);
+      } else if (
+        e.deltaMode === 0 &&
+        (Math.abs(e.deltaX) > 0 || (Math.abs(e.deltaY) > 0 && Math.abs(e.deltaY) < 40))
+      ) {
+        setAutoDetectedMouse(false);
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: true, capture: true });
+    return () => el.removeEventListener("wheel", onWheel, true);
+  }, [canvasInputMode]);
 
   // Responsive MiniMap guard: measure available canvas width so zoom controls never overlap MiniMap
   useEffect(() => {
@@ -857,47 +838,6 @@ function SpatialWorkflowCanvas({
       : zoom >= 0.96
         ? "closeup"
         : "standard";
-
-  const handleClaimNode = useCallback(
-    async (nodeId: string) => {
-      try {
-        await rossyApi.assignNode({
-          nodeId,
-          memberIds: [currentMemberId],
-          actorMemberId: currentMemberId,
-          mode: "claim",
-        });
-        const nodeTitle = snapshot.nodes.find((n) => n.id === nodeId)?.title ?? "";
-        onToast(`已认领 ${nodeTitle}`);
-        onRefresh();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [currentMemberId, onRefresh, onToast, snapshot.nodes],
-  );
-
-  const handleDropMountSubNode = useCallback(
-    async (targetParentId: string) => {
-      if (!draggingNodeId || draggingNodeId === targetParentId) return;
-      try {
-        await rossyApi.linkSharedSubNode({
-          targetParentId,
-          subNodeId: draggingNodeId,
-          actorMemberId: currentMemberId,
-        });
-        const srcTitle = snapshot.nodes.find((n) => n.id === draggingNodeId)?.title ?? "";
-        const dstTitle = snapshot.nodes.find((n) => n.id === targetParentId)?.title ?? "";
-        onToast(`已将 ${srcTitle} 关联到 ${dstTitle}`);
-        onEndAssignDrag();
-        onRefresh();
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : String(err));
-        onEndAssignDrag();
-      }
-    },
-    [currentMemberId, draggingNodeId, onEndAssignDrag, onRefresh, onToast, snapshot.nodes],
-  );
 
   // Classify every sub-node into Canvas Satellite vs Parent Micro-Track Strip
   const visibilityMap = useMemo(() => {
@@ -1026,14 +966,10 @@ function SpatialWorkflowCanvas({
           worktree,
           ...(conflict ? { conflictFile: conflict.filePath } : {}),
           microChildren,
-          isDropTarget: dropTargetId === wn.id,
+          assigneePickerOpen: assigneeAnchor?.nodeId === wn.id,
           onSelectSubNode: (id: string) => onSelectNode(id),
           onSelectGroup,
-          onClaimNode: (id: string) => void handleClaimNode(id),
-          onStartAssignDrag,
-          onEndAssignDrag,
-          onDropMountSubNode: (pid: string) => void handleDropMountSubNode(pid),
-          onDragHoverTarget: setDropTargetId,
+          onToggleAssigneePicker: handleToggleAssigneePicker,
         },
       };
     });
@@ -1188,14 +1124,11 @@ function SpatialWorkflowCanvas({
     contextIds,
     lodMode,
     myAssignedCount,
-    dropTargetId,
+    assigneeAnchor?.nodeId,
     selectedEdgeId,
-    handleClaimNode,
-    handleDropMountSubNode,
+    handleToggleAssigneePicker,
     onSelectNode,
     onSelectGroup,
-    onStartAssignDrag,
-    onEndAssignDrag,
     setNodes,
     setEdges,
   ]);
@@ -1292,6 +1225,12 @@ function SpatialWorkflowCanvas({
         } else if (activeGroupId) {
           onSelectGroup(null);
         }
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        void reactFlow.zoomIn({ duration: 180 });
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
+        e.preventDefault();
+        void reactFlow.zoomOut({ duration: 180 });
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
         e.preventDefault();
         void reactFlow.fitView({ padding: 0.15, duration: 360 });
@@ -1306,11 +1245,20 @@ function SpatialWorkflowCanvas({
             maxZoom: 1.05,
           });
         }
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Backspace" && selectedNodeId) {
+        const target = snapshot.nodes.find((n) => n.id === selectedNodeId);
+        if (!target) return;
+        e.preventDefault();
+        if (!canMemberDeleteNode(snapshot, target, currentMemberId)) {
+          onToast("只有节点负责人或管理员可以删除已有负责人的节点");
+          return;
+        }
+        onRequestDeleteNode(target);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isVisible, hasOpenModal, selectedNodeId, activeGroupId, selectedEdgeId, onSelectNode, onSelectGroup, reactFlow, snapshot.nodes, currentMemberId]);
+  }, [isVisible, hasOpenModal, selectedNodeId, activeGroupId, selectedEdgeId, onSelectNode, onSelectGroup, onRequestDeleteNode, onToast, reactFlow, snapshot, currentMemberId]);
 
   async function handleAutoLayout() {
     const previousPositions = snapshot.nodes.map((n) => ({
@@ -1348,11 +1296,13 @@ function SpatialWorkflowCanvas({
   );
 
   const selectedWorkNode = snapshot.nodes.find((n) => n.id === selectedNodeId);
-  const currentMemberName =
-    snapshot.members.find((m) => m.id === currentMemberId)?.displayName ?? "";
 
   return (
-    <div ref={containerRef} className="relative h-full w-full bg-paper">
+    <div
+      ref={containerRef}
+      data-rossy-canvas="true"
+      className="relative h-full w-full bg-paper"
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1362,19 +1312,52 @@ function SpatialWorkflowCanvas({
         onEdgesChange={onEdgesChange}
         onConnect={(connection) => void handleConnectDependency(connection)}
         onEdgeClick={(_e, edge) => {
+          setContextMenuAnchor(null);
           if (edge.id.startsWith("dep_")) {
             setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
           }
         }}
         onNodeClick={(_e, node) => {
           setSelectedEdgeId(null);
+          setAssigneeAnchor(null);
+          setContextMenuAnchor(null);
           onSelectNode(node.id);
         }}
-        onPaneClick={() => {
+        onNodeDoubleClick={(_e, node) => {
           setSelectedEdgeId(null);
+          setAssigneeAnchor(null);
+          setContextMenuAnchor(null);
+          onSelectNode(node.id);
+          onFocusNodeComposer?.(node.id);
+        }}
+        onNodeContextMenu={(e, node) => {
+          e.preventDefault();
+          setSelectedEdgeId(null);
+          setAssigneeAnchor(null);
+          setContextMenuAnchor({ nodeId: node.id, x: e.clientX, y: e.clientY });
+        }}
+        onPaneClick={(e) => {
+          setSelectedEdgeId(null);
+          setAssigneeAnchor(null);
+          setContextMenuAnchor(null);
+          const now = Date.now();
+          const isDbl = e.detail >= 2 || now - lastPaneClickAtRef.current < 320;
+          lastPaneClickAtRef.current = now;
+          if (isDbl) {
+            if (selectedNodeId) onSelectNode(null);
+            if (activeGroupId) onSelectGroup(null);
+            void reactFlow.fitView({ padding: 0.14, duration: 360, maxZoom: 0.96 });
+            return;
+          }
           if (selectedNodeId) onSelectNode(null);
         }}
+        onMoveStart={() => {
+          setAssigneeAnchor(null);
+          setContextMenuAnchor(null);
+        }}
         onNodeDragStart={(_e, node, draggedNodes) => {
+          setAssigneeAnchor(null);
+          setContextMenuAnchor(null);
           const all = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
           for (const item of all) {
             if (!dragOriginRef.current.has(item.id)) {
@@ -1442,9 +1425,13 @@ function SpatialWorkflowCanvas({
             setZoom(viewport.zoom);
           }
         }}
-        zoomOnScroll
+        panOnScroll={useTrackpadPan}
+        panOnScrollMode={PanOnScrollMode.Free}
+        zoomOnScroll={!useTrackpadPan}
         zoomOnPinch
+        zoomOnDoubleClick={false}
         panOnDrag
+        panActivationKeyCode="Space"
         minZoom={0.35}
         maxZoom={1.75}
         proOptions={{ hideAttribution: true }}
@@ -1598,6 +1585,28 @@ function SpatialWorkflowCanvas({
           {layoutBusy ? "正在排布…" : "自动排布"}
         </button>
       </div>
+
+      <AssigneePickerPopover
+        anchor={assigneeAnchor}
+        snapshot={snapshot}
+        currentMemberId={currentMemberId}
+        onClose={() => setAssigneeAnchor(null)}
+        onRefresh={onRefresh}
+        onAfterTriage={(nid) => onSelectNode(nid)}
+        onToast={onToast}
+      />
+
+      <NodeContextMenu
+        anchor={contextMenuAnchor}
+        snapshot={snapshot}
+        currentMemberId={currentMemberId}
+        onClose={() => setContextMenuAnchor(null)}
+        onOpenAssigneePicker={(nid, rect) => setAssigneeAnchor({ nodeId: nid, rect })}
+        onOpenFollowUpModal={onOpenFollowUpModal}
+        onRequestDeleteNode={onRequestDeleteNode}
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
     </div>
   );
 }

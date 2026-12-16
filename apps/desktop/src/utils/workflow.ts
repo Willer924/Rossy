@@ -725,3 +725,48 @@ export function suggestPredecessorNodes(
 
   return top.map(({ rawClauseScore: _r, ...rest }) => rest);
 }
+
+/**
+ * Mirrors server permission rule for node deletion:
+ * - Unassigned nodes can be deleted by any project member (fixes accidental creation quickly).
+ * - Owned nodes can be deleted by an owner, project admin, or workspace admin.
+ */
+export function canMemberDeleteNode(
+  snapshot: ProjectSnapshot,
+  node: EnrichedWorkNode,
+  memberId: string,
+): boolean {
+  if (!memberId) return false;
+  if (node.ownerMemberIds.length === 0) return true;
+  if (node.ownerMemberIds.includes(memberId)) return true;
+  const member = snapshot.members.find((m) => m.id === memberId);
+  if (member?.workspaceRole === "admin") return true;
+  if (snapshot.project.adminMemberIds?.includes(memberId)) return true;
+  return false;
+}
+
+export function describeNodeDeleteImpact(
+  snapshot: ProjectSnapshot,
+  node: EnrichedWorkNode,
+): string {
+  const downstreamCount = snapshot.nodes.filter(
+    (n) => n.id !== node.id && n.dependsOn.includes(node.id),
+  ).length;
+  const childCount = snapshot.nodes.filter(
+    (n) => n.id !== node.id && getAllParentIds(n).includes(node.id),
+  ).length;
+  const threadCount = snapshot.threadItems.filter((ti) => ti.nodeId === node.id).length;
+  const worktreeCount = snapshot.worktrees.filter((w) => w.nodeId === node.id).length;
+
+  const impacts: string[] = [];
+  if (downstreamCount > 0) impacts.push(`解除 ${downstreamCount} 条下游依赖连线`);
+  if (childCount > 0) impacts.push(`保留 ${childCount} 个子项为独立节点`);
+  if (threadCount > 0) impacts.push(`隐藏 ${threadCount} 条讨论与未决待办`);
+  if (worktreeCount > 0) impacts.push(`断开 ${worktreeCount} 个活跃分支关联`);
+
+  const prefix =
+    impacts.length > 0
+      ? `删除后将${impacts.join("、")}。`
+      : "这是一个尚未产生讨论的节点。";
+  return `${prefix}删除后 8 秒内可点击撤销恢复，也可在项目设置的最近删除中找回。`;
+}

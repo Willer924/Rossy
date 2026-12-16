@@ -1,9 +1,11 @@
-import { ArrowUpRight, Clock, GitFork } from "lucide-react";
+import { ArrowUpRight, Clock, GitFork, Trash2, UserPlus } from "lucide-react";
+import { useState } from "react";
 import { rossyApi } from "../api";
 import type { EnrichedWorkNode, ProjectSnapshot } from "../types";
 import {
   GROUP_COLOR_TOKENS,
   PRIORITY_ORDER,
+  canMemberDeleteNode,
   formatRelativeTime,
   getAllParentIds,
   isNodeStale48h,
@@ -11,6 +13,10 @@ import {
   isSubNode,
   isWaitingOnPredecessorsOnly,
 } from "../utils/workflow";
+import {
+  AssigneePickerPopover,
+  type AssigneePickerAnchor,
+} from "./AssigneePickerPopover";
 import { Avatar, GroupSwatch } from "./Identity";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
@@ -30,6 +36,7 @@ export function MultiFacetSearchView({
   filteredNodes,
   currentMemberId,
   onLocateOnMap,
+  onRequestDeleteNode,
   onRefresh,
   onToast,
 }: {
@@ -37,9 +44,14 @@ export function MultiFacetSearchView({
   filteredNodes: EnrichedWorkNode[];
   currentMemberId: string;
   onLocateOnMap: (nodeId: string) => void;
+  onRequestDeleteNode?: (node: EnrichedWorkNode) => void;
   onRefresh: () => void;
-  onToast: (msg: string) => void;
+  onToast: (
+    msg: string,
+    undo?: { label?: string; onUndo: () => void | Promise<void> },
+  ) => void;
 }) {
+  const [assigneeAnchor, setAssigneeAnchor] = useState<AssigneePickerAnchor | null>(null);
   const sorted = [...filteredNodes].sort((a, b) => {
     const pDiff =
       (PRIORITY_ORDER[a.priority ?? "P2"] ?? 2) - (PRIORITY_ORDER[b.priority ?? "P2"] ?? 2);
@@ -67,7 +79,12 @@ export function MultiFacetSearchView({
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-paper p-5">
+    <div
+      className="h-full overflow-y-auto bg-paper p-5"
+      onScroll={() => {
+        if (assigneeAnchor) setAssigneeAnchor(null);
+      }}
+    >
       <div className="mx-auto max-w-5xl">
         <div className="mb-3 flex items-baseline justify-between gap-4 text-caption text-ink-2">
           <div>
@@ -166,9 +183,31 @@ export function MultiFacetSearchView({
                         </div>
                       </td>
                       <td className="px-4 py-3 align-top text-ink-2">
-                        {owners.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            {owners.map((o) => (
+                        <button
+                          type="button"
+                          data-assignee-trigger="true"
+                          aria-haspopup="dialog"
+                          aria-expanded={assigneeAnchor?.nodeId === n.id}
+                          title={owners.length > 0 ? "点击修改负责人" : "点击指派负责人"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setAssigneeAnchor((prev) =>
+                              prev?.nodeId === n.id ? null : { nodeId: n.id, rect },
+                            );
+                          }}
+                          className={
+                            owners.length > 0
+                              ? "inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-btn px-1.5 py-0.5 text-left transition-colors hover:bg-sunken"
+                              : `inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+                                  assigneeAnchor?.nodeId === n.id
+                                    ? "border-ink bg-hover text-ink"
+                                    : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
+                                }`
+                          }
+                        >
+                          {owners.length > 0 ? (
+                            owners.map((o) => (
                               <span key={o.id} className="inline-flex items-center gap-1.5">
                                 <Avatar
                                   memberId={o.id}
@@ -178,13 +217,16 @@ export function MultiFacetSearchView({
                                 />
                                 {o.displayName}
                               </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="text-ink-3">没人负责</div>
-                        )}
+                            ))
+                          ) : (
+                            <>
+                              <UserPlus className="h-3 w-3 shrink-0" />
+                              <span>待指派</span>
+                            </>
+                          )}
+                        </button>
                         {ag && (
-                          <div className="mt-0.5 whitespace-nowrap text-caption text-ink-3">
+                          <div className="mt-0.5 whitespace-nowrap px-1.5 text-caption text-ink-3">
                             Agent：{AGENT_SHORT[ag.kind] ?? ag.kind}
                           </div>
                         )}
@@ -226,6 +268,21 @@ export function MultiFacetSearchView({
                             在画布上定位
                             <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                           </button>
+                          {onRequestDeleteNode &&
+                            canMemberDeleteNode(snapshot, n, currentMemberId) && (
+                              <button
+                                type="button"
+                                title="删除节点（8 秒内可撤销）"
+                                aria-label={`删除 ${n.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRequestDeleteNode(n);
+                                }}
+                                className="rounded-btn p-1 text-ink-3 transition-colors hover:bg-collide-soft hover:text-collide"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                         </div>
                       </td>
                     </tr>
@@ -236,6 +293,16 @@ export function MultiFacetSearchView({
           </table>
         </div>
       </div>
+
+      <AssigneePickerPopover
+        anchor={assigneeAnchor}
+        snapshot={snapshot}
+        currentMemberId={currentMemberId}
+        onClose={() => setAssigneeAnchor(null)}
+        onRefresh={onRefresh}
+        onAfterTriage={(nid) => onLocateOnMap(nid)}
+        onToast={onToast}
+      />
     </div>
   );
 }

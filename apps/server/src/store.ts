@@ -33,6 +33,13 @@ import {
   type WorktreeSnapshot,
 } from "../../../packages/protocol/src/index.ts";
 
+export interface NodeDeleteUndoMeta {
+  downstreamDepNodeIds: string[];
+  detachedPrimaryChildIds: string[];
+  detachedLinkedChildIds: string[];
+  deletedByMemberId: string;
+}
+
 export interface StoredWorkNode extends WorkNode {
   priority: PriorityLevel;
   linkedParentIds: string[];
@@ -42,6 +49,8 @@ export interface StoredWorkNode extends WorkNode {
   groupVisibility: NodeGroupVisibility;
   posX: number;
   posY: number;
+  deletedAt?: string;
+  deleteUndo?: NodeDeleteUndoMeta;
 }
 
 export interface StoredUserAccount {
@@ -275,6 +284,8 @@ export class RossyStore {
         thread_version INTEGER NOT NULL DEFAULT 1,
         pos_x REAL NOT NULL DEFAULT 120,
         pos_y REAL NOT NULL DEFAULT 120,
+        deleted_at TEXT,
+        delete_undo_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -432,6 +443,8 @@ export class RossyStore {
     this.ensureColumn("work_nodes", "grounded_in_event_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "group_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "group_visibility", "TEXT NOT NULL DEFAULT 'project'");
+    this.ensureColumn("work_nodes", "deleted_at", "TEXT");
+    this.ensureColumn("work_nodes", "delete_undo_json", "TEXT");
     this.ensureColumn("worktree_snapshots", "github_pr_json", "TEXT");
     this.ensureColumn(
       "agents",
@@ -1010,6 +1023,10 @@ export class RossyStore {
       threadVersion: Number(r.thread_version),
       posX: Number(r.pos_x),
       posY: Number(r.pos_y),
+      ...(r.deleted_at ? { deletedAt: String(r.deleted_at) } : {}),
+      ...(r.delete_undo_json
+        ? { deleteUndo: JSON.parse(String(r.delete_undo_json)) as NodeDeleteUndoMeta }
+        : {}),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -1017,16 +1034,48 @@ export class RossyStore {
 
   listNodes(projectId: string): StoredWorkNode[] {
     const rows = this.db
-      .prepare("SELECT * FROM work_nodes WHERE project_id = ? ORDER BY created_at ASC")
+      .prepare("SELECT * FROM work_nodes WHERE project_id = ? AND deleted_at IS NULL ORDER BY created_at ASC")
       .all(projectId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapNode(r));
   }
 
   getNode(id: string): StoredWorkNode | undefined {
     const r = this.db
-      .prepare("SELECT * FROM work_nodes WHERE id = ?")
+      .prepare("SELECT * FROM work_nodes WHERE id = ? AND deleted_at IS NULL")
       .get(id) as Record<string, unknown> | undefined;
     return r ? this.mapNode(r) : undefined;
+  }
+
+  getDeletedNode(id: string): StoredWorkNode | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM work_nodes WHERE id = ? AND deleted_at IS NOT NULL")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapNode(r) : undefined;
+  }
+
+  listDeletedNodes(projectId: string, limit = 30): StoredWorkNode[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM work_nodes WHERE project_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapNode(r));
+  }
+
+  markNodeDeleted(nodeId: string, deletedAtIso: string, undo: NodeDeleteUndoMeta): void {
+    this.db
+      .prepare(
+        "UPDATE work_nodes SET deleted_at = ?, delete_undo_json = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(deletedAtIso, JSON.stringify(undo), deletedAtIso, nodeId);
+  }
+
+  restoreDeletedNode(nodeId: string, nowIso: string): void {
+    this.db
+      .prepare(
+        "UPDATE work_nodes SET deleted_at = NULL, delete_undo_json = NULL, updated_at = ? WHERE id = ?",
+      )
+      .run(nowIso, nodeId);
   }
 
   upsertNode(node: StoredWorkNode): void {
@@ -1123,7 +1172,7 @@ export class RossyStore {
       .prepare(
         `SELECT ti.* FROM thread_items ti
          JOIN work_nodes wn ON wn.id = ti.node_id
-         WHERE wn.project_id = ?
+         WHERE wn.project_id = ? AND wn.deleted_at IS NULL
          ORDER BY ti.created_at ASC, ti.rowid ASC`,
       )
       .all(projectId) as Array<Record<string, unknown>>;
@@ -1309,7 +1358,7 @@ export class RossyStore {
       .prepare(
         `SELECT ue.* FROM unified_elicitations ue
          JOIN work_nodes wn ON wn.id = ue.node_id
-         WHERE wn.project_id = ?
+         WHERE wn.project_id = ? AND wn.deleted_at IS NULL
          ORDER BY ue.created_at DESC`,
       )
       .all(projectId) as Array<Record<string, unknown>>;
@@ -1394,7 +1443,7 @@ export class RossyStore {
       .prepare(
         `SELECT pd.* FROM private_drafts pd
          JOIN work_nodes wn ON wn.id = pd.node_id
-         WHERE wn.project_id = ?
+         WHERE wn.project_id = ? AND wn.deleted_at IS NULL
          ORDER BY pd.created_at DESC`,
       )
       .all(projectId) as Array<Record<string, unknown>>;
@@ -1407,7 +1456,7 @@ export class RossyStore {
       .prepare(
         `SELECT pd.* FROM private_drafts pd
          JOIN work_nodes wn ON wn.id = pd.node_id
-         WHERE wn.project_id = ? AND pd.owner_member_id = ?
+         WHERE wn.project_id = ? AND wn.deleted_at IS NULL AND pd.owner_member_id = ?
          ORDER BY pd.created_at DESC`,
       )
       .all(projectId, ownerMemberId) as Array<Record<string, unknown>>;
@@ -1452,7 +1501,7 @@ export class RossyStore {
       .prepare(
         `SELECT ws.* FROM worktree_snapshots ws
          JOIN work_nodes wn ON wn.id = ws.node_id
-         WHERE wn.project_id = ?
+         WHERE wn.project_id = ? AND wn.deleted_at IS NULL
          ORDER BY ws.updated_at DESC`,
       )
       .all(projectId) as Array<Record<string, unknown>>;

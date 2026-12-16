@@ -99,6 +99,9 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/auth/profile" ||
     /^\/api\/v1\/drafts\/[^/]+\/decision$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/governance$/.test(path) ||
+    (m === "DELETE" && /^\/api\/v1\/nodes\/[^/]+$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/restore$/.test(path)) ||
+    (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/deleted-nodes$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {
     return "human_only";

@@ -1037,6 +1037,220 @@ export class RossyService {
     return updated;
   }
 
+  deleteNode(
+    auth: AgentAuthContext,
+    nodeId: string,
+  ): {
+    deletedNodeId: string;
+    title: string;
+    detachedDownstreamCount: number;
+    detachedChildCount: number;
+  } {
+    this.assertCanAccessNode(auth, nodeId);
+    const node = this.store.getNode(nodeId);
+    if (!node) throw this.httpError(`Node not found: ${nodeId}`, 404);
+    const project = this.store.getProject(node.projectId);
+    const actor = this.store.getMember(auth.memberId);
+    const isAdmin = Boolean(project && actor && isProjectAdmin(project, actor));
+    const canDelete =
+      node.ownerMemberIds.length === 0 ||
+      node.ownerMemberIds.includes(auth.memberId) ||
+      isAdmin;
+    if (!canDelete) {
+      throw this.httpError("只有节点负责人或管理员可以删除已有负责人的节点", 403);
+    }
+
+    // Stop any pending triage timers belonging to this node's requests
+    for (const ti of this.store.listThreadItemsForNode(nodeId)) {
+      if (ti.request?.requestId) {
+        this.clearTriageTimer(ti.request.requestId);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const downstreamDepNodeIds: string[] = [];
+    const detachedPrimaryChildIds: string[] = [];
+    const detachedLinkedChildIds: string[] = [];
+
+    this.store.transaction(() => {
+      const siblings = this.store.listNodes(node.projectId);
+      for (const other of siblings) {
+        if (other.id === nodeId) continue;
+        let changed = false;
+        let nextDependsOn = other.dependsOn;
+        if (other.dependsOn.includes(nodeId)) {
+          downstreamDepNodeIds.push(other.id);
+          nextDependsOn = other.dependsOn.filter((id) => id !== nodeId);
+          changed = true;
+        }
+        let nextParentId = other.parentId;
+        if (other.parentId === nodeId) {
+          detachedPrimaryChildIds.push(other.id);
+          nextParentId = undefined;
+          changed = true;
+        }
+        let nextLinked = other.linkedParentIds;
+        if (other.linkedParentIds.includes(nodeId)) {
+          detachedLinkedChildIds.push(other.id);
+          nextLinked = other.linkedParentIds.filter((id) => id !== nodeId);
+          changed = true;
+        }
+        if (changed) {
+          const nextOther: StoredWorkNode = {
+            ...other,
+            dependsOn: nextDependsOn,
+            linkedParentIds: nextLinked,
+            updatedAt: now,
+          };
+          if (nextParentId) nextOther.parentId = nextParentId;
+          else delete nextOther.parentId;
+          this.store.upsertNode(nextOther);
+        }
+      }
+
+      this.store.markNodeDeleted(nodeId, now, {
+        downstreamDepNodeIds,
+        detachedPrimaryChildIds,
+        detachedLinkedChildIds,
+        deletedByMemberId: auth.memberId,
+      });
+    });
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "node.deleted", nodeId },
+    });
+
+    return {
+      deletedNodeId: nodeId,
+      title: node.title,
+      detachedDownstreamCount: downstreamDepNodeIds.length,
+      detachedChildCount: new Set([
+        ...detachedPrimaryChildIds,
+        ...detachedLinkedChildIds,
+      ]).size,
+    };
+  }
+
+  restoreNode(auth: AgentAuthContext, nodeId: string): StoredWorkNode {
+    const deleted = this.store.getDeletedNode(nodeId);
+    if (!deleted) throw this.httpError(`Deleted node not found: ${nodeId}`, 404);
+    this.assertCanAccessProject(auth, deleted.projectId);
+
+    const project = this.store.getProject(deleted.projectId);
+    if (!project) throw this.httpError(`Project not found: ${deleted.projectId}`, 404);
+    const actor = this.store.getMember(auth.memberId);
+    const activeGroups = this.store.listGroupsForProject(deleted.projectId, false);
+    if (
+      this.shouldEnforceVisibility(auth) &&
+      !canViewNode({ node: deleted, project, groups: activeGroups, ...(actor ? { viewer: actor } : {}) })
+    ) {
+      throw this.httpError("权限不足：无法恢复仅限其他小组成员可见的节点", 403);
+    }
+
+    const isAdmin = Boolean(actor && isProjectAdmin(project, actor));
+    const canRestore =
+      deleted.ownerMemberIds.length === 0 ||
+      deleted.ownerMemberIds.includes(auth.memberId) ||
+      deleted.deleteUndo?.deletedByMemberId === auth.memberId ||
+      isAdmin;
+    if (!canRestore) {
+      throw this.httpError("只有原节点负责人、删除者或管理员可以恢复该节点", 403);
+    }
+
+    const now = new Date().toISOString();
+    const undo = deleted.deleteUndo;
+    const restored = this.store.transaction(() => {
+      this.store.restoreDeletedNode(nodeId, now);
+      const activeIds = new Set(this.store.listNodes(deleted.projectId).map((n) => n.id));
+      const cleanNode: StoredWorkNode = {
+        ...deleted,
+        dependsOn: deleted.dependsOn.filter((id) => id !== nodeId && activeIds.has(id)),
+        linkedParentIds: deleted.linkedParentIds.filter((id) => id !== nodeId && activeIds.has(id)),
+        updatedAt: now,
+      };
+      delete cleanNode.deletedAt;
+      delete cleanNode.deleteUndo;
+      if (cleanNode.parentId && !activeIds.has(cleanNode.parentId)) {
+        delete cleanNode.parentId;
+      }
+      this.store.upsertNode(cleanNode);
+
+      if (undo) {
+        for (const dsId of undo.downstreamDepNodeIds) {
+          const ds = this.store.getNode(dsId);
+          if (!ds || ds.dependsOn.includes(nodeId)) continue;
+          const allNow = this.store.listNodes(deleted.projectId);
+          const candidateDeps = [...ds.dependsOn, nodeId];
+          if (!wouldCreateDependencyCycle(allNow, dsId, candidateDeps)) {
+            this.store.upsertNode({ ...ds, dependsOn: candidateDeps, updatedAt: now });
+          }
+        }
+        for (const cid of undo.detachedPrimaryChildIds) {
+          const child = this.store.getNode(cid);
+          if (!child || child.parentId) continue;
+          this.store.upsertNode({ ...child, parentId: nodeId, updatedAt: now });
+        }
+        for (const cid of undo.detachedLinkedChildIds) {
+          const child = this.store.getNode(cid);
+          if (!child || child.linkedParentIds.includes(nodeId)) continue;
+          this.store.upsertNode({
+            ...child,
+            linkedParentIds: [...child.linkedParentIds, nodeId],
+            updatedAt: now,
+          });
+        }
+      }
+      return this.store.getNode(nodeId) ?? cleanNode;
+    });
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: deleted.projectId,
+      data: { reason: "node.restored", nodeId },
+    });
+    return restored;
+  }
+
+  listDeletedNodes(
+    auth: AgentAuthContext,
+    projectId: string,
+  ): Array<{
+    id: string;
+    projectId: string;
+    title: string;
+    track: ProjectTrack;
+    priority: PriorityLevel;
+    ownerMemberIds: string[];
+    deletedAt: string;
+    deletedByMemberId?: string;
+  }> {
+    this.assertCanAccessProject(auth, projectId);
+    const project = this.store.getProject(projectId);
+    if (!project) throw this.httpError(`Project not found: ${projectId}`, 404);
+    const viewer = this.store.getMember(auth.memberId);
+    const activeGroups = this.store.listGroupsForProject(projectId, false);
+    return this.store
+      .listDeletedNodes(projectId, 30)
+      .filter((n) =>
+        !this.shouldEnforceVisibility(auth) ||
+        canViewNode({ node: n, project, groups: activeGroups, ...(viewer ? { viewer } : {}) }),
+      )
+      .map((n) => ({
+        id: n.id,
+        projectId: n.projectId,
+        title: n.title,
+        track: n.track,
+        priority: n.priority,
+        ownerMemberIds: n.ownerMemberIds,
+        deletedAt: n.deletedAt ?? n.updatedAt,
+        ...(n.deleteUndo?.deletedByMemberId
+          ? { deletedByMemberId: n.deleteUndo.deletedByMemberId }
+          : {}),
+      }));
+  }
+
   assignNode(input: {
     nodeId: string;
     memberIds: string[];
@@ -1086,17 +1300,19 @@ export class RossyService {
     this.store.upsertNode(updated);
 
     // Resolve any open elicitation on this node if someone explicitly claimed/assigned it.
-    const openElicitations = this.store
-      .listElicitationsForProject(node.projectId)
-      .filter((e) => e.nodeId === node.id && e.status === "open");
-    for (const el of openElicitations) {
-      this.clearTriageTimer(el.requestId);
-      this.store.upsertElicitation({
-        ...el,
-        status: "resolved",
-        resolvedByMemberId: input.actorMemberId,
-      });
-      this.store.updateRequestStatus(el.requestId, "assigned", finalOwners);
+    if (finalOwners.length > 0) {
+      const openElicitations = this.store
+        .listElicitationsForProject(node.projectId)
+        .filter((e) => e.nodeId === node.id && e.status === "open");
+      for (const el of openElicitations) {
+        this.clearTriageTimer(el.requestId);
+        this.store.upsertElicitation({
+          ...el,
+          status: "resolved",
+          resolvedByMemberId: input.actorMemberId,
+        });
+        this.store.updateRequestStatus(el.requestId, "assigned", finalOwners);
+      }
     }
 
     this.store.insertThreadItem({
@@ -1111,7 +1327,9 @@ export class RossyService {
           ? `${nameOf(input.actorMemberId)} 加入负责 ${node.title}`
           : input.mode === "takeover"
             ? `${nameOf(input.actorMemberId)} 接手了 ${node.title}`
-            : `${nameOf(input.actorMemberId)} 将 ${node.title} 分派给 ${finalOwners.map(nameOf).join("、")}`,
+            : finalOwners.length === 0
+              ? `${nameOf(input.actorMemberId)} 清空了 ${node.title} 的负责人`
+              : `${nameOf(input.actorMemberId)} 将 ${node.title} 分派给 ${finalOwners.map(nameOf).join("、")}`,
       chainDepth: 0,
       idempotencyKey: `assign_${node.id}_${finalOwners.join("_")}_${Date.now()}`,
       claim: {
