@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { GROUP_COLOR_TOKENS } from "../tokens";
-import type { Member, ProjectGroup } from "../types";
+import type { EnrichedWorkNode, Member, ProjectGroup } from "../types";
 import { Avatar, GroupSwatch } from "./Identity";
 
 interface MentionOption {
-  kind: "member" | "group";
+  kind: "member" | "group" | "node";
   id: string;
   label: string;
   hint: string;
@@ -12,18 +12,26 @@ interface MentionOption {
   color?: string;
 }
 
+type TriggerKind = "@" | "#";
+
 /**
- * Textarea with `@` mention autocomplete for members and peer groups.
- * Selecting a member or group inserts `@名称 ` and reports the referenced
- * member IDs via `onMentionMemberIds` so request targets stay synced automatically.
+ * Textarea with `@` mention autocomplete (members & peer groups) and optional `#`
+ * predecessor node reference autocomplete.
+ * Selecting a member/group inserts `@名称 ` and reports member IDs; selecting a node
+ * inserts `#节点标题 ` and reports the node ID via `onReferenceNodeId`.
  */
 export function MentionTextarea({
   value,
   onChange,
   onMentionMemberIds,
+  onReferenceNodeId,
   onSubmitShortcut,
   members,
   groups,
+  nodes,
+  activeGroupId = null,
+  excludeNodeId,
+  submitOnEnter = false,
   rows = 2,
   placeholder,
   disabled = false,
@@ -32,25 +40,68 @@ export function MentionTextarea({
   value: string;
   onChange: (next: string) => void;
   onMentionMemberIds?: (memberIds: string[]) => void;
+  onReferenceNodeId?: (nodeId: string) => void;
   onSubmitShortcut?: () => void;
   members: Member[];
   groups: ProjectGroup[];
+  nodes?: EnrichedWorkNode[];
+  activeGroupId?: string | null;
+  excludeNodeId?: string;
+  submitOnEnter?: boolean;
   rows?: number;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
-  const [mentionRange, setMentionRange] = useState<{ start: number; end: number; query: string } | null>(
-    null,
-  );
+  const [triggerRange, setTriggerRange] = useState<{
+    trigger: TriggerKind;
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
 
   const activeGroups = useMemo(() => groups.filter((g) => !g.archivedAt), [groups]);
 
   const options = useMemo<MentionOption[]>(() => {
-    if (!mentionRange) return [];
-    const q = mentionRange.query.trim().toLowerCase();
+    if (!triggerRange) return [];
+    const q = triggerRange.query.trim().toLowerCase();
+
+    if (triggerRange.trigger === "#") {
+      if (!nodes || nodes.length === 0) return [];
+      const matching = nodes
+        .filter((n) => n.id !== excludeNodeId)
+        .filter(
+          (n) =>
+            !q ||
+            n.title.toLowerCase().includes(q) ||
+            n.description.toLowerCase().includes(q) ||
+            n.id.toLowerCase().includes(q),
+        )
+        .sort((a, b) => {
+          const aInGrp = activeGroupId && (a.groupIds ?? []).includes(activeGroupId) ? 1 : 0;
+          const bInGrp = activeGroupId && (b.groupIds ?? []).includes(activeGroupId) ? 1 : 0;
+          if (aInGrp !== bInGrp) return bInGrp - aInGrp;
+          return b.createdAt.localeCompare(a.createdAt);
+        });
+
+      return matching.slice(0, 8).map((n) => {
+        const firstGrp = activeGroups.find((g) => (n.groupIds ?? []).includes(g.id));
+        const gt = firstGrp
+          ? GROUP_COLOR_TOKENS[firstGrp.color] ?? GROUP_COLOR_TOKENS.terracotta
+          : null;
+        return {
+          kind: "node",
+          id: n.id,
+          label: n.title,
+          hint: firstGrp ? `${n.priority ?? "P2"} ${firstGrp.name}` : (n.priority ?? "P2"),
+          memberIds: [],
+          ...(gt ? { color: gt.spine } : {}),
+        };
+      });
+    }
+
     const memberOpts: MentionOption[] = members
       .filter(
         (m) =>
@@ -82,31 +133,45 @@ export function MentionTextarea({
       });
 
     return [...memberOpts, ...groupOpts].slice(0, 8);
-  }, [mentionRange, members, activeGroups]);
+  }, [triggerRange, members, activeGroups, nodes, activeGroupId, excludeNodeId]);
 
-  function detectMention(text: string, caret: number) {
+  function detectTrigger(text: string, caret: number) {
     const before = text.slice(0, caret);
-    const m = /(?:^|[\s，。；：、(!（【])@([^\s@，。；：、)）】]{0,20})$/.exec(before);
-    if (!m) {
-      setMentionRange(null);
+    const mentionMatch = /(?:^|[\s，。；：、(!（【])@([^\s@，。；：、)）】]{0,20})$/.exec(before);
+    if (mentionMatch) {
+      const query = mentionMatch[1] ?? "";
+      const start = caret - query.length - 1;
+      setTriggerRange({ trigger: "@", start, end: caret, query });
+      setActiveIdx(0);
       return;
     }
-    const query = m[1] ?? "";
-    const start = caret - query.length - 1;
-    setMentionRange({ start, end: caret, query });
-    setActiveIdx(0);
+    if (nodes && nodes.length > 0 && onReferenceNodeId) {
+      const nodeMatch = /(?:^|[\s，。；：、(!（【])#([^\s#，。；：、)）】]{0,24})$/.exec(before);
+      if (nodeMatch) {
+        const query = nodeMatch[1] ?? "";
+        const start = caret - query.length - 1;
+        setTriggerRange({ trigger: "#", start, end: caret, query });
+        setActiveIdx(0);
+        return;
+      }
+    }
+    setTriggerRange(null);
   }
 
   function applyOption(opt: MentionOption) {
-    if (!mentionRange) return;
-    const inserted = `@${opt.label} `;
-    const next = `${value.slice(0, mentionRange.start)}${inserted}${value.slice(mentionRange.end)}`;
-    const nextCaret = mentionRange.start + inserted.length;
+    if (!triggerRange) return;
+    const shortLabel =
+      opt.kind === "node" && opt.label.length > 18 ? `${opt.label.slice(0, 18)}…` : opt.label;
+    const inserted = `${triggerRange.trigger}${shortLabel} `;
+    const next = `${value.slice(0, triggerRange.start)}${inserted}${value.slice(triggerRange.end)}`;
+    const nextCaret = triggerRange.start + inserted.length;
     onChange(next);
-    if (opt.memberIds.length > 0) {
+    if (opt.kind === "node") {
+      onReferenceNodeId?.(opt.id);
+    } else if (opt.memberIds.length > 0) {
       onMentionMemberIds?.(opt.memberIds);
     }
-    setMentionRange(null);
+    setTriggerRange(null);
     requestAnimationFrame(() => {
       if (ref.current) {
         ref.current.focus();
@@ -115,17 +180,19 @@ export function MentionTextarea({
     });
   }
 
-  const menuOpen = mentionRange !== null && options.length > 0;
+  const menuOpen = triggerRange !== null && options.length > 0;
 
   return (
     <div className="relative flex-1">
       {menuOpen && (
         <div
           role="listbox"
-          aria-label="提及成员或小组"
-          className="absolute bottom-full left-0 z-30 mb-1.5 max-h-56 w-full min-w-[220px] overflow-y-auto rounded-card border border-rule bg-surface p-1 shadow-pop"
+          aria-label={triggerRange.trigger === "#" ? "选择前置节点" : "提及成员或小组"}
+          className="absolute bottom-full left-0 z-30 mb-1.5 max-h-56 w-full min-w-[240px] overflow-y-auto rounded-card border border-rule bg-surface p-1 shadow-pop"
         >
-          <div className="px-2 py-1 text-caption text-ink-3">选择要提及的成员或小组</div>
+          <div className="px-2 py-1 text-caption text-ink-3">
+            {triggerRange.trigger === "#" ? "选择要设为前置的节点" : "选择要提及的成员或小组"}
+          </div>
           {options.map((opt, idx) => {
             const focused = idx === activeIdx;
             return (
@@ -146,9 +213,17 @@ export function MentionTextarea({
                 <span className="flex min-w-0 items-center gap-2">
                   {opt.kind === "member" ? (
                     <Avatar memberId={opt.id} name={opt.label} size={18} />
-                  ) : (
+                  ) : opt.kind === "group" ? (
                     <span className="inline-flex h-[18px] w-[18px] items-center justify-center">
                       <GroupSwatch color={opt.color ?? "var(--color-group-slate)"} />
+                    </span>
+                  ) : (
+                    <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+                      {opt.color ? (
+                        <GroupSwatch color={opt.color} />
+                      ) : (
+                        <span className="h-2 w-2 rounded-full bg-rule-strong" />
+                      )}
                     </span>
                   )}
                   <span className="truncate font-medium text-ink">{opt.label}</span>
@@ -170,14 +245,14 @@ export function MentionTextarea({
         onChange={(e) => {
           const nextVal = e.target.value;
           onChange(nextVal);
-          detectMention(nextVal, e.target.selectionStart ?? nextVal.length);
+          detectTrigger(nextVal, e.target.selectionStart ?? nextVal.length);
         }}
         onClick={(e) => {
           const el = e.currentTarget;
-          detectMention(el.value, el.selectionStart ?? el.value.length);
+          detectTrigger(el.value, el.selectionStart ?? el.value.length);
         }}
         onBlur={() => {
-          setTimeout(() => setMentionRange(null), 120);
+          setTimeout(() => setTriggerRange(null), 120);
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -200,9 +275,14 @@ export function MentionTextarea({
             }
             if (e.key === "Escape") {
               e.preventDefault();
-              setMentionRange(null);
+              setTriggerRange(null);
               return;
             }
+          }
+          if (submitOnEnter && e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            onSubmitShortcut?.();
+            return;
           }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();

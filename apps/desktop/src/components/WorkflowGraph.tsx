@@ -9,6 +9,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  type Connection,
   type Edge,
   type Node,
   type NodeProps,
@@ -53,9 +54,14 @@ import {
   isNodeStale48h,
   isSharedSubNode,
   isSubNode,
+  isWaitingOnPredecessorsOnly,
+  suggestPredecessorNodes,
+  wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
 import { COLOR } from "../tokens";
 import { Avatar, GroupSwatch } from "./Identity";
+import { MentionTextarea } from "./MentionTextarea";
+import { PredecessorPicker } from "./PredecessorPicker";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 interface RossyFlowNodeData extends Record<string, unknown> {
@@ -348,13 +354,15 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2 !w-2 !border-[1.5px] !border-surface !bg-rule-strong"
+        title="拖到这里建立先后依赖（成为后续节点）"
+        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-rule-strong transition-transform hover:!scale-125 hover:!bg-ink"
       />
       <Handle
         type="target"
         id="sub-top"
+        isConnectable={false}
         position={Position.Top}
-        className="!h-1.5 !w-1.5 !border-0 !bg-transparent"
+        className="!pointer-events-none !h-1.5 !w-1.5 !border-0 !bg-transparent"
       />
 
       {/* Top row: state (left) + owners (right) */}
@@ -362,6 +370,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         <InferredStatusBadge
           status={derivedState.status}
           isManualOverride={derivedState.isManualOverride}
+          waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
         />
         <div className="flex items-center gap-1">
           <OwnerCluster
@@ -525,13 +534,15 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2 !w-2 !border-[1.5px] !border-surface !bg-ink-2"
+        title="从这里拖到另一个节点左侧，建立先后依赖"
+        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-ink-2 transition-transform hover:!scale-125 hover:!bg-ink"
       />
       <Handle
         type="source"
         id="sub-bottom"
+        isConnectable={false}
         position={Position.Bottom}
-        className="!h-1.5 !w-1.5 !border-0 !bg-transparent"
+        className="!pointer-events-none !h-1.5 !w-1.5 !border-0 !bg-transparent"
       />
     </div>
   );
@@ -591,13 +602,15 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
+        title="拖到这里建立先后依赖（成为后续节点）"
+        className="!h-2 !w-2 !cursor-crosshair !border !border-surface !bg-rule-strong transition-transform hover:!scale-125 hover:!bg-ink"
       />
       <Handle
         type="target"
         id="sub-top"
+        isConnectable={false}
         position={Position.Top}
-        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
+        className="!pointer-events-none !h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
       />
 
       <div className="mb-1 flex items-center justify-between gap-1.5">
@@ -605,6 +618,7 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
           <InferredStatusBadge
             status={derivedState.status}
             isManualOverride={derivedState.isManualOverride}
+            waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
           />
         </span>
         <div className="flex items-center gap-1">
@@ -644,13 +658,15 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-1.5 !w-1.5 !border !border-surface !bg-ink-2"
+        title="从这里拖到另一个节点左侧，建立先后依赖"
+        className="!h-2 !w-2 !cursor-crosshair !border !border-surface !bg-ink-2 transition-transform hover:!scale-125 hover:!bg-ink"
       />
       <Handle
         type="source"
         id="sub-bottom"
+        isConnectable={false}
         position={Position.Bottom}
-        className="!h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
+        className="!pointer-events-none !h-1.5 !w-1.5 !border !border-surface !bg-rule-strong"
       />
     </div>
   );
@@ -678,6 +694,7 @@ function SpatialWorkflowCanvas({
   onStartAssignDrag,
   onEndAssignDrag,
   showNewNodeModal,
+  newNodePreset = null,
   onCloseNewNodeModal,
 }: {
   snapshot: ProjectSnapshot;
@@ -696,6 +713,11 @@ function SpatialWorkflowCanvas({
   onStartAssignDrag: (nodeId: string) => void;
   onEndAssignDrag: () => void;
   showNewNodeModal: boolean;
+  newNodePreset?: {
+    dependsOnIds?: string[];
+    groupIds?: string[];
+    track?: ProjectTrack;
+  } | null;
   onCloseNewNodeModal: () => void;
 }) {
   const reactFlow = useReactFlow();
@@ -703,6 +725,8 @@ function SpatialWorkflowCanvas({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [zoom, setZoom] = useState(0.85);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
 
   // New Node Modal state
@@ -710,12 +734,115 @@ function SpatialWorkflowCanvas({
   const [newDesc, setNewDesc] = useState("");
   const [newTrack, setNewTrack] = useState<ProjectTrack>("general");
   const [newPriority, setNewPriority] = useState<PriorityLevel>("P2");
-  const [newDepId, setNewDepId] = useState("");
+  const [newManualDepIds, setNewManualDepIds] = useState<string[]>([]);
+  const [newDismissedAutoDepIds, setNewDismissedAutoDepIds] = useState<string[]>([]);
   const [newParentId, setNewParentId] = useState("");
   const [newOwnerId, setNewOwnerId] = useState("");
   const [newGroupIds, setNewGroupIds] = useState<string[]>([]);
   const [newGroupVis, setNewGroupVis] = useState<NodeGroupVisibility>("project");
   const [creating, setCreating] = useState(false);
+
+  // Apply preset whenever the New Node Modal opens (e.g. "+ 后续节点" or active group).
+  useEffect(() => {
+    if (!showNewNodeModal) return;
+    setNewManualDepIds(newNodePreset?.dependsOnIds ?? []);
+    setNewDismissedAutoDepIds([]);
+    setNewGroupIds(
+      newNodePreset?.groupIds ?? (activeGroupId ? [activeGroupId] : []),
+    );
+    setNewTrack(newNodePreset?.track ?? snapshot.project.defaultTrack);
+  }, [showNewNodeModal, newNodePreset, activeGroupId, snapshot.project.defaultTrack]);
+
+  const modalActiveGroupId = newGroupIds[0] ?? activeGroupId ?? null;
+  const modalPredecessorSuggestions = useMemo(
+    () =>
+      suggestPredecessorNodes(snapshot.nodes, `${newTitle} ${newDesc}`.trim(), {
+        activeGroupId: modalActiveGroupId,
+      }),
+    [snapshot.nodes, newTitle, newDesc, modalActiveGroupId],
+  );
+  const modalAutoDepIds = useMemo(
+    () =>
+      modalPredecessorSuggestions
+        .filter(
+          (s) =>
+            s.autoSelect &&
+            !newDismissedAutoDepIds.includes(s.nodeId) &&
+            !newManualDepIds.includes(s.nodeId),
+        )
+        .map((s) => s.nodeId),
+    [modalPredecessorSuggestions, newDismissedAutoDepIds, newManualDepIds],
+  );
+  const effectiveNewDepIds = useMemo(
+    () => Array.from(new Set([...newManualDepIds, ...modalAutoDepIds])),
+    [newManualDepIds, modalAutoDepIds],
+  );
+
+  const selectedDepEdge = useMemo(() => {
+    if (!selectedEdgeId || !selectedEdgeId.startsWith("dep_")) return null;
+    const raw = selectedEdgeId.slice(4);
+    const arrowIdx = raw.indexOf("->");
+    if (arrowIdx <= 0) return null;
+    const sourceId = raw.slice(0, arrowIdx);
+    const targetId = raw.slice(arrowIdx + 2);
+    const sourceNode = snapshot.nodes.find((n) => n.id === sourceId);
+    const targetNode = snapshot.nodes.find((n) => n.id === targetId);
+    if (!sourceNode || !targetNode || !targetNode.dependsOn.includes(sourceId)) return null;
+    return { sourceNode, targetNode };
+  }, [selectedEdgeId, snapshot.nodes]);
+
+  const handleConnectDependency = useCallback(
+    async (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      if (connection.source === connection.target) {
+        onToast("不能把节点连到自己");
+        return;
+      }
+      if (
+        connection.sourceHandle === "sub-bottom" ||
+        connection.targetHandle === "sub-top"
+      ) {
+        return;
+      }
+      const src = snapshot.nodes.find((n) => n.id === connection.source);
+      const dst = snapshot.nodes.find((n) => n.id === connection.target);
+      if (!src || !dst) return;
+      if (dst.dependsOn.includes(src.id)) {
+        onToast(`「${src.title}」已经是「${dst.title}」的前置节点`);
+        return;
+      }
+      const nextDeps = [...dst.dependsOn, src.id];
+      if (wouldCreateDependencyCycleLocal(snapshot.nodes, dst.id, nextDeps)) {
+        onToast("不能连线：会形成循环依赖");
+        return;
+      }
+      try {
+        await rossyApi.updateNode(dst.id, { dependsOn: nextDeps });
+        onToast(`已连接先后顺序：「${src.title}」→「${dst.title}」`);
+        onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onRefresh, onToast, snapshot.nodes],
+  );
+
+  async function handleDisconnectSelectedEdge() {
+    if (!selectedDepEdge || edgeBusy) return;
+    setEdgeBusy(true);
+    try {
+      const { sourceNode, targetNode } = selectedDepEdge;
+      const nextDeps = targetNode.dependsOn.filter((id) => id !== sourceNode.id);
+      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
+      setSelectedEdgeId(null);
+      onToast(`已断开「${sourceNode.title}」→「${targetNode.title}」的依赖连线`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEdgeBusy(false);
+    }
+  }
 
   const prevFocusedRef = useRef<string | null>(null);
   const prevGroupRef = useRef<string | null>(null);
@@ -945,21 +1072,36 @@ function SpatialWorkflowCanvas({
           : activeGroupId
             ? touchesGroup
             : true;
+        const edgeId = `dep_${depId}->${wn.id}`;
+        const isEdgeSelected = selectedEdgeId === edgeId;
+        const effectiveStroke = isEdgeSelected ? COLOR.ink : stroke;
         flowEdges.push({
-          id: `dep_${depId}->${wn.id}`,
+          id: edgeId,
           source: depId,
           target: wn.id,
           animated: !isDone && isPending && inCtxEdge,
+          interactionWidth: 22,
           style: {
-            stroke,
-            strokeWidth:
-              (selectedNodeId || bothInGroup) && inCtxEdge ? 2.3 : isDone ? 1.8 : 1.6,
-            opacity: inCtxEdge ? (activeGroupId && !bothInGroup ? 0.72 : 1) : 0.14,
+            stroke: effectiveStroke,
+            strokeWidth: isEdgeSelected
+              ? 2.8
+              : (selectedNodeId || bothInGroup) && inCtxEdge
+                ? 2.3
+                : isDone
+                  ? 1.8
+                  : 1.6,
+            opacity: isEdgeSelected
+              ? 1
+              : inCtxEdge
+                ? activeGroupId && !bothInGroup
+                  ? 0.72
+                  : 1
+                : 0.14,
             ...(isDone && !(activeGroupId && !bothInGroup) ? {} : { strokeDasharray: "5 4" }),
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: stroke,
+            color: effectiveStroke,
           },
         });
       }
@@ -1051,6 +1193,7 @@ function SpatialWorkflowCanvas({
     lodMode,
     myAssignedCount,
     dropTargetId,
+    selectedEdgeId,
     handleClaimNode,
     handleDropMountSubNode,
     onSelectNode,
@@ -1133,7 +1276,8 @@ function SpatialWorkflowCanvas({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "Escape" && (selectedNodeId || activeGroupId)) {
+      if (e.key === "Escape" && (selectedNodeId || activeGroupId || selectedEdgeId)) {
+        setSelectedEdgeId(null);
         onSelectNode(null);
         onSelectGroup(null);
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
@@ -1149,7 +1293,7 @@ function SpatialWorkflowCanvas({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedNodeId, activeGroupId, onSelectNode, onSelectGroup, reactFlow, snapshot.nodes, currentMemberId]);
+  }, [selectedNodeId, activeGroupId, selectedEdgeId, onSelectNode, onSelectGroup, reactFlow, snapshot.nodes, currentMemberId]);
 
   async function handleAutoLayout() {
     setLayoutBusy(true);
@@ -1178,7 +1322,7 @@ function SpatialWorkflowCanvas({
         track: newTrack,
         priority: newPriority,
         ...(newParentId ? { parentId: newParentId } : {}),
-        dependsOn: newDepId ? [newDepId] : [],
+        dependsOn: effectiveNewDepIds,
         ownerMemberIds: newOwnerId ? [newOwnerId] : [],
         groupIds:
           newGroupIds.length > 0 ? newGroupIds : activeGroupId ? [activeGroupId] : [],
@@ -1186,14 +1330,21 @@ function SpatialWorkflowCanvas({
       });
       setNewTitle("");
       setNewDesc("");
-      setNewDepId("");
+      setNewManualDepIds([]);
+      setNewDismissedAutoDepIds([]);
       setNewParentId("");
       setNewOwnerId("");
       setNewGroupIds([]);
       setNewGroupVis("project");
       setNewPriority("P2");
       onCloseNewNodeModal();
-      onToast(newParentId ? "已创建子项" : "已创建节点");
+      onToast(
+        newParentId
+          ? "已创建子项"
+          : effectiveNewDepIds.length > 0
+            ? `已创建节点，并自动关联 ${effectiveNewDepIds.length} 个前置依赖`
+            : "已创建节点",
+      );
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -1222,8 +1373,18 @@ function SpatialWorkflowCanvas({
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
-        onNodeClick={(_e, node) => onSelectNode(node.id)}
+        onConnect={(connection) => void handleConnectDependency(connection)}
+        onEdgeClick={(_e, edge) => {
+          if (edge.id.startsWith("dep_")) {
+            setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
+          }
+        }}
+        onNodeClick={(_e, node) => {
+          setSelectedEdgeId(null);
+          onSelectNode(node.id);
+        }}
         onPaneClick={() => {
+          setSelectedEdgeId(null);
           if (selectedNodeId) onSelectNode(null);
         }}
         onNodeDragStart={(_e, node) => {
@@ -1280,7 +1441,9 @@ function SpatialWorkflowCanvas({
             if (d.selected) return COLOR.ink;
             if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
             if (d.lensState === "dimmed") return COLOR.rule;
-            if (d.workNode.derivedState.status === "blocked") return COLOR.collide;
+            if (d.workNode.derivedState.status === "blocked") {
+              return isWaitingOnPredecessorsOnly(d.workNode) ? COLOR.ink3 : COLOR.collide;
+            }
             if (d.workNode.derivedState.status === "needs_clarification") return COLOR.wait;
             if (d.workNode.derivedState.status === "completed") return COLOR.done;
             if (d.isMine) return COLOR.ink3;
@@ -1314,6 +1477,7 @@ function SpatialWorkflowCanvas({
           <button
             type="button"
             onClick={() => {
+              setSelectedEdgeId(null);
               onSelectNode(null);
               onSelectGroup(null);
             }}
@@ -1323,6 +1487,33 @@ function SpatialWorkflowCanvas({
           </button>
         )}
       </div>
+
+      {/* Selected dependency edge disconnect pill */}
+      {selectedDepEdge && (
+        <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-ink bg-surface px-3 py-1.5 text-caption shadow-pop">
+          <span className="max-w-[340px] truncate text-ink">
+            先后顺序：
+            <span className="font-medium">{selectedDepEdge.sourceNode.title}</span>
+            <span className="mx-1.5 text-ink-3">→</span>
+            <span className="font-medium">{selectedDepEdge.targetNode.title}</span>
+          </span>
+          <button
+            type="button"
+            disabled={edgeBusy}
+            onClick={() => void handleDisconnectSelectedEdge()}
+            className="rounded-btn border border-collide/40 bg-surface px-2 py-0.5 font-medium text-collide hover:bg-sunken disabled:opacity-50"
+          >
+            {edgeBusy ? "正在断开…" : "断开连线"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedEdgeId(null)}
+            className="rounded-btn px-1.5 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
+          >
+            取消
+          </button>
+        </div>
+      )}
 
       {/* Bottom-Left Spatial Controls: Zoom + LOD + Tiered Sub-Node Expand + Auto-Layout */}
       <div className="absolute bottom-4 left-4 z-10 flex flex-wrap items-center gap-2">
@@ -1446,12 +1637,41 @@ function SpatialWorkflowCanvas({
 
               <div>
                 <label className="mb-1 block font-medium text-ink-2">目标和验收标准</label>
-                <textarea
+                <MentionTextarea
                   value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
+                  onChange={setNewDesc}
+                  members={snapshot.members}
+                  groups={snapshot.groups}
+                  nodes={snapshot.nodes}
+                  activeGroupId={modalActiveGroupId}
+                  onReferenceNodeId={(nid) => {
+                    setNewDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
+                    setNewManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
+                  }}
                   rows={2}
-                  placeholder="做完是什么样子"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                  placeholder="做完是什么样子（写「在…之后」会自动识别前置，输入 # 可选前置节点）"
+                  className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+              </div>
+
+              <div className="rounded-tag border border-rule bg-surface p-2.5">
+                <PredecessorPicker
+                  nodes={snapshot.nodes}
+                  groups={snapshot.groups}
+                  activeGroupId={modalActiveGroupId}
+                  selectedIds={effectiveNewDepIds}
+                  autoSelectedIds={modalAutoDepIds}
+                  suggestions={modalPredecessorSuggestions}
+                  onAdd={(nid) => {
+                    setNewDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
+                    setNewManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
+                  }}
+                  onRemove={(nid) => {
+                    setNewManualDepIds((prev) => prev.filter((id) => id !== nid));
+                    setNewDismissedAutoDepIds((prev) =>
+                      prev.includes(nid) ? prev : [...prev, nid],
+                    );
+                  }}
                 />
               </div>
 
@@ -1474,38 +1694,20 @@ function SpatialWorkflowCanvas({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-ink-2">要等哪个节点完成</label>
+                  <label className="mb-1 block font-medium text-ink-2">负责人</label>
                   <select
-                    value={newDepId}
-                    onChange={(e) => setNewDepId(e.target.value)}
+                    value={newOwnerId}
+                    onChange={(e) => setNewOwnerId(e.target.value)}
                     className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
                   >
-                    <option value="">不用等</option>
-                    {snapshot.nodes
-                      .filter((n) => !isSubNode(n))
-                      .map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.title}
-                        </option>
-                      ))}
+                    <option value="">先不指定，让 Agent 判断谁合适</option>
+                    {snapshot.members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
                   </select>
                 </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">负责人</label>
-                <select
-                  value={newOwnerId}
-                  onChange={(e) => setNewOwnerId(e.target.value)}
-                  className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink"
-                >
-                  <option value="">先不指定，让 Agent 判断谁合适</option>
-                  {snapshot.members.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               {snapshot.groups.filter((g) => !g.archivedAt).length > 0 && (

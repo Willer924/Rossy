@@ -36,6 +36,7 @@ import { WorkflowGraph } from "./components/WorkflowGraph";
 import { WorkspaceAdminModal } from "./components/WorkspaceAdminModal";
 import { WorktreeRadarView } from "./components/WorktreeRadarView";
 import type {
+  EnrichedWorkNode,
   GroupColor,
   PriorityLevel,
   Project,
@@ -108,6 +109,11 @@ export function App() {
   const [showPreFlight, setShowPreFlight] = useState(false);
   const [showAgentBridge, setShowAgentBridge] = useState(false);
   const [showNewNodeModal, setShowNewNodeModal] = useState(false);
+  const [newNodePreset, setNewNodePreset] = useState<{
+    dependsOnIds?: string[];
+    groupIds?: string[];
+    track?: ProjectTrack;
+  } | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDesc, setNewProjectDesc] = useState("");
@@ -365,7 +371,19 @@ export function App() {
     setDragHoverGroupId(null);
     setDragHoverTriage(false);
   }, []);
-  const handleCloseNewNodeModal = useCallback(() => setShowNewNodeModal(false), []);
+  const handleCloseNewNodeModal = useCallback(() => {
+    setShowNewNodeModal(false);
+    setNewNodePreset(null);
+  }, []);
+  const handleOpenFollowUpModal = useCallback((upstreamNode: EnrichedWorkNode) => {
+    setNewNodePreset({
+      dependsOnIds: [upstreamNode.id],
+      groupIds: upstreamNode.groupIds ?? [],
+      track: upstreamNode.track,
+    });
+    setActiveTab("workflow");
+    setShowNewNodeModal(true);
+  }, []);
 
   // Initial load + reload whenever the active account changes. Project switches call
   // loadProjectsAndSnapshot explicitly, so activeProjectId is intentionally not a dependency.
@@ -1534,7 +1552,10 @@ export function App() {
                   {activeTab === "workflow" && (
                     <button
                       type="button"
-                      onClick={() => setShowNewNodeModal(true)}
+                      onClick={() => {
+                        setNewNodePreset(null);
+                        setShowNewNodeModal(true);
+                      }}
                       className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
                     >
                       <Plus className="h-4 w-4" />
@@ -1744,6 +1765,7 @@ export function App() {
                     onStartAssignDrag={setDraggingNodeId}
                     onEndAssignDrag={handleEndAssignDrag}
                     showNewNodeModal={showNewNodeModal}
+                    newNodePreset={newNodePreset}
                     onCloseNewNodeModal={handleCloseNewNodeModal}
                   />
                 ) : (
@@ -1818,6 +1840,7 @@ export function App() {
                   onCollapse={() => setInspectorCollapsed(true)}
                   onRefresh={refreshWorkspace}
                   onOpenPreFlight={() => setShowPreFlight(true)}
+                  onOpenFollowUpModal={handleOpenFollowUpModal}
                   onToast={showToast}
                 />
               </div>

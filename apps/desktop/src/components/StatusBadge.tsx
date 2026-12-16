@@ -44,11 +44,20 @@ const STATUS_META: Record<
 export function InferredStatusBadge({
   status,
   isManualOverride,
+  waitingOnPredecessor = false,
 }: {
   status: InferredNodeStatus;
   isManualOverride?: boolean;
+  waitingOnPredecessor?: boolean;
 }) {
-  const meta = STATUS_META[status];
+  const isPlannedWait = status === "blocked" && waitingOnPredecessor && !isManualOverride;
+  const meta = isPlannedWait
+    ? {
+        label: "等待前置",
+        dotColor: "bg-ink-3",
+        textColor: "text-ink-2",
+      }
+    : STATUS_META[status];
   return (
     <span
       className={`inline-flex items-center gap-1.5 whitespace-nowrap text-caption font-medium ${meta.textColor}`}

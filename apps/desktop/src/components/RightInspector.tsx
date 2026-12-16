@@ -9,6 +9,8 @@ import {
   HelpCircle,
   Lock,
   PanelRightClose,
+  Plus,
+  X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { rossyApi } from "../api";
@@ -32,11 +34,15 @@ import {
   getGroupLensSets,
   isSharedSubNode,
   isSubNode,
+  isWaitingOnPredecessorsOnly,
   recommendMembersForNodeLocal,
+  suggestPredecessorNodes,
+  wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
 import { NodeArtifactsSection } from "./NodeArtifactsSection";
+import { PredecessorPicker } from "./PredecessorPicker";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 type FocusTab = "stream" | "structure" | "context";
@@ -72,6 +78,7 @@ export function RightInspector({
   onCollapse,
   onRefresh,
   onOpenPreFlight,
+  onOpenFollowUpModal,
   onToast,
 }: {
   snapshot: ProjectSnapshot;
@@ -87,6 +94,7 @@ export function RightInspector({
   onCollapse: () => void;
   onRefresh: () => void;
   onOpenPreFlight: () => void;
+  onOpenFollowUpModal?: (node: EnrichedWorkNode) => void;
   onToast: (msg: string) => void;
 }) {
   const [focusTab, setFocusTab] = useState<FocusTab>("stream");
@@ -103,11 +111,15 @@ export function RightInspector({
   const [globalTargetNodeId, setGlobalTargetNodeId] = useState<string>("");
   const [groupComposerText, setGroupComposerText] = useState("");
   const [groupComposerPrivate, setGroupComposerPrivate] = useState(false);
+  const [groupManualDepIds, setGroupManualDepIds] = useState<string[]>([]);
+  const [groupDismissedAutoDepIds, setGroupDismissedAutoDepIds] = useState<string[]>([]);
+  const [groupMentionTargets, setGroupMentionTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [showOverrideMenu, setShowOverrideMenu] = useState(false);
   const [showReassignMenu, setShowReassignMenu] = useState(false);
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [linkCandidateId, setLinkCandidateId] = useState("");
+  const [depCandidateId, setDepCandidateId] = useState("");
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -125,6 +137,31 @@ export function RightInspector({
     if (!node) return [];
     return recommendMembersForNodeLocal(snapshot, node);
   }, [snapshot, node]);
+
+  // Instant 0ms predecessor inference for the Group Quick Composer
+  const groupPredecessorSuggestions = useMemo(
+    () =>
+      suggestPredecessorNodes(snapshot.nodes, groupComposerText, {
+        activeGroupId,
+      }),
+    [snapshot.nodes, groupComposerText, activeGroupId],
+  );
+  const groupAutoDepIds = useMemo(
+    () =>
+      groupPredecessorSuggestions
+        .filter(
+          (s) =>
+            s.autoSelect &&
+            !groupDismissedAutoDepIds.includes(s.nodeId) &&
+            !groupManualDepIds.includes(s.nodeId),
+        )
+        .map((s) => s.nodeId),
+    [groupPredecessorSuggestions, groupDismissedAutoDepIds, groupManualDepIds],
+  );
+  const groupEffectiveDepIds = useMemo(
+    () => Array.from(new Set([...groupManualDepIds, ...groupAutoDepIds])),
+    [groupManualDepIds, groupAutoDepIds],
+  );
 
   function toggleTarget(memberId: string) {
     setSelectedTargets((prev) =>
@@ -354,6 +391,8 @@ export function RightInspector({
     if (!body || busy) return;
     setBusy(true);
     try {
+      const deps = groupEffectiveDepIds;
+      const mentioned = groupMentionTargets;
       // F16: atomic single-transaction node + initial Request creation on server.
       await rossyApi.createNode({
         projectId: snapshot.project.id,
@@ -361,20 +400,27 @@ export function RightInspector({
         description: body,
         track: snapshot.project.defaultTrack,
         priority: "P2",
-        dependsOn: [],
+        dependsOn: deps,
         ownerMemberIds: [],
         groupIds: [group.id],
         groupVisibility: groupComposerPrivate ? "group_only" : "project",
         initialRequest: {
           authorMemberId: currentMemberId,
           body,
-          targetMemberIds: [],
+          targetMemberIds: mentioned,
           blocking: false,
           acceptanceCriteria: [],
         },
       });
       setGroupComposerText("");
-      onToast(`已在「${group.name}」新建节点，组内的 Agent 会判断该谁接`);
+      setGroupManualDepIds([]);
+      setGroupDismissedAutoDepIds([]);
+      setGroupMentionTargets([]);
+      onToast(
+        deps.length > 0
+          ? `已在「${group.name}」新建节点，并自动关联 ${deps.length} 个前置依赖`
+          : `已在「${group.name}」新建节点，组内的 Agent 会判断该谁接`,
+      );
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -654,6 +700,7 @@ export function RightInspector({
                       <InferredStatusBadge
                         status={gn.derivedState.status}
                         isManualOverride={gn.derivedState.isManualOverride}
+                        waitingOnPredecessor={isWaitingOnPredecessorsOnly(gn)}
                       />
                     </button>
                   ))}
@@ -688,8 +735,8 @@ export function RightInspector({
           </div>
 
           {/* Group composer */}
-          <div className="border-t border-rule bg-surface px-4 py-3">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
+          <div className="space-y-2 border-t border-rule bg-surface px-4 py-3">
+            <div className="flex items-center justify-between gap-2 text-caption">
               <span className="font-medium text-ink-2">在「{activeGroup.name}」里新建节点</span>
               <label className="inline-flex cursor-pointer items-center gap-1 text-ink-2">
                 <input
@@ -701,26 +748,77 @@ export function RightInspector({
                 只让组内和管理员看到
               </label>
             </div>
-            <div className="flex gap-1.5">
-              <input
+
+            <PredecessorPicker
+              compact
+              nodes={snapshot.nodes}
+              groups={snapshot.groups}
+              activeGroupId={activeGroup.id}
+              selectedIds={groupEffectiveDepIds}
+              autoSelectedIds={groupAutoDepIds}
+              suggestions={groupPredecessorSuggestions}
+              onAdd={(nid) => {
+                setGroupDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
+                setGroupManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
+              }}
+              onRemove={(nid) => {
+                setGroupManualDepIds((prev) => prev.filter((id) => id !== nid));
+                setGroupDismissedAutoDepIds((prev) =>
+                  prev.includes(nid) ? prev : [...prev, nid],
+                );
+              }}
+            />
+
+            {groupMentionTargets.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-caption text-ink-2">
+                <span>将提醒：</span>
+                {groupMentionTargets.map((mid) => (
+                  <button
+                    key={mid}
+                    type="button"
+                    onClick={() =>
+                      setGroupMentionTargets((prev) => prev.filter((id) => id !== mid))
+                    }
+                    className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-1.5 py-0.5 text-ink hover:bg-sunken"
+                    title="点击移除提醒"
+                  >
+                    <IdentityDot memberId={mid} />
+                    {memberName(mid)}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-end gap-1.5">
+              <MentionTextarea
                 value={groupComposerText}
-                onChange={(e) => setGroupComposerText(e.target.value)}
-                onKeyDown={(e) => {
-                  // F14: ignore Enter while an IME (e.g. Chinese pinyin) is composing.
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && groupComposerText.trim() && !busy) {
-                    e.preventDefault();
+                onChange={setGroupComposerText}
+                members={snapshot.members}
+                groups={snapshot.groups}
+                nodes={snapshot.nodes}
+                activeGroupId={activeGroup.id}
+                submitOnEnter
+                onMentionMemberIds={(ids) =>
+                  setGroupMentionTargets((prev) => Array.from(new Set([...prev, ...ids])))
+                }
+                onReferenceNodeId={(nid) => {
+                  setGroupDismissedAutoDepIds((prev) => prev.filter((id) => id !== nid));
+                  setGroupManualDepIds((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
+                }}
+                onSubmitShortcut={() => {
+                  if (groupComposerText.trim() && !busy) {
                     void submitGroupComposer(activeGroup);
                   }
                 }}
-                placeholder="要做什么？回车创建"
-                className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                rows={2}
+                placeholder="要做什么？写「在…之后」自动识别前置，输入 # 选前置节点，回车创建"
+                className="w-full resize-none rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
               <button
                 type="button"
                 disabled={busy || !groupComposerText.trim()}
                 onClick={() => void submitGroupComposer(activeGroup)}
-                className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                className="shrink-0 rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
               >
                 创建
               </button>
@@ -1088,7 +1186,11 @@ export function RightInspector({
                     <div className="min-w-0">
                       <div className="truncate text-body font-medium text-ink">{item.title}</div>
                       <div className="mt-0.5 flex items-center gap-3 text-caption text-ink-2">
-                        <InferredStatusBadge status={item.derivedState.status} />
+                        <InferredStatusBadge
+                          status={item.derivedState.status}
+                          isManualOverride={item.derivedState.isManualOverride}
+                          waitingOnPredecessor={isWaitingOnPredecessorsOnly(item)}
+                        />
                         <PriorityBadge priority={item.priority} />
                         {isSharedSubNode(item) && (
                           <span className="inline-flex items-center gap-1">
@@ -1263,6 +1365,20 @@ export function RightInspector({
   const linkableCandidates = snapshot.nodes.filter(
     (n) => n.id !== node.id && !getAllParentIds(n).includes(node.id),
   );
+  const addableDepCandidates = snapshot.nodes
+    .filter(
+      (n) =>
+        n.id !== node.id &&
+        !node.dependsOn.includes(n.id) &&
+        !wouldCreateDependencyCycleLocal(snapshot.nodes, node.id, [...node.dependsOn, n.id]),
+    )
+    .sort((a, b) => {
+      const nodeGroupsSet = new Set(node.groupIds ?? []);
+      const aShare = (a.groupIds ?? []).some((gid) => nodeGroupsSet.has(gid)) ? 1 : 0;
+      const bShare = (b.groupIds ?? []).some((gid) => nodeGroupsSet.has(gid)) ? 1 : 0;
+      if (aShare !== bShare) return bShare - aShare;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
   const nodeWorktrees = snapshot.worktrees.filter((w) => w.nodeId === node.id);
   const nodeConflicts = snapshot.conflicts.filter((c) =>
     c.participants.some((p) => p.nodeId === node.id),
@@ -1313,6 +1429,41 @@ export function RightInspector({
     }
   }
 
+  async function handleAddUpstreamDep(targetNode: EnrichedWorkNode, depNodeId: string) {
+    if (!depNodeId || busy) return;
+    const nextDeps = Array.from(new Set([...targetNode.dependsOn, depNodeId]));
+    if (wouldCreateDependencyCycleLocal(snapshot.nodes, targetNode.id, nextDeps)) {
+      onToast("不能添加：会形成循环依赖");
+      return;
+    }
+    setBusy(true);
+    try {
+      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
+      setDepCandidateId("");
+      onToast(`已关联前置「${nodeOf(depNodeId)?.title ?? depNodeId}」`);
+      onRefresh();
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveUpstreamDep(targetNode: EnrichedWorkNode, depNodeId: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const nextDeps = targetNode.dependsOn.filter((id) => id !== depNodeId);
+      await rossyApi.updateNode(targetNode.id, { dependsOn: nextDeps });
+      onToast(`已移除前置「${nodeOf(depNodeId)?.title ?? depNodeId}」`);
+      onRefresh();
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const STATUS_WORD: Partial<Record<InferredNodeStatus, string>> = {
     active: "进行中",
     blocked: "已阻塞",
@@ -1320,7 +1471,10 @@ export function RightInspector({
   };
   const tabs: Array<{ id: FocusTab; label: string }> = [
     { id: "stream", label: `讨论（${nodeItems.length}）` },
-    { id: "structure", label: `子项和依赖（${childSubNodes.length}）` },
+    {
+      id: "structure",
+      label: `子项和依赖（${childSubNodes.length + upstreamNodes.length + downstreamNodes.length}）`,
+    },
     {
       id: "context",
       label:
@@ -1351,6 +1505,7 @@ export function RightInspector({
               <InferredStatusBadge
                 status={node.derivedState.status}
                 isManualOverride={node.derivedState.isManualOverride}
+                waitingOnPredecessor={isWaitingOnPredecessorsOnly(node)}
               />
             </div>
             <div className="relative">
@@ -1408,6 +1563,17 @@ export function RightInspector({
                 className="rounded-btn bg-ink px-2.5 py-0.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
               >
                 认领
+              </button>
+            )}
+            {onOpenFollowUpModal && (
+              <button
+                type="button"
+                onClick={() => onOpenFollowUpModal(node)}
+                title="以当前节点为前置，直接创建下一步节点"
+                className="inline-flex items-center gap-0.5 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                后续节点
               </button>
             )}
             <button
@@ -1950,7 +2116,11 @@ export function RightInspector({
                           >
                             {sub.title}
                           </button>
-                          <InferredStatusBadge status={sub.derivedState.status} />
+                          <InferredStatusBadge
+                            status={sub.derivedState.status}
+                            isManualOverride={sub.derivedState.isManualOverride}
+                            waitingOnPredecessor={isWaitingOnPredecessorsOnly(sub)}
+                          />
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2">
@@ -2041,29 +2211,88 @@ export function RightInspector({
 
             {/* Dependencies */}
             <section className="py-5">
-              <h3 className="mb-2 text-section font-semibold text-ink">上下游</h3>
-              <div className="mb-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-section font-semibold text-ink">上下游</h3>
+                <span className="text-caption text-ink-3">画布上也可拖左右圆点连线</span>
+              </div>
+              <div className="mb-4">
                 <div className="mb-1 text-caption text-ink-3">要先等这些完成</div>
                 {upstreamNodes.length === 0 ? (
                   <p className="text-body text-ink-2">不用等，这是起点。</p>
                 ) : (
-                  <div className="-mx-2">
+                  <div className="-mx-2 space-y-0.5">
                     {upstreamNodes.map((u) => (
-                      <button
+                      <div
                         key={u.id}
-                        type="button"
-                        onClick={() => onSelectNode(u.id)}
-                        className="flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left hover:bg-sunken"
+                        className="flex items-center justify-between gap-1.5 rounded-btn px-2 py-1.5 hover:bg-sunken"
                       >
-                        <span className="truncate text-body text-ink">{u.title}</span>
-                        <InferredStatusBadge status={u.derivedState.status} />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectNode(u.id)}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                        >
+                          <span className="truncate text-body text-ink">{u.title}</span>
+                          <InferredStatusBadge
+                            status={u.derivedState.status}
+                            isManualOverride={u.derivedState.isManualOverride}
+                            waitingOnPredecessor={isWaitingOnPredecessorsOnly(u)}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRemoveUpstreamDep(node, u.id)}
+                          title="移除这项前置依赖"
+                          aria-label={`移除前置「${u.title}」`}
+                          className="shrink-0 rounded-tag p-1 text-ink-3 hover:bg-surface hover:text-collide disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     ))}
+                  </div>
+                )}
+
+                {addableDepCandidates.length > 0 && (
+                  <div className="mt-2 flex gap-1.5">
+                    <select
+                      value={depCandidateId}
+                      onChange={(e) => setDepCandidateId(e.target.value)}
+                      aria-label="添加前置节点"
+                      className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2 py-1 text-body text-ink outline-none focus:border-ink"
+                    >
+                      <option value="">+ 添加一个前置节点…</option>
+                      {addableDepCandidates.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.priority ?? "P2"}　{c.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy || !depCandidateId}
+                      onClick={() => void handleAddUpstreamDep(node, depCandidateId)}
+                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-40"
+                    >
+                      关联
+                    </button>
                   </div>
                 )}
               </div>
               <div>
-                <div className="mb-1 text-caption text-ink-3">在等这个节点的</div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="text-caption text-ink-3">在等这个节点的</span>
+                  {onOpenFollowUpModal && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenFollowUpModal(node)}
+                      className="inline-flex items-center gap-0.5 rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      新建后续节点
+                    </button>
+                  )}
+                </div>
                 {downstreamNodes.length === 0 ? (
                   <p className="text-body text-ink-2">没有，这是终点。</p>
                 ) : (
@@ -2076,7 +2305,11 @@ export function RightInspector({
                         className="flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left hover:bg-sunken"
                       >
                         <span className="truncate text-body text-ink">{d.title}</span>
-                        <InferredStatusBadge status={d.derivedState.status} />
+                        <InferredStatusBadge
+                          status={d.derivedState.status}
+                          isManualOverride={d.derivedState.isManualOverride}
+                          waitingOnPredecessor={isWaitingOnPredecessorsOnly(d)}
+                        />
                       </button>
                     ))}
                   </div>

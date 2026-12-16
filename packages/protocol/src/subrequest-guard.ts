@@ -142,6 +142,41 @@ export function wouldCreateParentCycle(
 }
 
 /**
+ * Checks whether setting `targetNodeId`'s `dependsOn` to `candidateDependsOn`
+ * would introduce a cycle in the workflow dependency DAG (A -> B -> ... -> A).
+ */
+export function wouldCreateDependencyCycle(
+  nodes: Array<Pick<WorkNode, "id" | "dependsOn">>,
+  targetNodeId: string,
+  candidateDependsOn: string[],
+): boolean {
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set<string>();
+  const stack: string[] = [];
+
+  for (const depId of candidateDependsOn) {
+    if (!depId) continue;
+    if (depId === targetNodeId) return true;
+    stack.push(depId);
+  }
+
+  // Walk upstream through `dependsOn` from every proposed predecessor.
+  // If we can reach `targetNodeId`, then `targetNodeId` is already upstream of `depId` -> cycle.
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    if (curr === targetNodeId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    const node = nodeById.get(curr);
+    if (!node) continue;
+    for (const up of node.dependsOn ?? []) {
+      if (up) stack.push(up);
+    }
+  }
+  return false;
+}
+
+/**
  * Computes maximum nesting depth of a node in the parent hierarchy (root = 0, child = 1, ...).
  */
 export function getNodeNestingDepth(nodes: WorkNode[], nodeId: string): number {

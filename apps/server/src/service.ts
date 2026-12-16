@@ -20,6 +20,7 @@ import {
   requiredScopeForMcpResource,
   requiredScopeForMcpTool,
   validateSubNodeCreation,
+  wouldCreateDependencyCycle,
   wouldCreateParentCycle,
   type AgentScope,
   type ArtifactProvider,
@@ -610,19 +611,41 @@ export class RossyService {
     }
 
     const now = new Date().toISOString();
+    const cleanDependsOn = Array.from(new Set((input.dependsOn ?? []).filter(Boolean)));
     const primaryParent = input.parentId
       ? existingNodes.find((n) => n.id === input.parentId)
       : undefined;
+    const depNodes = cleanDependsOn
+      .map((id) => existingNodes.find((n) => n.id === id))
+      .filter((n): n is StoredWorkNode => Boolean(n));
     const siblingCount = input.parentId
       ? existingNodes.filter((n) => getAllParentIds(n).includes(input.parentId!)).length
       : existingNodes.filter((n) => !n.parentId).length;
 
-    const defaultX = primaryParent
-      ? primaryParent.posX + 40 + (siblingCount % 2) * 230
-      : 100 + (siblingCount % 3) * 340;
-    const defaultY = primaryParent
-      ? primaryParent.posY + 235 + Math.floor(siblingCount / 2) * 140
-      : 80 + Math.floor(siblingCount / 3) * 240;
+    let defaultX: number;
+    let defaultY: number;
+    if (primaryParent) {
+      defaultX = primaryParent.posX + 40 + (siblingCount % 2) * 230;
+      defaultY = primaryParent.posY + 235 + Math.floor(siblingCount / 2) * 140;
+    } else if (depNodes.length > 0) {
+      // Place dependent nodes neatly to the right of their latest upstream dependency
+      // so the left-to-right flow arrow is immediately readable without manual auto-layout.
+      defaultX = Math.max(...depNodes.map((d) => d.posX)) + 360;
+      defaultY = Math.round(depNodes.reduce((sum, d) => sum + d.posY, 0) / depNodes.length);
+      let safety = 0;
+      while (
+        safety < 20 &&
+        existingNodes.some(
+          (n) => Math.abs(n.posX - defaultX) < 240 && Math.abs(n.posY - defaultY) < 180,
+        )
+      ) {
+        defaultY += 220;
+        safety++;
+      }
+    } else {
+      defaultX = 100 + (siblingCount % 3) * 340;
+      defaultY = 80 + Math.floor(siblingCount / 3) * 240;
+    }
 
     const linkedParents = Array.from(
       new Set((input.linkedParentIds ?? []).filter((id) => id && id !== input.parentId)),
@@ -640,7 +663,7 @@ export class RossyService {
       linkedParentIds: linkedParents,
       promotedToCanvas: Boolean(input.promotedToCanvas),
       groundedInEventIds: input.groundedInEventIds ?? [],
-      dependsOn: input.dependsOn ?? [],
+      dependsOn: cleanDependsOn,
       ownerMemberIds: input.ownerMemberIds ?? [],
       groupIds: Array.from(new Set(input.groupIds ?? [])),
       groupVisibility: input.groupVisibility ?? "project",
@@ -921,6 +944,17 @@ export class RossyService {
       nodeIds: patch.dependsOn ?? [],
       groupIds: patch.groupIds ?? [],
     });
+    let validatedDependsOn: string[] | undefined;
+    if (patch.dependsOn !== undefined) {
+      if (patch.dependsOn.includes(nodeId)) {
+        throw this.httpError("不能把节点设为自己的前置依赖", 400);
+      }
+      validatedDependsOn = Array.from(new Set(patch.dependsOn.filter(Boolean)));
+      const projectNodes = this.store.listNodes(node.projectId);
+      if (wouldCreateDependencyCycle(projectNodes, nodeId, validatedDependsOn)) {
+        throw this.httpError("不能形成循环依赖：所选前置节点已经直接或间接依赖当前节点", 400);
+      }
+    }
     const now = new Date().toISOString();
     const updated: StoredWorkNode = {
       ...node,
@@ -937,9 +971,7 @@ export class RossyService {
       ...(patch.groupVisibility !== undefined
         ? { groupVisibility: patch.groupVisibility }
         : {}),
-      ...(patch.dependsOn !== undefined
-        ? { dependsOn: Array.from(new Set(patch.dependsOn.filter((d) => d !== nodeId))) }
-        : {}),
+      ...(validatedDependsOn !== undefined ? { dependsOn: validatedDependsOn } : {}),
       ...(patch.promotedToCanvas !== undefined
         ? { promotedToCanvas: patch.promotedToCanvas }
         : {}),

@@ -412,3 +412,280 @@ export function getContextNeighborhoodIds(
 
   return result;
 }
+
+/**
+ * Returns true when a node's inferred `blocked` state comes *exclusively* from
+ * unfinished upstream dependencies (planned sequential waiting, not an error/conflict).
+ */
+export function isWaitingOnPredecessorsOnly(
+  node: Pick<EnrichedWorkNode, "derivedState">,
+): boolean {
+  const { status, isManualOverride, reasons } = node.derivedState;
+  return (
+    status === "blocked" &&
+    !isManualOverride &&
+    reasons.length > 0 &&
+    reasons.every((r) => r.startsWith("前置依赖未完成："))
+  );
+}
+
+/**
+ * Client-side 0ms DAG cycle guard (mirrors protocol `wouldCreateDependencyCycle`).
+ */
+export function wouldCreateDependencyCycleLocal(
+  nodes: Array<Pick<EnrichedWorkNode, "id" | "dependsOn">>,
+  targetNodeId: string,
+  candidateDependsOn: string[],
+): boolean {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  for (const depId of candidateDependsOn) {
+    if (!depId) continue;
+    if (depId === targetNodeId) return true;
+    stack.push(depId);
+  }
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    if (curr === targetNodeId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    const node = byId.get(curr);
+    if (!node) continue;
+    for (const up of node.dependsOn) {
+      if (up) stack.push(up);
+    }
+  }
+  return false;
+}
+
+export interface PredecessorSuggestion {
+  nodeId: string;
+  title: string;
+  confidence: "high" | "medium";
+  score: number;
+  reason: string;
+  cueText?: string;
+  sameGroup: boolean;
+  /** True only when an explicit ordering cue + strong candidate match are both present. */
+  autoSelect: boolean;
+  /** Pluggable source tag so Phase 2 Tier-1 semantic LLM can feed the exact same UI. */
+  source: "heuristic" | "semantic";
+}
+
+const SEQUENCE_CLAUSE_PATTERNS: RegExp[] = [
+  /在([^，。；！？,\n]{2,28}?)(?:之后|以后|完成后|确认后|通过后|上线后|评审后|定稿后|落地后|结束后)/,
+  /(?:先等|需要等|等待|等|待)([^，。；！？,\n]{2,28}?)(?:完成|确认|通过|定稿|上线|结束|评审|落地|出来|搞定|做好|之后|后)/,
+  /(?:基于|依赖|前置(?:为|是)?|承接|接续)([^，。；！？,\n]{2,24}?)(?:[，。；！？,\s]|来|去|做|开发|设计|实现|推进|上线|$)/,
+  /([^，。；！？,\n]{2,24}?)(?:完成后|确认后|通过后|评审后|定稿后|上线后|结束后|落地后)/,
+  /(?:after|once|following|depends\s+on|blocked\s+by|waiting\s+for|based\s+on)\s+([^,.;!\n]{2,40})/i,
+];
+
+const GENERAL_ORDER_CUE_RE =
+  /(?:之后|以后|完成后|确认后|通过后|评审后|定稿后|上线后|下一步|接着|紧接着|随后|后续|前置|依赖|先等|等待|基于|\b(?:after|once|then|next|depends\s+on|blocked\s+by|following)\b)/i;
+
+const ANAPHORIC_BACKREF_RE =
+  /(?:上一个|上一步|前面那个|前一个|刚建的|上述|前序|上面那个|该方案|这步|这一步|\b(?:previous|prior|above)\b)/i;
+
+const GENERIC_CLAUSE_STRIP_RE = /^(?:先把|把|先|完成|确认|做完|做好|搞定|这个|那个|该|上述)/;
+
+function extractSequenceCue(text: string): {
+  hasOrderCue: boolean;
+  hasAnaphoricCue: boolean;
+  cueClause: string;
+  cueText: string;
+} {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { hasOrderCue: false, hasAnaphoricCue: false, cueClause: "", cueText: "" };
+  }
+  const hasAnaphoricCue = ANAPHORIC_BACKREF_RE.test(trimmed);
+  for (const re of SEQUENCE_CLAUSE_PATTERNS) {
+    const m = re.exec(trimmed);
+    if (m && m[1]) {
+      const clause = m[1].trim();
+      if (clause.length >= 2) {
+        return {
+          hasOrderCue: true,
+          hasAnaphoricCue,
+          cueClause: clause,
+          cueText: m[0].trim(),
+        };
+      }
+    }
+  }
+  return {
+    hasOrderCue: GENERAL_ORDER_CUE_RE.test(trimmed) || hasAnaphoricCue,
+    hasAnaphoricCue,
+    cueClause: "",
+    cueText: "",
+  };
+}
+
+function computeClauseMatchScore(clause: string, targetTitle: string, targetDesc: string): number {
+  const normClause = clause.trim().toLowerCase();
+  if (normClause.length < 2) return 0;
+  const normTitle = targetTitle.trim().toLowerCase();
+  const normFull = `${normTitle} ${targetDesc.trim().toLowerCase()}`.trim();
+
+  if (normTitle.includes(normClause)) {
+    return normClause.length >= 3 ? 0.96 : 0.72;
+  }
+  const stripped = normClause.replace(GENERIC_CLAUSE_STRIP_RE, "").trim();
+  if (stripped.length >= 2 && normTitle.includes(stripped)) {
+    return stripped.length >= 3 ? 0.9 : 0.68;
+  }
+  if (normClause.length >= 3 && normFull.includes(normClause)) {
+    return 0.84;
+  }
+
+  const clauseTokens = extractTokens(stripped.length >= 2 ? stripped : normClause);
+  const titleTokens = extractTokens(normTitle);
+  const fullTokens = extractTokens(normFull);
+  if (clauseTokens.size === 0) return 0;
+
+  let hitTitle = 0;
+  let hitFull = 0;
+  for (const tok of clauseTokens) {
+    if (titleTokens.has(tok)) hitTitle++;
+    if (fullTokens.has(tok)) hitFull++;
+  }
+  const titleContainment = hitTitle / clauseTokens.size;
+  const fullContainment = hitFull / clauseTokens.size;
+  return Math.round(Math.max(titleContainment * 0.92, fullContainment * 0.8) * 100) / 100;
+}
+
+/**
+ * Deterministic 0ms predecessor recommender (Phase 1).
+ * Never auto-selects without an explicit ordering cue so parallel tasks are never
+ * falsely chained into `blocked`. Designed to share the `PredecessorSuggestion`
+ * contract with Phase 2 Tier-1 semantic LLM inference.
+ */
+export function suggestPredecessorNodes(
+  nodes: EnrichedWorkNode[],
+  draftText: string,
+  options: {
+    activeGroupId?: string | null;
+    excludeNodeId?: string;
+  } = {},
+): PredecessorSuggestion[] {
+  const trimmed = draftText.trim();
+  if (trimmed.length < 2 || nodes.length === 0) return [];
+
+  const { hasOrderCue, hasAnaphoricCue, cueClause, cueText } = extractSequenceCue(trimmed);
+  const activeGroupId = options.activeGroupId ?? null;
+  const nowMs = Date.now();
+
+  const eligible = nodes.filter((n) => n.id !== options.excludeNodeId);
+  if (eligible.length === 0) return [];
+
+  // Identify most recently created node in the active group (for anaphoric back-references).
+  const sameGroupSorted = activeGroupId
+    ? eligible
+        .filter((n) => (n.groupIds ?? []).includes(activeGroupId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    : [];
+  const latestSameGroupId = sameGroupSorted[0]?.id ?? null;
+
+  const scored: Array<PredecessorSuggestion & { rawClauseScore: number }> = [];
+
+  for (const n of eligible) {
+    const sameGroup = Boolean(activeGroupId && (n.groupIds ?? []).includes(activeGroupId));
+    const rawClauseScore = cueClause
+      ? computeClauseMatchScore(cueClause, n.title, n.description)
+      : 0;
+    const fullTextScore = computeTextSimilarity(trimmed, `${n.title} ${n.description}`.trim());
+
+    const createdMs = Date.parse(n.createdAt);
+    const ageMs = Number.isNaN(createdMs) ? Number.MAX_SAFE_INTEGER : Math.max(0, nowMs - createdMs);
+    const recencyBoost =
+      ageMs <= 2 * 60 * 60 * 1000
+        ? 0.1
+        : ageMs <= 24 * 60 * 60 * 1000
+          ? 0.06
+          : ageMs <= 7 * 24 * 60 * 60 * 1000
+            ? 0.03
+            : 0;
+
+    let baseScore = Math.max(rawClauseScore, fullTextScore * 0.72);
+    const isLatestSameGroup = Boolean(latestSameGroupId && n.id === latestSameGroupId);
+    if (hasAnaphoricCue && isLatestSameGroup) {
+      baseScore = Math.max(baseScore, 0.72);
+    } else if (hasOrderCue && !cueClause && isLatestSameGroup && ageMs <= 24 * 60 * 60 * 1000) {
+      baseScore = Math.max(baseScore, 0.42);
+    }
+
+    if (baseScore <= 0) continue;
+
+    const groupMultiplier = sameGroup ? 1.32 : 1;
+    const finalScore = Math.min(0.99, Math.round((baseScore * groupMultiplier + recencyBoost) * 100) / 100);
+
+    if (!hasOrderCue) {
+      // Strictly never auto-select without an ordering cue; only offer a quiet hint when
+      // a same-group node shares clear topical overlap.
+      if (sameGroup && fullTextScore >= 0.28) {
+        scored.push({
+          nodeId: n.id,
+          title: n.title,
+          confidence: "medium",
+          score: finalScore,
+          rawClauseScore,
+          reason: "同组相关节点，如需先后顺序可点此关联",
+          sameGroup,
+          autoSelect: false,
+          source: "heuristic",
+        });
+      }
+      continue;
+    }
+
+    const isHigh =
+      rawClauseScore >= 0.5 ||
+      (rawClauseScore >= 0.35 && sameGroup) ||
+      (hasAnaphoricCue && isLatestSameGroup);
+
+    const isMedium =
+      !isHigh &&
+      (rawClauseScore >= 0.22 ||
+        fullTextScore >= 0.18 ||
+        (sameGroup && (isLatestSameGroup || ageMs <= 24 * 60 * 60 * 1000)));
+
+    if (!isHigh && !isMedium) continue;
+
+    scored.push({
+      nodeId: n.id,
+      title: n.title,
+      confidence: isHigh ? "high" : "medium",
+      score: finalScore,
+      rawClauseScore,
+      reason: isHigh
+        ? cueText
+          ? `识别到「${cueText}」${sameGroup ? "，匹配同组节点" : ""}`
+          : sameGroup
+            ? "识别到前序指向，匹配同组最新节点"
+            : "识别到顺序依赖信号"
+        : sameGroup
+          ? "检测到顺序词，是否先等同组这个节点？"
+          : "检测到顺序词，可能是前置节点",
+      ...(cueText ? { cueText } : {}),
+      sameGroup,
+      autoSelect: false, // set below only for the clear #1 high-confidence winner
+      source: "heuristic",
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 3);
+  if (top[0] && top[0].confidence === "high") {
+    const runnerUp = top[1];
+    const clearWinner =
+      !runnerUp ||
+      top[0].score - runnerUp.score >= 0.08 ||
+      top[0].rawClauseScore >= 0.8;
+    if (clearWinner) {
+      top[0].autoSelect = true;
+    }
+  }
+
+  return top.map(({ rawClauseScore: _r, ...rest }) => rest);
+}

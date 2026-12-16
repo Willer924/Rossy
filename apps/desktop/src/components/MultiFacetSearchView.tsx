@@ -9,6 +9,7 @@ import {
   isNodeStale48h,
   isSharedSubNode,
   isSubNode,
+  isWaitingOnPredecessorsOnly,
 } from "../utils/workflow";
 import { Avatar, GroupSwatch } from "./Identity";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
@@ -156,6 +157,7 @@ export function MultiFacetSearchView({
                         <InferredStatusBadge
                           status={n.derivedState.status}
                           isManualOverride={n.derivedState.isManualOverride}
+                          waitingOnPredecessor={isWaitingOnPredecessorsOnly(n)}
                         />
                         <div className="mt-1 text-caption text-ink-3">
                           完成 <span className="tabular-nums">{n.derivedState.completionPercent}%</span>
