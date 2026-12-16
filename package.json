@@ -9,7 +9,8 @@
     "apps/*"
   ],
   "scripts": {
-    "start": "./scripts/start-rossy.sh",
+    "start": "./start-rossy.command",
+    "stop": "./stop-rossy.command",
     "test": "node --test packages/protocol/test/*.test.ts packages/mcp-server/test/*.test.ts apps/server/test/*.test.ts",
     "test:multiuser": "node --test apps/server/test/multiuser-security.test.ts",
     "server:start": "node apps/server/src/index.ts",

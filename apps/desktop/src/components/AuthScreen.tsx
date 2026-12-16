@@ -85,6 +85,29 @@ export function AuthScreen({
     void probeServer(serverUrl);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Re-probe automatically when disconnected and the window regains focus (e.g. after running
+  // start-rossy.command) or while Tauri finishes starting the local server in the background.
+  useEffect(() => {
+    if (status) return;
+    const onFocus = () => {
+      void probeServer(serverUrl);
+    };
+    window.addEventListener("focus", onFocus);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (
+      isTauriRuntime() &&
+      /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(serverUrl.trim().replace(/\/$/, ""))
+    ) {
+      timer = setTimeout(() => {
+        void probeServer(serverUrl);
+      }, 1400);
+    }
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      if (timer) clearTimeout(timer);
+    };
+  }, [status, serverUrl, probeServer]);
+
   // Auto-parse invite URL if pasted in invite box (e.g. rossy://join?server=...&code=...)
   function handleInviteChange(val: string) {
     setInviteRaw(val);

@@ -572,6 +572,29 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
 #[tauri::command]
 fn start_local_sync_server() -> Result<String, String> {
     let root = rossy_workspace_root();
+    let launcher = root.join("start-rossy.command");
+    if launcher.exists() {
+        let output = Command::new("/bin/bash")
+            .arg(&launcher)
+            .arg("--server-only")
+            .arg("--restart")
+            .current_dir(&root)
+            .output()
+            .map_err(|e| format!("执行一键启动脚本失败：{}", e))?;
+        if output.status.success() {
+            return Ok("已在后台启动最新版 Rossy Sync Server (http://127.0.0.1:4310)".into());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "启动本地 Sync Server 失败".into()
+        });
+    }
+
     let entry = root.join("apps").join("server").join("src").join("index.ts");
     if !entry.exists() {
         return Err(format!("未找到 Sync Server 入口：{}", entry.display()));
@@ -896,6 +919,20 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+
+            // Auto-ensure local Rossy Sync Server is running and up to date on app launch.
+            let root = rossy_workspace_root();
+            let launcher = root.join("start-rossy.command");
+            if launcher.exists() {
+                std::thread::spawn(move || {
+                    let _ = Command::new("/bin/bash")
+                        .arg(&launcher)
+                        .arg("--server-only")
+                        .current_dir(&root)
+                        .output();
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
