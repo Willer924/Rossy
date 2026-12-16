@@ -3,6 +3,7 @@ import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import type {
   AgentKind,
   AgentScope,
+  ArtifactRef,
   AuthenticatedUser,
   AuthStatusResponse,
   AutonomyLevel,
@@ -310,11 +311,61 @@ export const rossyApi = {
     ownerMemberIds: string[];
     groupIds?: string[];
     groupVisibility?: NodeGroupVisibility;
+    initialRequest?: {
+      authorMemberId: string;
+      body: string;
+      targetMemberIds?: string[];
+      blocking?: boolean;
+      acceptanceCriteria?: string[];
+    };
   }) =>
     apiJson<{ node: { id: string; title: string } }>("/api/v1/nodes", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+
+  addNodeArtifact: (
+    nodeId: string,
+    input: {
+      mode: "link" | "file";
+      title: string;
+      uri?: string;
+      fileName?: string;
+      mimeType?: string;
+      contentBase64?: string;
+      uploadedByMemberId: string;
+    },
+  ) =>
+    apiJson<{ node: { id: string }; artifact: ArtifactRef }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+
+  removeNodeArtifact: (nodeId: string, artifactId: string) =>
+    apiJson<{ node: { id: string } }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "DELETE" },
+    ),
+
+  fetchArtifactBlob: async (uri: string): Promise<{ blob: Blob; mimeType: string }> => {
+    const cleanPath = uri.startsWith("http") ? uri : `${getServerUrl()}${uri}`;
+    const token = getActiveSessionToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.authorization = `Bearer ${token}`;
+    const res = await fetch(cleanPath, { headers });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(errText || `加载交付物失败（${res.status}）`);
+    }
+    const blob = await res.blob();
+    return {
+      blob,
+      mimeType: res.headers.get("content-type") || blob.type || "application/octet-stream",
+    };
+  },
 
   updateNode: (
     nodeId: string,
@@ -728,8 +779,34 @@ export const nativeBridge = {
 
   stopWorktreeWatcher: () => safeTauriInvoke<string>("stop_worktree_watcher"),
 
-  detectGitHubCli: () => safeTauriInvoke<GitHubCliStatus>("detect_github_cli"),
+  detectGitHubCli: (force = false) =>
+    safeTauriInvoke<GitHubCliStatus>("detect_github_cli", { force }),
 
   scanLocalGitHubPrs: (repoPath: string) =>
     safeTauriInvoke<LocalGitHubPrEntry[]>("scan_local_github_prs", { repoPath }),
+
+  openExternalUrl: async (url: string): Promise<void> => {
+    if (isTauriRuntime()) {
+      await safeTauriInvoke<void>("open_external_url", { url });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
+
+  listenWorktreeChanges: async (
+    handler: (entries: LocalWorktreeEntry[]) => void,
+  ): Promise<() => void> => {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<LocalWorktreeEntry[]>("rossy://worktree-changed", (ev) => {
+        if (Array.isArray(ev.payload)) {
+          handler(ev.payload);
+        }
+      });
+      return unlisten;
+    } catch {
+      return () => {};
+    }
+  },
 };

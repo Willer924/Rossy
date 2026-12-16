@@ -119,8 +119,89 @@ export function App() {
     "connecting",
   );
   const [toast, setToast] = useState<string | null>(null);
+  // P1: Zero-touch background Git Worktree auto-watcher config (persisted per machine).
+  const [autoWatch, setAutoWatch] = useState<{
+    enabled: boolean;
+    repoPath: string;
+    targetNodeId: string;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem("rossy_auto_watch_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          enabled: boolean;
+          repoPath: string;
+          targetNodeId: string;
+        }>;
+        return {
+          enabled: Boolean(parsed.enabled),
+          repoPath: String(parsed.repoPath ?? ""),
+          targetNodeId: String(parsed.targetNodeId ?? ""),
+        };
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return { enabled: false, repoPath: "", targetNodeId: "" };
+  });
 
   const currentMemberId = activeProfile?.memberId ?? "";
+
+  // P1: Per-member read/unread state for individual cards inside "今天 -> 需要你处理".
+  const [readItemsMap, setReadItemsMap] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!currentMemberId) {
+      setReadItemsMap({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`rossy_read_items_v1:${currentMemberId}`);
+      setReadItemsMap(raw ? (JSON.parse(raw) as Record<string, string>) : {});
+    } catch {
+      setReadItemsMap({});
+    }
+  }, [currentMemberId]);
+
+  const isItemRead = useCallback(
+    (itemKey: string, fingerprint: string) => readItemsMap[itemKey] === fingerprint,
+    [readItemsMap],
+  );
+  const handleMarkItemRead = useCallback(
+    (itemKey: string, fingerprint: string) => {
+      if (!currentMemberId) return;
+      setReadItemsMap((prev) => {
+        if (prev[itemKey] === fingerprint) return prev;
+        const next = { ...prev, [itemKey]: fingerprint };
+        try {
+          localStorage.setItem(`rossy_read_items_v1:${currentMemberId}`, JSON.stringify(next));
+        } catch {
+          // ignore quota error
+        }
+        return next;
+      });
+    },
+    [currentMemberId],
+  );
+  const handleToggleItemRead = useCallback(
+    (itemKey: string, fingerprint: string) => {
+      if (!currentMemberId) return;
+      setReadItemsMap((prev) => {
+        const next = { ...prev };
+        if (next[itemKey] === fingerprint) {
+          delete next[itemKey];
+        } else {
+          next[itemKey] = fingerprint;
+        }
+        try {
+          localStorage.setItem(`rossy_read_items_v1:${currentMemberId}`, JSON.stringify(next));
+        } catch {
+          // ignore quota error
+        }
+        return next;
+      });
+    },
+    [currentMemberId],
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotRef = useRef<ProjectSnapshot | null>(null);
@@ -418,6 +499,7 @@ export function App() {
             if (me && myAgent) {
               const apiBaseUrl = (localStorage.getItem("rossy_tier1_api_base") ?? "").trim();
               const model = (localStorage.getItem("rossy_tier1_model") ?? "").trim();
+              const apiKey = (localStorage.getItem("rossy_tier1_api_key") ?? "").trim();
               void (async () => {
                 const res = await nativeBridge.runTier1Triage({
                   requestText: bodyText,
@@ -425,6 +507,7 @@ export function App() {
                   keywords: me.manifest.keywords,
                   ...(apiBaseUrl ? { apiBaseUrl } : {}),
                   ...(model ? { model } : {}),
+                  ...(apiKey ? { apiKey } : {}),
                 });
                 if (res) {
                   await rossyApi.submitOwnershipVote({
@@ -452,9 +535,37 @@ export function App() {
             `${String(data.agentName ?? "你的 Agent")} 起草了一条回复，确认后才会发出`,
           );
         } else if (eventType === "worktree.conflict_detected") {
-          pendingConflictNotify = true;
-          if (!pendingConflictBranch && typeof data.branch === "string") {
-            pendingConflictBranch = data.branch;
+          const branch = typeof data.branch === "string" ? data.branch : "";
+          const eventConflicts = Array.isArray(data.conflicts)
+            ? (data.conflicts as Array<{ repoName?: string; filePath?: string }>)
+            : [];
+          if (eventConflicts.length > 0) {
+            // F20: notify directly from the structured SSE conflict payload (no snapshot race).
+            const now = Date.now();
+            const seen = notifiedConflictsRef.current;
+            for (const [key, at] of seen) {
+              if (now - at > 10 * 60_000) seen.delete(key);
+            }
+            const fresh = eventConflicts.filter(
+              (c) => c.filePath && !seen.has(`${c.repoName ?? ""}::${c.filePath}`),
+            );
+            if (fresh.length > 0) {
+              for (const c of fresh) {
+                seen.set(`${c.repoName ?? ""}::${c.filePath}`, now);
+              }
+              const first = fresh[0]!;
+              notify(
+                "Rossy：有文件冲突",
+                fresh.length === 1
+                  ? `${first.repoName ? `${first.repoName}/` : ""}${first.filePath} 和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`
+                  : `${first.filePath} 等 ${fresh.length} 个文件和队友的修改重叠${branch ? `（分支 ${branch}）` : ""}`,
+              );
+            }
+          } else {
+            pendingConflictNotify = true;
+            if (!pendingConflictBranch && branch) {
+              pendingConflictBranch = branch;
+            }
           }
         }
       },
@@ -485,6 +596,81 @@ export function App() {
       unsubscribe();
     };
   }, [activeProfile, activeProjectId, serverOnline, sseEpoch, loadProjectsAndSnapshot, showToast]);
+
+  const handleConfigureAutoWatch = useCallback(
+    (next: { enabled: boolean; repoPath: string; targetNodeId: string }) => {
+      setAutoWatch(next);
+      try {
+        localStorage.setItem("rossy_auto_watch_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      if (!next.enabled) {
+        void nativeBridge.stopWorktreeWatcher();
+        showToast("已关闭本机分支自动监听");
+      } else {
+        showToast("已开启本机分支自动静默监听，后续改动会自动上报");
+      }
+    },
+    [showToast],
+  );
+
+  // P1: Zero-touch background local Git Worktree watcher (auto-reports changes on save/branch switch).
+  useEffect(() => {
+    if (!isTauriRuntime() || !activeProfile || !autoWatch.enabled || !autoWatch.repoPath) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void (async () => {
+      unlisten = await nativeBridge.listenWorktreeChanges((entries) => {
+        if (disposed) return;
+        const snap = snapshotRef.current;
+        if (!snap || entries.length === 0) return;
+        const targetNodeId =
+          (autoWatch.targetNodeId && snap.nodes.some((n) => n.id === autoWatch.targetNodeId)
+            ? autoWatch.targetNodeId
+            : snap.nodes.find((n) => n.track === "engineering")?.id ?? snap.nodes[0]?.id) || "";
+        if (!targetNodeId) return;
+        const myAgent = snap.agents.find(
+          (a) => a.ownerMemberId === activeProfile.memberId && !a.revokedAt,
+        );
+        void Promise.allSettled(
+          entries.map((entry) =>
+            rossyApi.reportWorktree({
+              ownerMemberId: activeProfile.memberId,
+              agentId: myAgent?.id ?? `local_${activeProfile.memberId}`,
+              nodeId: targetNodeId,
+              repoName: entry.repoName,
+              branch: entry.branch,
+              worktreePath: entry.worktreePath,
+              changedFiles: entry.changedFiles,
+              latestCommit: entry.latestCommit,
+              testStatus: "unknown",
+            }),
+          ),
+        ).then(() => {
+          if (!disposed) void loadProjectsAndSnapshot();
+        });
+      });
+
+      const msg = await nativeBridge.startWorktreeWatcher(autoWatch.repoPath, 12);
+      if (!disposed && !msg) {
+        console.warn("[rossy] auto worktree watcher failed to start");
+      }
+    })().catch((err: unknown) => {
+      if (!disposed) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+      void nativeBridge.stopWorktreeWatcher();
+    };
+  }, [activeProfile, autoWatch.enabled, autoWatch.repoPath, autoWatch.targetNodeId, loadProjectsAndSnapshot, showToast]);
 
   const handleSelectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
@@ -1537,9 +1723,10 @@ export function App() {
               )}
             </header>
 
-            <div className="flex-1 overflow-hidden">
-              {activeTab === "workflow" ? (
-                workflowViewMode === "map" ? (
+            {/* P0 Keep-Alive: CSS hide instead of unmounting React Flow / WorktreeRadarView */}
+            <div className="relative flex-1 overflow-hidden">
+              <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
+                {workflowViewMode === "map" ? (
                   <WorkflowGraph
                     snapshot={snapshot}
                     currentMemberId={currentMemberId}
@@ -1571,11 +1758,14 @@ export function App() {
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
                   />
-                )
-              ) : (
+                )}
+              </div>
+              <div className={activeTab === "worktrees" ? "h-full" : "hidden"}>
                 <WorktreeRadarView
                   snapshot={snapshot}
                   currentMemberId={currentMemberId}
+                  autoWatchEnabled={autoWatch.enabled}
+                  onConfigureAutoWatch={handleConfigureAutoWatch}
                   onOpenNode={(nodeId) => {
                     setActiveTab("workflow");
                     setActiveGroupId(null);
@@ -1584,7 +1774,7 @@ export function App() {
                   onRefresh={refreshWorkspace}
                   onToast={showToast}
                 />
-              )}
+              </div>
             </div>
           </div>
 
@@ -1620,6 +1810,9 @@ export function App() {
                   activeGroupId={activeGroupId}
                   currentMemberId={currentMemberId}
                   expandAllSubNodes={expandAllSubNodes}
+                  isItemRead={isItemRead}
+                  onMarkItemRead={handleMarkItemRead}
+                  onToggleItemRead={handleToggleItemRead}
                   onSelectNode={handleSelectNode}
                   onSelectGroup={handleSelectGroup}
                   onCollapse={() => setInspectorCollapsed(true)}

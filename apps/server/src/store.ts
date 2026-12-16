@@ -1,5 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_SCOPES,
@@ -83,13 +83,30 @@ export interface WebhookDeliveryLog {
   createdAt: string;
 }
 
+export interface StoredArtifactBlob {
+  artifactId: string;
+  nodeId: string;
+  projectId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  uploadedByMemberId: string;
+  createdAt: string;
+}
+
 export class RossyStore {
   readonly db: DatabaseSync;
+  readonly dbDir: string | null;
   private transactionDepth = 0;
+  private readonly memoryArtifacts = new Map<string, Buffer>();
 
   constructor(dbPath: string = ":memory:") {
     if (dbPath !== ":memory:") {
-      mkdirSync(dirname(dbPath), { recursive: true });
+      this.dbDir = dirname(dbPath);
+      mkdirSync(this.dbDir, { recursive: true });
+    } else {
+      this.dbDir = null;
     }
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL;");
@@ -357,6 +374,18 @@ export class RossyStore {
         status TEXT NOT NULL,
         summary TEXT NOT NULL,
         duration_ms REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS artifact_blobs (
+        artifact_id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        storage_path TEXT NOT NULL,
+        uploaded_by_member_id TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
     `);
@@ -1546,5 +1575,92 @@ export class RossyStore {
       durationMs: Number(r.duration_ms),
       createdAt: String(r.created_at),
     }));
+  }
+
+  // ---- Node Artifact Binary Storage (stored on disk outside SQLite) ----
+
+  saveArtifactBlob(
+    meta: Omit<StoredArtifactBlob, "storagePath">,
+    ext: string,
+    buffer: Buffer,
+  ): StoredArtifactBlob {
+    const safeExt = ext.replace(/[^a-z0-9.]/gi, "").slice(0, 12);
+    let storagePath: string;
+    if (this.dbDir) {
+      const dir = join(this.dbDir, "attachments", meta.projectId);
+      mkdirSync(dir, { recursive: true });
+      storagePath = join(dir, `${meta.artifactId}${safeExt}`);
+      writeFileSync(storagePath, buffer);
+    } else {
+      storagePath = `mem://${meta.projectId}/${meta.artifactId}${safeExt}`;
+      this.memoryArtifacts.set(storagePath, buffer);
+    }
+    const full: StoredArtifactBlob = { ...meta, storagePath };
+    this.db
+      .prepare(
+        `INSERT INTO artifact_blobs (
+           artifact_id, node_id, project_id, file_name, mime_type,
+           size_bytes, storage_path, uploaded_by_member_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(artifact_id) DO UPDATE SET
+           file_name = excluded.file_name,
+           mime_type = excluded.mime_type,
+           size_bytes = excluded.size_bytes,
+           storage_path = excluded.storage_path`,
+      )
+      .run(
+        full.artifactId,
+        full.nodeId,
+        full.projectId,
+        full.fileName,
+        full.mimeType,
+        full.sizeBytes,
+        full.storagePath,
+        full.uploadedByMemberId,
+        full.createdAt,
+      );
+    return full;
+  }
+
+  getArtifactBlob(artifactId: string): { meta: StoredArtifactBlob; buffer: Buffer } | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM artifact_blobs WHERE artifact_id = ?")
+      .get(artifactId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    const meta: StoredArtifactBlob = {
+      artifactId: String(row.artifact_id),
+      nodeId: String(row.node_id),
+      projectId: String(row.project_id),
+      fileName: String(row.file_name),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      storagePath: String(row.storage_path),
+      uploadedByMemberId: String(row.uploaded_by_member_id),
+      createdAt: String(row.created_at),
+    };
+    if (meta.storagePath.startsWith("mem://")) {
+      const buf = this.memoryArtifacts.get(meta.storagePath);
+      return buf ? { meta, buffer: buf } : undefined;
+    }
+    if (!existsSync(meta.storagePath)) return undefined;
+    return { meta, buffer: readFileSync(meta.storagePath) };
+  }
+
+  deleteArtifactBlob(artifactId: string): void {
+    const row = this.db
+      .prepare("SELECT storage_path FROM artifact_blobs WHERE artifact_id = ?")
+      .get(artifactId) as { storage_path?: string } | undefined;
+    this.db.prepare("DELETE FROM artifact_blobs WHERE artifact_id = ?").run(artifactId);
+    const sp = row?.storage_path;
+    if (!sp) return;
+    if (sp.startsWith("mem://")) {
+      this.memoryArtifacts.delete(sp);
+    } else {
+      try {
+        rmSync(sp, { force: true });
+      } catch {
+        // ignore missing disk file
+      }
+    }
   }
 }

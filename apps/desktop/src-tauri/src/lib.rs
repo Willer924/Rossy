@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -13,6 +14,54 @@ use tauri::{
 use tauri_plugin_notification::NotificationExt;
 
 static WORKTREE_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
+static GH_CLI_CACHE: OnceLock<Mutex<Option<(Instant, GitHubCliStatus)>>> = OnceLock::new();
+const GH_CACHE_TTL: Duration = Duration::from_secs(300);
+const KEYCHAIN_SERVICE: &str = "dev.rossy.desktop";
+
+fn validate_git_repo_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("请填写本机 Git 仓库的绝对路径".into());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("仓库路径必须是绝对路径".into());
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("安全拦截：仓库路径不允许包含 .. 穿越段".into());
+    }
+    if !path.is_dir() {
+        return Err(format!("路径不存在或不是目录：{}", trimmed));
+    }
+    let canonical = fs::canonicalize(&path).map_err(|e| format!("无法访问目录：{}", e))?;
+    // Verify it is actually a Git repository / worktree (never scan arbitrary sensitive directories).
+    if !canonical.join(".git").exists() {
+        let check = Command::new("git")
+            .args(["-C", &canonical.to_string_lossy(), "rev-parse", "--is-inside-work-tree"])
+            .output();
+        let is_git = check
+            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+            .unwrap_or(false);
+        if !is_git {
+            return Err(format!("安全拦截：该目录不是有效的 Git 仓库（{}）", trimmed));
+        }
+    }
+    Ok(canonical)
+}
+
+fn sanitize_secret_key(key: &str) -> Result<String, String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("无效的密钥标识".into());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+    {
+        return Err("密钥标识包含非法字符".into());
+    }
+    Ok(trimmed.to_string())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +94,7 @@ pub struct Tier1TriageResult {
     pub engine: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubCliStatus {
     pub installed: bool,
@@ -130,7 +179,13 @@ fn file_contains(path: &Path, needle: &str) -> bool {
 }
 
 #[tauri::command]
-fn detect_local_agents() -> Vec<DetectedLocalAgent> {
+async fn detect_local_agents() -> Vec<DetectedLocalAgent> {
+    tauri::async_runtime::spawn_blocking(detect_local_agents_sync)
+        .await
+        .unwrap_or_default()
+}
+
+fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"));
     let root = rossy_workspace_root();
 
@@ -348,7 +403,21 @@ fn merge_json_mcp_server(
 }
 
 #[tauri::command]
-fn install_agent_bridge(
+async fn install_agent_bridge(
+    app: AppHandle,
+    kind: String,
+    server_url: String,
+    agent_id: String,
+    agent_token: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        install_agent_bridge_sync(app, kind, server_url, agent_id, agent_token)
+    })
+    .await
+    .map_err(|e| format!("后台安装任务失败：{}", e))?
+}
+
+fn install_agent_bridge_sync(
     app: AppHandle,
     kind: String,
     server_url: String,
@@ -482,14 +551,18 @@ fn install_agent_bridge(
 }
 
 #[tauri::command]
-fn scan_local_worktrees(repo_path: String) -> Result<Vec<LocalWorktreeEntry>, String> {
-    let path = PathBuf::from(&repo_path);
-    if !path.exists() {
-        return Err(format!("路径不存在：{}", repo_path));
-    }
+async fn scan_local_worktrees(repo_path: String) -> Result<Vec<LocalWorktreeEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_local_worktrees_sync(repo_path))
+        .await
+        .map_err(|e| format!("扫描仓库后台任务异常：{}", e))?
+}
+
+fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry>, String> {
+    let path = validate_git_repo_path(&repo_path)?;
+    let repo_str = path.to_string_lossy().to_string();
 
     let output = Command::new("git")
-        .args(["-C", &repo_path, "worktree", "list", "--porcelain"])
+        .args(["-C", &repo_str, "worktree", "list", "--porcelain"])
         .output()
         .map_err(|e| format!("无法执行 git worktree list: {}", e))?;
 
@@ -573,7 +646,13 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
 }
 
 #[tauri::command]
-fn start_local_sync_server() -> Result<String, String> {
+async fn start_local_sync_server() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(start_local_sync_server_sync)
+        .await
+        .map_err(|e| format!("启动本机服务任务异常：{}", e))?
+}
+
+fn start_local_sync_server_sync() -> Result<String, String> {
     let root = rossy_workspace_root();
     let launcher = root.join("start-rossy.command");
     if launcher.exists() {
@@ -619,10 +698,8 @@ fn start_worktree_watcher(
     repo_path: String,
     interval_seconds: Option<u64>,
 ) -> Result<String, String> {
-    let path = PathBuf::from(&repo_path);
-    if !path.exists() {
-        return Err(format!("监听路径不存在：{}", repo_path));
-    }
+    let canonical = validate_git_repo_path(&repo_path)?;
+    let watched_repo = canonical.to_string_lossy().to_string();
 
     // Stop any previous watcher cleanly before spawning a fresh one.
     WORKTREE_WATCHER_RUNNING.store(false, Ordering::SeqCst);
@@ -630,12 +707,12 @@ fn start_worktree_watcher(
     WORKTREE_WATCHER_RUNNING.store(true, Ordering::SeqCst);
 
     let secs = interval_seconds.unwrap_or(12).clamp(5, 120);
-    let watched_repo = repo_path.clone();
+    let watched_repo_clone = watched_repo.clone();
 
     std::thread::spawn(move || {
         let mut last_signature = String::new();
         while WORKTREE_WATCHER_RUNNING.load(Ordering::SeqCst) {
-            if let Ok(entries) = scan_local_worktrees(watched_repo.clone()) {
+            if let Ok(entries) = scan_local_worktrees_sync(watched_repo_clone.clone()) {
                 let sig = serde_json::to_string(&entries).unwrap_or_default();
                 if sig != last_signature {
                     last_signature = sig;
@@ -653,7 +730,7 @@ fn start_worktree_watcher(
 
     Ok(format!(
         "已开启本地 Worktree 静默监听（{}，每 {}s 检测变更）",
-        repo_path, secs
+        watched_repo, secs
     ))
 }
 
@@ -674,63 +751,102 @@ fn parse_github_repo_slug(remote_url: &str) -> Option<String> {
     None
 }
 
-#[tauri::command]
-fn detect_github_cli() -> GitHubCliStatus {
+fn detect_github_cli_sync(force: bool) -> GitHubCliStatus {
+    let cache = GH_CLI_CACHE.get_or_init(|| Mutex::new(None));
+    if !force {
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, cached)) = guard.as_ref() {
+                if ts.elapsed() < GH_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
     let gh_bin = resolve_binary("gh");
     let ver = Command::new(&gh_bin).arg("--version").output();
-    if ver.is_err() || !ver.as_ref().unwrap().status.success() {
-        return GitHubCliStatus {
+    let fresh = if ver.is_err() || !ver.as_ref().unwrap().status.success() {
+        GitHubCliStatus {
             installed: false,
             authenticated: false,
             account: String::new(),
             note: "未检测到本机 gh CLI；安装 gh 并运行 gh auth login 即可零配置直连 GitHub PR/CI".into(),
-        };
-    }
-
-    let auth = Command::new(&gh_bin).args(["auth", "status"]).output();
-    match auth {
-        Ok(out) if out.status.success() => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let account = combined
-                .lines()
-                .find_map(|line| {
-                    let marker = "Logged in to github.com account ";
-                    if let Some(idx) = line.find(marker) {
-                        let rest = &line[(idx + marker.len())..];
-                        return rest.split_whitespace().next().map(|s| s.to_string());
-                    }
-                    None
-                })
-                .unwrap_or_else(|| "github-user".into());
-            GitHubCliStatus {
-                installed: true,
-                authenticated: true,
-                account: account.clone(),
-                note: format!("已通过本机 gh CLI 认证（@{}），可直接拉取私有仓 PR、CI 与 Review 状态", account),
-            }
         }
-        _ => GitHubCliStatus {
-            installed: true,
-            authenticated: false,
-            account: String::new(),
-            note: "已安装 gh CLI，但尚未登录；在终端运行 gh auth login 即可启用本地直连".into(),
-        },
+    } else {
+        let auth = Command::new(&gh_bin)
+            .env_remove("GITHUB_TOKEN")
+            .args(["auth", "status"])
+            .output();
+        match auth {
+            Ok(out) if out.status.success() => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let account = combined
+                    .lines()
+                    .find_map(|line| {
+                        let marker = "Logged in to github.com account ";
+                        if let Some(idx) = line.find(marker) {
+                            let rest = &line[(idx + marker.len())..];
+                            return rest.split_whitespace().next().map(|s| s.to_string());
+                        }
+                        None
+                    })
+                    .unwrap_or_else(|| "github-user".into());
+                GitHubCliStatus {
+                    installed: true,
+                    authenticated: true,
+                    account: account.clone(),
+                    note: format!("已通过本机 gh CLI 认证（@{}），可直接拉取私有仓 PR、CI 与 Review 状态", account),
+                }
+            }
+            _ => GitHubCliStatus {
+                installed: true,
+                authenticated: false,
+                account: String::new(),
+                note: "已安装 gh CLI，但尚未登录；在终端运行 gh auth login 即可启用本地直连".into(),
+            },
+        }
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
     }
+    fresh
 }
 
 #[tauri::command]
-fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, String> {
-    let status = detect_github_cli();
+async fn detect_github_cli(force: Option<bool>) -> GitHubCliStatus {
+    let bypass = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || detect_github_cli_sync(bypass))
+        .await
+        .unwrap_or_else(|_| GitHubCliStatus {
+            installed: false,
+            authenticated: false,
+            account: String::new(),
+            note: "本机 gh CLI 检测异常".into(),
+        })
+}
+
+#[tauri::command]
+async fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_local_github_prs_sync(repo_path))
+        .await
+        .map_err(|e| format!("同步 GitHub PR 后台任务异常：{}", e))?
+}
+
+fn scan_local_github_prs_sync(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, String> {
+    let canonical = validate_git_repo_path(&repo_path)?;
+    let repo_str = canonical.to_string_lossy().to_string();
+    let status = detect_github_cli_sync(false);
     if !status.installed || !status.authenticated {
         return Err(status.note);
     }
 
     let remote_out = Command::new("git")
-        .args(["-C", &repo_path, "remote", "get-url", "origin"])
+        .args(["-C", &repo_str, "remote", "get-url", "origin"])
         .output()
         .map_err(|e| format!("无法读取 git remote: {}", e))?;
     let remote_url = String::from_utf8_lossy(&remote_out.stdout).trim().to_string();
@@ -738,7 +854,7 @@ fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, S
         .ok_or_else(|| format!("当前仓库 origin 不是 GitHub 地址：{}", remote_url))?;
 
     let gh_bin = resolve_binary("gh");
-    let worktrees = scan_local_worktrees(repo_path.clone())?;
+    let worktrees = scan_local_worktrees_sync(repo_str.clone())?;
     let mut results = Vec::new();
 
     for wt in worktrees {
@@ -746,6 +862,7 @@ fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, S
             continue;
         }
         let pr_out = Command::new(&gh_bin)
+            .env_remove("GITHUB_TOKEN")
             .args([
                 "pr",
                 "view",
@@ -755,7 +872,7 @@ fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, S
                 "--json",
                 "number,title,url,state,reviewDecision,mergeable,statusCheckRollup",
             ])
-            .current_dir(&repo_path)
+            .current_dir(&repo_str)
             .output();
 
         let Ok(out) = pr_out else { continue };
@@ -847,16 +964,16 @@ fn scan_local_github_prs(repo_path: String) -> Result<Vec<LocalGitHubPrEntry>, S
     Ok(results)
 }
 
-#[tauri::command]
-fn run_tier1_triage(
-    request_text: String,
-    member_summary: String,
-    keywords: Vec<String>,
+fn run_tier1_triage_heuristic(
+    request_text: &str,
+    member_summary: &str,
+    keywords: &[String],
 ) -> Tier1TriageResult {
     let lower = request_text.to_lowercase();
     let hits: Vec<String> = keywords
-        .into_iter()
+        .iter()
         .filter(|kw| !kw.trim().is_empty() && lower.contains(&kw.to_lowercase()))
+        .cloned()
         .collect();
 
     if hits.len() >= 2 {
@@ -884,6 +1001,250 @@ fn run_tier1_triage(
             engine: "local_fast_manifest".into(),
         }
     }
+}
+
+fn try_tier1_llm_triage(
+    request_text: &str,
+    member_summary: &str,
+    keywords: &[String],
+    api_base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> Option<Tier1TriageResult> {
+    let base = api_base_url.trim().trim_end_matches('/');
+    let mdl = model.trim();
+    if mdl.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
+        return None;
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{}/chat/completions", base)
+    };
+    let system_prompt = "你是 Rossy 静默归属研判器。根据成员职责与关键词判断一条未指派的协作请求是否归该成员负责。只输出严格 JSON：{\"verdict\":\"mine|not_mine|partial|unsure\",\"confidence\":0.0-1.0,\"reason\":\"30字以内中文理由\"}。";
+    let user_prompt = format!(
+        "成员职责：{}\n负责关键词：{}\n待研判请求：{}",
+        member_summary,
+        keywords.join("、"),
+        request_text
+    );
+    let payload = json!({
+        "model": mdl,
+        "temperature": 0.1,
+        "max_tokens": 160,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+    let body_str = serde_json::to_string(&payload).ok()?;
+
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "-sS",
+        "--max-time",
+        "8",
+        "-X",
+        "POST",
+        &endpoint,
+        "-H",
+        "Content-Type: application/json",
+    ]);
+    if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("-H").arg(format!("Authorization: Bearer {}", k));
+    }
+    cmd.arg("-d").arg(&body_str);
+
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let resp: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let raw_content = resp
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())?
+        .trim();
+
+    let start = raw_content.find('{')?;
+    let end = raw_content.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(&raw_content[start..=end]).ok()?;
+    let verdict = match parsed.get("verdict").and_then(|v| v.as_str())? {
+        "mine" => "mine",
+        "not_mine" => "not_mine",
+        "partial" => "partial",
+        "unsure" => "unsure",
+        _ => return None,
+    };
+    let confidence = parsed
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .map(|n| n.clamp(0.05, 0.99))
+        .unwrap_or(0.65);
+    let reason = parsed
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Tier-1 轻量模型研判完成")
+        .to_string();
+
+    Some(Tier1TriageResult {
+        verdict: verdict.into(),
+        confidence,
+        reason,
+        engine: format!("llm:{}", mdl),
+    })
+}
+
+#[tauri::command]
+async fn run_tier1_triage(
+    request_text: String,
+    member_summary: String,
+    keywords: Vec<String>,
+    api_base_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+) -> Tier1TriageResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let (Some(base), Some(mdl)) = (api_base_url.as_deref(), model.as_deref()) {
+            if let Some(llm_res) =
+                try_tier1_llm_triage(&request_text, &member_summary, &keywords, base, mdl, api_key.as_deref())
+            {
+                return llm_res;
+            }
+        }
+        run_tier1_triage_heuristic(&request_text, &member_summary, &keywords)
+    })
+    .await
+    .unwrap_or_else(|_| Tier1TriageResult {
+        verdict: "unsure".into(),
+        confidence: 0.5,
+        reason: "Tier-1 后台初筛未完成，交由统一澄清".into(),
+        engine: "local_fast_manifest".into(),
+    })
+}
+
+#[tauri::command]
+async fn save_secret_token(key: String, value: String) -> Result<bool, String> {
+    let account = sanitize_secret_key(&key)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("/usr/bin/security")
+                .args([
+                    "add-generic-password",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    &account,
+                    "-w",
+                    &value,
+                    "-U",
+                ])
+                .output()
+                .map_err(|e| format!("写入 macOS 钥匙串失败：{}", e))?;
+            if out.status.success() {
+                Ok(true)
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (account, value);
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn load_secret_token(key: String) -> Result<Option<String>, String> {
+    let account = sanitize_secret_key(&key)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("/usr/bin/security")
+                .args([
+                    "find-generic-password",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    &account,
+                    "-w",
+                ])
+                .output()
+                .map_err(|e| format!("读取 macOS 钥匙串失败：{}", e))?;
+            if out.status.success() {
+                let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Ok(if token.is_empty() { None } else { Some(token) })
+            } else {
+                Ok(None)
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = account;
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_secret_token(key: String) -> Result<bool, String> {
+    let account = sanitize_secret_key(&key)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("/usr/bin/security")
+                .args([
+                    "delete-generic-password",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    &account,
+                ])
+                .output()
+                .map_err(|e| format!("清理 macOS 钥匙串失败：{}", e))?;
+            Ok(out.status.success())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = account;
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("安全拦截：仅允许通过系统浏览器打开 http(s) 链接".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let status = Command::new("/usr/bin/open").arg(&trimmed).status();
+        #[cfg(not(target_os = "macos"))]
+        let status = Command::new("xdg-open").arg(&trimmed).status();
+        status
+            .map_err(|e| format!("无法打开外部链接：{}", e))
+            .and_then(|s| if s.success() { Ok(()) } else { Err("外部浏览器打开失败".into()) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -936,6 +1297,11 @@ pub fn run() {
                 });
             }
 
+            // Pre-warm gh CLI status cache in background so opening "分支和冲突" is instantaneous.
+            std::thread::spawn(|| {
+                let _ = detect_github_cli_sync(false);
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -950,6 +1316,10 @@ pub fn run() {
             detect_github_cli,
             scan_local_github_prs,
             run_tier1_triage,
+            save_secret_token,
+            load_secret_token,
+            delete_secret_token,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rossy desktop application");

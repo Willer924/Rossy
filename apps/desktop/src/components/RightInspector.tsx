@@ -10,7 +10,7 @@ import {
   Lock,
   PanelRightClose,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { rossyApi } from "../api";
 import type {
   AutonomyLevel,
@@ -35,6 +35,8 @@ import {
   recommendMembersForNodeLocal,
 } from "../utils/workflow";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
+import { MentionTextarea } from "./MentionTextarea";
+import { NodeArtifactsSection } from "./NodeArtifactsSection";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
 
 type FocusTab = "stream" | "structure" | "context";
@@ -62,6 +64,9 @@ export function RightInspector({
   activeGroupId,
   currentMemberId,
   expandAllSubNodes,
+  isItemRead,
+  onMarkItemRead,
+  onToggleItemRead,
   onSelectNode,
   onSelectGroup,
   onCollapse,
@@ -74,6 +79,9 @@ export function RightInspector({
   activeGroupId: string | null;
   currentMemberId: string;
   expandAllSubNodes: boolean;
+  isItemRead?: (itemKey: string, fingerprint: string) => boolean;
+  onMarkItemRead?: (itemKey: string, fingerprint: string) => void;
+  onToggleItemRead?: (itemKey: string, fingerprint: string) => void;
   onSelectNode: (nodeId: string | null) => void;
   onSelectGroup: (groupId: string | null) => void;
   onCollapse: () => void;
@@ -87,6 +95,7 @@ export function RightInspector({
   const [text, setText] = useState("");
   const [selectedTargetsState, setSelectedTargets] = useState<string[]>([]);
   const selectedTargets = selectedTargetsState;
+  const [globalMentionTargets, setGlobalMentionTargets] = useState<string[]>([]);
   const [priority, setPriority] = useState<PriorityLevel>("P2");
   const [blocking, setBlocking] = useState(false);
   const [groundingEventIdState, setGroundingEventId] = useState<string | null>(null);
@@ -99,21 +108,6 @@ export function RightInspector({
   const [showReassignMenu, setShowReassignMenu] = useState(false);
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [linkCandidateId, setLinkCandidateId] = useState("");
-  // F16: node + request creation is two calls. If the request fails after the node was
-  // created, remember the node so a retry with the same input reuses it instead of
-  // creating a duplicate node.
-  const pendingCreatedNodeRef = useRef<{ key: string; nodeId: string } | null>(null);
-
-  async function createNodeOnce(
-    key: string,
-    create: () => Promise<{ node: { id: string } }>,
-  ): Promise<string> {
-    const pending = pendingCreatedNodeRef.current;
-    if (pending && pending.key === key) return pending.nodeId;
-    const res = await create();
-    pendingCreatedNodeRef.current = { key, nodeId: res.node.id };
-    return res.node.id;
-  }
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -304,32 +298,26 @@ export function RightInspector({
         await rossyApi.addComment(targetNode.id, currentMemberId, text.trim());
         onToast("已发表评论");
       } else if (mode === "subnode") {
-        const subNodeId = await createNodeOnce(
-          `subnode::${targetNode.id}::${text.trim()}`,
-          () =>
-            rossyApi.createNode({
-              projectId: snapshot.project.id,
-              title: text.trim().slice(0, 48),
-              description: text.trim(),
-              track: targetNode.track,
-              priority,
-              parentId: targetNode.id,
-              groundedInEventIds: groundingEventId ? [groundingEventId] : [],
-              forceCreate,
-              dependsOn: [],
-              ownerMemberIds:
-                selectedTargets.length > 0 ? selectedTargets : targetNode.ownerMemberIds,
-            }),
-        );
-        await rossyApi.createRequest({
-          nodeId: subNodeId,
-          authorMemberId: currentMemberId,
-          body: text.trim(),
-          targetMemberIds: selectedTargets,
+        // F16: atomic single-transaction node + initial Request creation on server.
+        await rossyApi.createNode({
+          projectId: snapshot.project.id,
+          title: text.trim().slice(0, 48),
+          description: text.trim(),
+          track: targetNode.track,
           priority,
-          blocking,
-          acceptanceCriteria: [],
-          ...(groundingEventId ? { groundedInEventIds: [groundingEventId] } : {}),
+          parentId: targetNode.id,
+          groundedInEventIds: groundingEventId ? [groundingEventId] : [],
+          forceCreate,
+          dependsOn: [],
+          ownerMemberIds:
+            selectedTargets.length > 0 ? selectedTargets : targetNode.ownerMemberIds,
+          initialRequest: {
+            authorMemberId: currentMemberId,
+            body: text.trim(),
+            targetMemberIds: selectedTargets,
+            blocking,
+            acceptanceCriteria: [],
+          },
         });
         onToast(`已在「${targetNode.title}」下拆出子项`);
       } else {
@@ -348,9 +336,9 @@ export function RightInspector({
             : "请求已发出，对方的 Agent 也收到了",
         );
       }
-      pendingCreatedNodeRef.current = null;
       setText("");
       setSelectedTargets([]);
+      setGlobalMentionTargets([]);
       setBlocking(false);
       setGroundingEventId(null);
       onRefresh();
@@ -366,30 +354,25 @@ export function RightInspector({
     if (!body || busy) return;
     setBusy(true);
     try {
-      const nodeId = await createNodeOnce(
-        `group::${group.id}::${groupComposerPrivate ? "private" : "project"}::${body}`,
-        () =>
-          rossyApi.createNode({
-            projectId: snapshot.project.id,
-            title: body.slice(0, 48),
-            description: body,
-            track: snapshot.project.defaultTrack,
-            priority: "P2",
-            dependsOn: [],
-            ownerMemberIds: [],
-            groupIds: [group.id],
-            groupVisibility: groupComposerPrivate ? "group_only" : "project",
-          }),
-      );
-      await rossyApi.createRequest({
-        nodeId,
-        authorMemberId: currentMemberId,
-        body,
-        targetMemberIds: [],
-        blocking: false,
-        acceptanceCriteria: [],
+      // F16: atomic single-transaction node + initial Request creation on server.
+      await rossyApi.createNode({
+        projectId: snapshot.project.id,
+        title: body.slice(0, 48),
+        description: body,
+        track: snapshot.project.defaultTrack,
+        priority: "P2",
+        dependsOn: [],
+        ownerMemberIds: [],
+        groupIds: [group.id],
+        groupVisibility: groupComposerPrivate ? "group_only" : "project",
+        initialRequest: {
+          authorMemberId: currentMemberId,
+          body,
+          targetMemberIds: [],
+          blocking: false,
+          acceptanceCriteria: [],
+        },
       });
-      pendingCreatedNodeRef.current = null;
       setGroupComposerText("");
       onToast(`已在「${group.name}」新建节点，组内的 Agent 会判断该谁接`);
       onRefresh();
@@ -811,6 +794,9 @@ export function RightInspector({
                 {pendingDrafts.slice(0, 2).map((draft) => {
                   const ag = agentOf(draft.agentId);
                   const dn = nodeOf(draft.nodeId);
+                  const readKey = `draft:${draft.id}`;
+                  const readFp = draft.createdAt;
+                  const read = isItemRead?.(readKey, readFp) ?? false;
                   return (
                     <div key={draft.id} className="rounded-card border border-rule bg-surface p-3.5">
                       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -818,13 +804,29 @@ export function RightInspector({
                           <Clock className="h-3.5 w-3.5" />
                           等你确认
                         </span>
-                        <span className="text-caption text-ink-2">
-                          {ag?.name ?? "Agent"} 代你起草，只有你能看到
-                        </span>
+                        <div className="flex min-w-0 items-center gap-2 text-caption">
+                          <span className="truncate text-ink-2">
+                            {ag?.name ?? "Agent"} 代你起草
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onToggleItemRead?.(readKey, readFp)}
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
+                              read ? "text-ink-3" : "font-medium text-ink"
+                            }`}
+                            title={read ? "标为未读" : "标为已读"}
+                          >
+                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
+                            {read ? "已读" : "未读"}
+                          </button>
+                        </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => onSelectNode(draft.nodeId)}
+                        onClick={() => {
+                          onMarkItemRead?.(readKey, readFp);
+                          onSelectNode(draft.nodeId);
+                        }}
                         className="text-left text-body font-medium text-ink hover:underline"
                       >
                         {dn?.title ?? draft.nodeId}
@@ -838,14 +840,20 @@ export function RightInspector({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleQuickApproveDraft(draft)}
+                          onClick={() => {
+                            onMarkItemRead?.(readKey, readFp);
+                            void handleQuickApproveDraft(draft);
+                          }}
                           className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
                         >
                           发布
                         </button>
                         <button
                           type="button"
-                          onClick={onOpenPreFlight}
+                          onClick={() => {
+                            onMarkItemRead?.(readKey, readFp);
+                            onOpenPreFlight();
+                          }}
                           className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
                         >
                           修改后发布
@@ -857,6 +865,9 @@ export function RightInspector({
 
                 {openElicitations.slice(0, 2).map((el) => {
                   const en = nodeOf(el.nodeId);
+                  const readKey = `el:${el.id}`;
+                  const readFp = el.createdAt;
+                  const read = isItemRead?.(readKey, readFp) ?? false;
                   return (
                     <div key={el.id} className="rounded-card border border-rule bg-surface p-3.5">
                       <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -864,13 +875,29 @@ export function RightInspector({
                           <HelpCircle className="h-3.5 w-3.5" />
                           需要你回答
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => onSelectNode(el.nodeId)}
-                          className="min-w-0 truncate text-caption text-ink-2 hover:text-ink hover:underline"
-                        >
-                          {en?.title ?? "查看节点"}
-                        </button>
+                        <div className="flex min-w-0 items-center gap-2 text-caption">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onMarkItemRead?.(readKey, readFp);
+                              onSelectNode(el.nodeId);
+                            }}
+                            className="min-w-0 truncate text-ink-2 hover:text-ink hover:underline"
+                          >
+                            {en?.title ?? "查看节点"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleItemRead?.(readKey, readFp)}
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
+                              read ? "text-ink-3" : "font-medium text-ink"
+                            }`}
+                            title={read ? "标为未读" : "标为已读"}
+                          >
+                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
+                            {read ? "已读" : "未读"}
+                          </button>
+                        </div>
                       </div>
                       <p className="line-clamp-3 text-section text-ink">{el.question}</p>
                       <div className="mt-3 flex flex-wrap gap-2">
@@ -878,7 +905,10 @@ export function RightInspector({
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleResolveElicitationSplit(el)}
+                            onClick={() => {
+                              onMarkItemRead?.(readKey, readFp);
+                              void handleResolveElicitationSplit(el);
+                            }}
                             className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
                           >
                             按建议分给 {el.candidates.length} 人
@@ -887,7 +917,10 @@ export function RightInspector({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleResolveSingle(el, currentMemberId)}
+                          onClick={() => {
+                            onMarkItemRead?.(readKey, readFp);
+                            void handleResolveSingle(el, currentMemberId);
+                          }}
                           className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken disabled:opacity-50"
                         >
                           我来做
@@ -904,12 +937,13 @@ export function RightInspector({
                   const otherTargets = (req.request?.targetMemberIds ?? [])
                     .filter((id) => id !== currentMemberId)
                     .map((id) => memberName(id));
+                  const readKey = `req:${req.id}`;
+                  const readFp = req.createdAt;
+                  const read = isItemRead?.(readKey, readFp) ?? false;
                   return (
-                    <button
+                    <div
                       key={req.id}
-                      type="button"
-                      onClick={() => onSelectNode(req.nodeId)}
-                      className={`block w-full rounded-card border bg-surface p-3.5 text-left hover:bg-paper ${
+                      className={`rounded-card border bg-surface p-3.5 ${
                         isBlocking ? "border-collide" : "border-rule"
                       }`}
                     >
@@ -926,66 +960,109 @@ export function RightInspector({
                           )}
                           {isConflict ? "冲突对齐请求" : isBlocking ? "阻塞请求" : "待你回复"}
                         </span>
-                        <span className="shrink-0 text-ink-3">
-                          {memberName(req.authorMemberId)} 发出
-                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-ink-3">{memberName(req.authorMemberId)}</span>
+                          <button
+                            type="button"
+                            onClick={() => onToggleItemRead?.(readKey, readFp)}
+                            className={`inline-flex items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
+                              read ? "text-ink-3" : "font-medium text-ink"
+                            }`}
+                            title={read ? "标为未读" : "标为已读"}
+                          >
+                            {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
+                            {read ? "已读" : "未读"}
+                          </button>
+                        </div>
                       </div>
-                      <div className="truncate text-body font-medium text-ink">
-                        {rn?.title ?? req.nodeId}
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-body text-ink-2">{req.body}</p>
-                      <div className="mt-2 flex items-center justify-between gap-2 text-caption text-ink-3">
-                        <span>
-                          {otherTargets.length > 0
-                            ? `同时抄送 ${otherTargets.join("、")}`
-                            : formatRelativeTime(req.createdAt)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-medium text-ink">
-                          去回复
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMarkItemRead?.(readKey, readFp);
+                          onSelectNode(req.nodeId);
+                        }}
+                        className="block w-full text-left hover:opacity-90"
+                      >
+                        <div className="truncate text-body font-medium text-ink">
+                          {rn?.title ?? req.nodeId}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-body text-ink-2">{req.body}</p>
+                        <div className="mt-2 flex items-center justify-between gap-2 text-caption text-ink-3">
+                          <span>
+                            {otherTargets.length > 0
+                              ? `同时抄送 ${otherTargets.join("、")}`
+                              : formatRelativeTime(req.createdAt)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-medium text-ink">
+                            去回复
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </div>
+                      </button>
+                    </div>
                   );
                 })}
 
-                {snapshot.conflicts.slice(0, 1).map((c) => (
-                  <button
-                    key={`${c.repoName}_${c.filePath}`}
-                    type="button"
-                    onClick={() => {
-                      const targetId = c.participants[0]?.nodeId;
-                      if (targetId) onSelectNode(targetId);
-                    }}
-                    className={`block w-full rounded-card border bg-surface p-3.5 text-left hover:bg-paper ${
-                      c.severity === "high" ? "border-collide" : "border-rule"
-                    }`}
-                  >
+                {snapshot.conflicts.slice(0, 1).map((c) => {
+                  const readKey = `conflict:${c.repoName}:${c.filePath}`;
+                  const readFp = c.participants.map((p) => `${p.memberId}:${p.branch}`).sort().join("|");
+                  const read = isItemRead?.(readKey, readFp) ?? false;
+                  return (
                     <div
-                      className={`mb-1 inline-flex items-center gap-1.5 text-caption font-medium ${
-                        c.severity === "high" ? "text-collide" : "text-wait"
+                      key={`${c.repoName}_${c.filePath}`}
+                      className={`rounded-card border bg-surface p-3.5 ${
+                        c.severity === "high" ? "border-collide" : "border-rule"
                       }`}
                     >
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      {c.severity === "high"
-                        ? `${new Set(c.participants.map((p) => p.memberId)).size} 人同时修改`
-                        : "有重叠修改"}
-                    </div>
-                    <div className="break-all font-mono text-body text-ink">{c.filePath}</div>
-                    <div className="mt-1.5 space-y-0.5">
-                      {c.participants.map((p) => (
-                        <div
-                          key={`${p.memberId}:${p.branch}`}
-                          className="flex items-center gap-2 text-caption text-ink-2"
+                      <div className="mb-1 flex items-center justify-between gap-2 text-caption">
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-medium ${
+                            c.severity === "high" ? "text-collide" : "text-wait"
+                          }`}
                         >
-                          <IdentityDot memberId={p.memberId} />
-                          <span className="text-ink">{memberName(p.memberId)}</span>
-                          <span className="truncate font-mono">{p.branch}</span>
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          {c.severity === "high"
+                            ? `${new Set(c.participants.map((p) => p.memberId)).size} 人同时修改`
+                            : "有重叠修改"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onToggleItemRead?.(readKey, readFp)}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-tag px-1 py-0.5 hover:bg-sunken ${
+                            read ? "text-ink-3" : "font-medium text-ink"
+                          }`}
+                          title={read ? "标为未读" : "标为已读"}
+                        >
+                          {!read && <span className="h-1.5 w-1.5 rounded-full bg-ink" />}
+                          {read ? "已读" : "未读"}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMarkItemRead?.(readKey, readFp);
+                          const targetId = c.participants[0]?.nodeId;
+                          if (targetId) onSelectNode(targetId);
+                        }}
+                        className="block w-full text-left hover:opacity-90"
+                      >
+                        <div className="break-all font-mono text-body text-ink">{c.filePath}</div>
+                        <div className="mt-1.5 space-y-0.5">
+                          {c.participants.map((p) => (
+                            <div
+                              key={`${p.memberId}:${p.branch}`}
+                              className="flex items-center gap-2 text-caption text-ink-2"
+                            >
+                              <IdentityDot memberId={p.memberId} />
+                              <span className="text-ink">{memberName(p.memberId)}</span>
+                              <span className="truncate font-mono">{p.branch}</span>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      </button>
                     </div>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1091,13 +1168,46 @@ export function RightInspector({
                 ))}
               </select>
             </div>
+            {globalMentionTargets.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1 text-caption text-ink-2">
+                <span>将提醒：</span>
+                {globalMentionTargets.map((mid) => (
+                  <button
+                    key={mid}
+                    type="button"
+                    onClick={() =>
+                      setGlobalMentionTargets((prev) => prev.filter((id) => id !== mid))
+                    }
+                    className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-1.5 py-0.5 text-ink hover:bg-sunken"
+                    title="点击移除提醒"
+                  >
+                    <IdentityDot memberId={mid} />
+                    {memberName(mid)}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex items-end gap-2">
-              <textarea
+              <MentionTextarea
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={setText}
+                members={snapshot.members}
+                groups={snapshot.groups}
+                onMentionMemberIds={(ids) =>
+                  setGlobalMentionTargets((prev) => Array.from(new Set([...prev, ...ids])))
+                }
+                onSubmitShortcut={() => {
+                  if (!text.trim() || busy) return;
+                  setComposerMode("request");
+                  void handleSubmitComposer(defaultGlobalNode, false, {
+                    mode: "request",
+                    targetMemberIds: globalMentionTargets,
+                    groundingEventId: null,
+                  });
+                }}
                 rows={2}
-                placeholder="需要谁做什么？不指定人的话，各成员的 Agent 会判断该谁接"
-                className="flex-1 resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                placeholder="输入 @ 可提及成员或小组；不指定人时各成员的 Agent 会判断该谁接"
+                className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
               <button
                 type="button"
@@ -1107,7 +1217,7 @@ export function RightInspector({
                   // F3: pass the mode explicitly; state updates aren't visible in this closure.
                   void handleSubmitComposer(defaultGlobalNode, false, {
                     mode: "request",
-                    targetMemberIds: [],
+                    targetMemberIds: globalMentionTargets,
                     groundingEventId: null,
                   });
                 }}
@@ -1211,7 +1321,13 @@ export function RightInspector({
   const tabs: Array<{ id: FocusTab; label: string }> = [
     { id: "stream", label: `讨论（${nodeItems.length}）` },
     { id: "structure", label: `子项和依赖（${childSubNodes.length}）` },
-    { id: "context", label: node.track === "engineering" ? "分支" : "交付物" },
+    {
+      id: "context",
+      label:
+        node.track === "engineering"
+          ? `分支和文档（${nodeWorktrees.length + node.artifactRefs.length}）`
+          : `交付物（${node.artifactRefs.length}）`,
+    },
   ];
 
   return (
@@ -1523,6 +1639,21 @@ export function RightInspector({
         {/* ==================== TAB 1: DISCUSSION ==================== */}
         {focusTab === "stream" && (
           <div className="space-y-3 py-4">
+            {node.track === "general" && node.artifactRefs.length > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-card border border-rule bg-surface px-3 py-2 text-caption">
+                <span className="min-w-0 truncate text-ink-2">
+                  已关联 {node.artifactRefs.length} 份交付物：
+                  <span className="font-medium text-ink">{node.artifactRefs[0]!.title}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFocusTab("context")}
+                  className="shrink-0 font-medium text-ink hover:underline"
+                >
+                  预览文档
+                </button>
+              </div>
+            )}
             {/* Pinned private drafts */}
             {nodeOwnerDrafts.map((draft) => {
               const ag = agentOf(draft.agentId);
@@ -1967,7 +2098,7 @@ export function RightInspector({
               </ul>
             </section>
 
-            {node.track === "engineering" ? (
+            {node.track === "engineering" && (
               <section className="py-5">
                 <h3 className="mb-2 text-section font-semibold text-ink">分支</h3>
                 {nodeWorktrees.length === 0 ? (
@@ -2080,28 +2211,15 @@ export function RightInspector({
                   </div>
                 )}
               </section>
-            ) : (
-              <section className="py-5">
-                <h3 className="mb-2 text-section font-semibold text-ink">交付物</h3>
-                {node.artifactRefs.length === 0 ? (
-                  <p className="text-body text-ink-2">
-                    还没有交付物。Agent 做完后会自动附上链接。
-                  </p>
-                ) : (
-                  <div className="divide-y divide-rule">
-                    {node.artifactRefs.map((art) => (
-                      <div key={art.id} className="flex items-center justify-between gap-3 py-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-body font-medium text-ink">{art.title}</div>
-                          <div className="truncate font-mono text-ink-3">{art.uri}</div>
-                        </div>
-                        <span className="shrink-0 text-ink-2">{art.kind}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
             )}
+
+            <NodeArtifactsSection
+              node={node}
+              currentMemberId={currentMemberId}
+              memberName={memberName}
+              onRefresh={onRefresh}
+              onToast={onToast}
+            />
 
             {/* Autonomy */}
             <section className="py-5">
@@ -2251,18 +2369,29 @@ export function RightInspector({
         )}
 
         <div className="flex items-end gap-2">
-          <textarea
+          <MentionTextarea
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={setText}
+            members={snapshot.members}
+            groups={snapshot.groups}
+            onMentionMemberIds={(ids) => {
+              if (composerMode !== "comment") {
+                setSelectedTargets((prev) => Array.from(new Set([...prev, ...ids])));
+              }
+            }}
+            onSubmitShortcut={() => {
+              if (!text.trim() || busy) return;
+              void handleSubmitComposer(node);
+            }}
             rows={2}
             placeholder={
               composerMode === "subnode"
-                ? `在「${node.title}」下拆一个子项。会自动检查是否和已有项重复`
+                ? `在「${node.title}」下拆一个子项，输入 @ 可指派成员或小组`
                 : composerMode === "request"
-                  ? "需要谁做什么？不选人的话，各成员的 Agent 会判断该谁接"
-                  : "写评论"
+                  ? "输入 @ 提及成员或小组；不选人时各成员的 Agent 会判断该谁接"
+                  : "写评论，输入 @ 可提及成员或小组"
             }
-            className="flex-1 resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <button
             type="button"

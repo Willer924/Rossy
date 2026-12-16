@@ -269,8 +269,13 @@ export function seedDemoDataIfEmpty(store: RossyStore): void {
       {
         id: "art_prd_v2",
         kind: "doc",
-        title: "Q1_登录与协作需求_PRD_v2.docx",
-        uri: "docs/prd/Q1_PRD_v2.docx",
+        title: "Q1_登录与协作需求_PRD_v2.md",
+        uri: "docs/prd/Q1_PRD_v2.md",
+        mimeType: "text/markdown; charset=utf-8",
+        provider: "local",
+        uploadedByMemberId: "m_chen",
+        previewText:
+          "# Q1 登录与协作需求 PRD v2\n\n## 核心验收标准\n- Token 刷新支持宽限期，旧客户端平滑兼容不掉线\n- 超时弹窗明确提示剩余重试次数与重新登录入口\n- 统一错误码 `401_GRACE_EXPIRED` 与 `401_REVOKED`\n\n## 隐私合规\n- 登录超时自动续签提示需附带隐私条款跳转链接",
         updatedAt: thirtyMinAgo,
       },
     ],
@@ -353,6 +358,11 @@ export function seedDemoDataIfEmpty(store: RossyStore): void {
         kind: "doc",
         title: "上线宣发草稿_v1.md",
         uri: "docs/marketing/launch_v1.md",
+        mimeType: "text/markdown; charset=utf-8",
+        provider: "local",
+        uploadedByMemberId: "m_zhou",
+        previewText:
+          "# Rossy Q1 协作升级上线公告（草稿 v1）\n\n## 亮点更新\n1. 多人 × 多 Agent 同图实时分工，自动识别文件冲突\n2. 令牌刷新宽限期上线，跨端切换不断连\n3. 非研发成员可直接上传文档、表格并在侧栏即时预览\n\n> 待前置研发节点与隐私合规说明确认后定稿发布。",
         updatedAt: tenMinAgo,
       },
     ],
@@ -381,8 +391,13 @@ export function seedDemoDataIfEmpty(store: RossyStore): void {
       {
         id: "art_metrics",
         kind: "sheet",
-        title: "竞品协作延迟对比表.xlsx",
-        uri: "docs/research/benchmark.xlsx",
+        title: "竞品协作延迟对比表.csv",
+        uri: "docs/research/benchmark.csv",
+        mimeType: "text/csv; charset=utf-8",
+        provider: "local",
+        uploadedByMemberId: "m_lin",
+        previewText:
+          "工具名称,跨 Agent 协作,状态自动推导,冲突预警延迟,非研发友好度\nRossy,支持（5 类原生）,支持,实时（<1s）,高（文档预览+L3自主）\nWorkBuddy,仅单生态,需手动维护,无,中\nLinear,弱（仅 Issue）,需手动流转,无,中\nJira,无,需手动流转,无,低",
         updatedAt: fiftyFourHoursAgo,
       },
     ],

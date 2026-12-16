@@ -183,8 +183,11 @@ function readRawBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<stri
   });
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = (await readRawBody(req)).trim();
+async function readJsonBody(
+  req: IncomingMessage,
+  limit = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const raw = (await readRawBody(req, limit)).trim();
   if (!raw) return {};
   return JSON.parse(raw) as Record<string, unknown>;
 }
@@ -957,7 +960,7 @@ export function createRossyHttpServer(
           typeof body.authorAgentId === "string" || auth.principalKind === "agent_token"
             ? service.resolveActingAgentId(auth, body.authorAgentId)
             : undefined;
-        const node = service.createNode({
+        const nodeInput = {
           projectId: String(body.projectId ?? ""),
           title: String(body.title ?? "新节点"),
           description: typeof body.description === "string" ? body.description : "",
@@ -992,8 +995,85 @@ export function createRossyHttpServer(
             : {}),
           ...(typeof body.posX === "number" ? { posX: body.posX } : {}),
           ...(typeof body.posY === "number" ? { posY: body.posY } : {}),
-        });
+        };
+        const rawInitReq =
+          body.initialRequest && typeof body.initialRequest === "object"
+            ? (body.initialRequest as Record<string, unknown>)
+            : null;
+        if (rawInitReq && typeof rawInitReq.body === "string" && rawInitReq.body.trim()) {
+          const result = service.createNodeWithInitialRequest(nodeInput, {
+            authorMemberId: effectiveActorMemberId(auth, service, rawInitReq.authorMemberId),
+            ...(nodeAuthorAgentId ? { authorAgentId: nodeAuthorAgentId } : {}),
+            body: rawInitReq.body,
+            targetMemberIds: Array.isArray(rawInitReq.targetMemberIds)
+              ? rawInitReq.targetMemberIds.map(String)
+              : [],
+            blocking: Boolean(rawInitReq.blocking),
+            ...(Array.isArray(rawInitReq.acceptanceCriteria)
+              ? { acceptanceCriteria: rawInitReq.acceptanceCriteria.map(String) }
+              : {}),
+          });
+          reply(201, result);
+          return;
+        }
+        const node = service.createNode(nodeInput);
         reply(201, { node });
+        return;
+      }
+
+      // ---- Node Artifacts (Non-Dev Deliverables & Cloud Docs) ----
+      const addArtifactMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts$/.exec(path);
+      if (method === "POST" && addArtifactMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(addArtifactMatch[1]!);
+        service.assertCanAccessNode(auth, nodeId);
+        // Allow up to 15 MB JSON body ONLY for base64 file uploads (10 MB raw limit enforced inside).
+        const body = await readJsonBody(req, 15 * 1024 * 1024);
+        const mode = body.mode === "file" ? "file" : "link";
+        const uploadedByAgentId =
+          typeof body.uploadedByAgentId === "string" || auth.principalKind === "agent_token"
+            ? service.resolveActingAgentId(auth, body.uploadedByAgentId)
+            : undefined;
+        const result = service.addNodeArtifact({
+          nodeId,
+          mode,
+          title: String(body.title ?? ""),
+          ...(typeof body.uri === "string" ? { uri: body.uri } : {}),
+          ...(typeof body.fileName === "string" ? { fileName: body.fileName } : {}),
+          ...(typeof body.mimeType === "string" ? { mimeType: body.mimeType } : {}),
+          ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+          uploadedByMemberId: effectiveActorMemberId(auth, service, body.uploadedByMemberId),
+          ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
+        });
+        reply(201, result);
+        return;
+      }
+
+      const delArtifactMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && delArtifactMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(delArtifactMatch[1]!);
+        const artifactId = decodeURIComponent(delArtifactMatch[2]!);
+        service.assertCanAccessNode(auth, nodeId);
+        const node = service.removeNodeArtifact(nodeId, artifactId);
+        reply(200, { node });
+        return;
+      }
+
+      const getArtifactMatch = /^\/api\/v1\/artifacts\/([^/]+)\/content$/.exec(path);
+      if (method === "GET" && getArtifactMatch) {
+        const auth = resolveAuth(req, service, { queryToken: url.searchParams.get("token") });
+        const artifactId = decodeURIComponent(getArtifactMatch[1]!);
+        const { buffer, mimeType, fileName } = service.readArtifactContent(auth, artifactId);
+        res.statusCode = 200;
+        res.setHeader("content-type", mimeType);
+        res.setHeader("x-content-type-options", "nosniff");
+        res.setHeader("cache-control", "private, max-age=60");
+        res.setHeader(
+          "content-disposition",
+          `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        );
+        res.end(buffer);
         return;
       }
 
@@ -1619,9 +1699,13 @@ export function createRossyHttpServer(
         return;
       }
       if (status === 413) {
-        // S18: stop reading the oversized body and close the connection after replying.
+        // S18: stop reading the oversized body and close gracefully after flushing 413
+        // (avoids TCP RST racing ahead of clients still streaming the request body).
+        req.pause();
         res.setHeader("connection", "close");
-        res.on("finish", () => req.destroy());
+        res.on("finish", () => {
+          setTimeout(() => res.socket?.end(), 25).unref?.();
+        });
       }
       reply(status, {
         error: err instanceof Error ? err.message : String(err),

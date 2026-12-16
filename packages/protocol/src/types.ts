@@ -102,11 +102,27 @@ export type RiskFlag =
   | "cross_team_escalation"
   | "production_deploy";
 
+export type ArtifactProvider =
+  | "feishu"
+  | "notion"
+  | "gdocs"
+  | "figma"
+  | "yuque"
+  | "local"
+  | "web";
+
 export interface ArtifactRef {
   id: string;
   kind: "git_pr" | "git_commit" | "doc" | "sheet" | "slide" | "design" | "file" | "url";
   title: string;
   uri: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  provider?: ArtifactProvider;
+  uploadedByMemberId?: string;
+  uploadedByAgentId?: string;
+  /** Optional inline UTF-8 preview snippet for text/markdown/csv deliverables. */
+  previewText?: string;
   updatedAt: string;
 }
 

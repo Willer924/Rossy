@@ -124,6 +124,9 @@ export function AgentBridgeModal({
   const [tier1Model, setTier1Model] = useState(
     () => localStorage.getItem("rossy_tier1_model") || "gpt-4o-mini",
   );
+  const [tier1ApiKey, setTier1ApiKey] = useState(
+    () => localStorage.getItem("rossy_tier1_api_key") || "",
+  );
 
   // M3 Permissions & Audit state
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
@@ -246,6 +249,7 @@ export function AgentBridgeModal({
     localStorage.setItem("rossy_tier1_enabled", String(tier1Enabled));
     localStorage.setItem("rossy_tier1_api_base", tier1ApiBase.trim());
     localStorage.setItem("rossy_tier1_model", tier1Model.trim());
+    localStorage.setItem("rossy_tier1_api_key", tier1ApiKey.trim());
 
     // F8: requests always go to the *active profile's* server, so a bare localStorage
     // write was silently ignored. We never send the current session token to a newly typed
@@ -555,7 +559,7 @@ export function AgentBridgeModal({
               <p className="mb-3 text-caption text-ink-2">
                 主 Agent 离线时，可以用一个小模型先判断新消息该谁处理。
               </p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
                   value={serverInput}
                   onChange={(e) => setServerInput(e.target.value)}
@@ -566,15 +570,23 @@ export function AgentBridgeModal({
                 <input
                   value={tier1ApiBase}
                   onChange={(e) => setTier1ApiBase(e.target.value)}
-                  placeholder="初筛模型 API 地址，留空用本地规则"
+                  placeholder="初筛模型 API 地址（如 http://127.0.0.1:11434/v1，留空用本地规则）"
                   aria-label="初筛模型 API 地址"
                   className="font-mono rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink"
                 />
                 <input
                   value={tier1Model}
                   onChange={(e) => setTier1Model(e.target.value)}
-                  placeholder="模型名，例如 qwen2.5:3b"
+                  placeholder="模型名，例如 qwen2.5:3b 或 gpt-4o-mini"
                   aria-label="初筛模型名"
+                  className="font-mono rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink"
+                />
+                <input
+                  type="password"
+                  value={tier1ApiKey}
+                  onChange={(e) => setTier1ApiKey(e.target.value)}
+                  placeholder="API Key（本机 Ollama 可留空）"
+                  aria-label="初筛模型 API Key"
                   className="font-mono rounded-tag border border-rule bg-surface px-3 py-1.5 text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-ink"
                 />
               </div>

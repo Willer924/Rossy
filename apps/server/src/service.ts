@@ -22,6 +22,8 @@ import {
   validateSubNodeCreation,
   wouldCreateParentCycle,
   type AgentScope,
+  type ArtifactProvider,
+  type ArtifactRef,
   type AuthenticatedUser,
   type AutonomyLevel,
   type DerivedNodeState,
@@ -657,6 +659,245 @@ export class RossyService {
       data: { reason: "node.created", nodeId: node.id },
     });
     return node;
+  }
+
+  /**
+   * F16: Atomically creates a node and an optional initial Request in one SQLite transaction.
+   * If request creation fails, the node write is rolled back cleanly (no orphan shell node).
+   */
+  createNodeWithInitialRequest(
+    nodeInput: Parameters<RossyService["createNode"]>[0],
+    initialRequest?: {
+      authorMemberId: string;
+      authorAgentId?: string;
+      body: string;
+      targetMemberIds?: string[];
+      blocking?: boolean;
+      acceptanceCriteria?: string[];
+    },
+  ): { node: StoredWorkNode; initialRequest?: ThreadItem } {
+    if (!initialRequest || !initialRequest.body.trim()) {
+      return { node: this.createNode(nodeInput) };
+    }
+    return this.store.transaction(() => {
+      const node = this.createNode(nodeInput);
+      const reqItem = this.createRequest({
+        nodeId: node.id,
+        authorMemberId: initialRequest.authorMemberId,
+        ...(initialRequest.authorAgentId ? { authorAgentId: initialRequest.authorAgentId } : {}),
+        body: initialRequest.body.trim(),
+        targetMemberIds: initialRequest.targetMemberIds ?? [],
+        blocking: Boolean(initialRequest.blocking),
+        ...(initialRequest.acceptanceCriteria
+          ? { acceptanceCriteria: initialRequest.acceptanceCriteria }
+          : {}),
+      });
+      return { node: this.store.getNode(node.id) ?? node, initialRequest: reqItem };
+    });
+  }
+
+  private detectArtifactProvider(uri: string): ArtifactProvider {
+    try {
+      const host = new URL(uri).hostname.toLowerCase();
+      if (host.includes("feishu.cn") || host.includes("larksuite.com") || host.includes("larkoffice.com")) {
+        return "feishu";
+      }
+      if (host.includes("notion.so") || host.includes("notion.site")) return "notion";
+      if (host.includes("docs.google.com") || host.includes("drive.google.com")) return "gdocs";
+      if (host.includes("figma.com")) return "figma";
+      if (host.includes("yuque.com")) return "yuque";
+      return "web";
+    } catch {
+      return "local";
+    }
+  }
+
+  private inferArtifactKindFromExt(ext: string, provider: ArtifactProvider): ArtifactRef["kind"] {
+    if (provider === "figma") return "design";
+    const lower = ext.toLowerCase();
+    if (lower === ".csv") return "sheet";
+    if (lower === ".md" || lower === ".txt" || lower === ".pdf" || lower === ".json") return "doc";
+    if (lower === ".png" || lower === ".jpg" || lower === ".jpeg" || lower === ".webp") return "design";
+    return "file";
+  }
+
+  /**
+   * P1 Non-Dev Deliverables: attaches a cloud doc URL or an uploaded file (<= 10MB, safe MIME
+   * whitelist) to a node. File bytes live on disk outside SQLite; access is guarded per-node.
+   */
+  addNodeArtifact(input: {
+    nodeId: string;
+    mode: "link" | "file";
+    title: string;
+    uri?: string;
+    fileName?: string;
+    mimeType?: string;
+    contentBase64?: string;
+    uploadedByMemberId: string;
+    uploadedByAgentId?: string;
+  }): { node: StoredWorkNode; artifact: ArtifactRef } {
+    const node = this.store.getNode(input.nodeId);
+    if (!node) throw this.httpError(`Node not found: ${input.nodeId}`, 404);
+    const now = new Date().toISOString();
+    const artifactId = `art_${randomUUID().slice(0, 10)}`;
+
+    if (input.mode === "link") {
+      const rawUri = (input.uri ?? "").trim();
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUri);
+      } catch {
+        throw this.httpError("文档链接格式无效，请输入完整的 http(s) 地址", 400);
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw this.httpError("仅支持 http 或 https 文档链接", 400);
+      }
+      const provider = this.detectArtifactProvider(rawUri);
+      const title = input.title.trim() || parsedUrl.hostname;
+      const artifact: ArtifactRef = {
+        id: artifactId,
+        kind: provider === "figma" ? "design" : "url",
+        title,
+        uri: rawUri,
+        provider,
+        uploadedByMemberId: input.uploadedByMemberId,
+        ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
+        updatedAt: now,
+      };
+      const updated: StoredWorkNode = {
+        ...node,
+        artifactRefs: [...node.artifactRefs, artifact],
+        updatedAt: now,
+      };
+      this.store.upsertNode(updated);
+      this.realtime.broadcast({
+        event: "snapshot.changed",
+        projectId: node.projectId,
+        data: { reason: "artifact.added", nodeId: node.id, artifactId },
+      });
+      return { node: updated, artifact };
+    }
+
+    // Uploaded binary / text deliverable (strict whitelist; HTML/SVG/JS forbidden against XSS)
+    const ALLOWED_EXT_MIME: Record<string, string> = {
+      ".md": "text/markdown; charset=utf-8",
+      ".txt": "text/plain; charset=utf-8",
+      ".csv": "text/csv; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".webp": "image/webp",
+      ".pdf": "application/pdf",
+    };
+    const rawName = (input.fileName ?? input.title ?? "deliverable.txt").trim();
+    const safeFileName = rawName.replace(/[/\\?%*:|"<>]/g, "_").slice(0, 120) || "deliverable.txt";
+    const dotIdx = safeFileName.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? safeFileName.slice(dotIdx).toLowerCase() : "";
+    const canonicalMime = ALLOWED_EXT_MIME[ext];
+    if (!canonicalMime) {
+      throw this.httpError(
+        "暂支持上传 .md / .txt / .csv / .json / .png / .jpg / .webp / .pdf 交付物（复杂在线文档请直接贴云文档链接）",
+        400,
+      );
+    }
+    const base64 = (input.contentBase64 ?? "").trim();
+    if (!base64) {
+      throw this.httpError("文件内容不能为空", 400);
+    }
+    const buffer = Buffer.from(base64, "base64");
+    const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > MAX_ARTIFACT_BYTES) {
+      throw this.httpError("单个交付物文件需小于 10 MB", 413);
+    }
+
+    let previewText: string | undefined;
+    if (ext === ".md" || ext === ".txt" || ext === ".csv" || ext === ".json") {
+      previewText = buffer.toString("utf8").slice(0, 16000);
+    }
+
+    const artifact: ArtifactRef = {
+      id: artifactId,
+      kind: this.inferArtifactKindFromExt(ext, "local"),
+      title: input.title.trim() || safeFileName,
+      uri: `/api/v1/artifacts/${artifactId}/content`,
+      mimeType: canonicalMime,
+      sizeBytes: buffer.length,
+      provider: "local",
+      uploadedByMemberId: input.uploadedByMemberId,
+      ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
+      ...(previewText !== undefined ? { previewText } : {}),
+      updatedAt: now,
+    };
+
+    const updated = this.store.transaction(() => {
+      this.store.saveArtifactBlob(
+        {
+          artifactId,
+          nodeId: node.id,
+          projectId: node.projectId,
+          fileName: safeFileName,
+          mimeType: canonicalMime,
+          sizeBytes: buffer.length,
+          uploadedByMemberId: input.uploadedByMemberId,
+          createdAt: now,
+        },
+        ext,
+        buffer,
+      );
+      const nextNode: StoredWorkNode = {
+        ...node,
+        artifactRefs: [...node.artifactRefs, artifact],
+        updatedAt: now,
+      };
+      this.store.upsertNode(nextNode);
+      return nextNode;
+    });
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "artifact.added", nodeId: node.id, artifactId },
+    });
+    return { node: updated, artifact };
+  }
+
+  removeNodeArtifact(nodeId: string, artifactId: string): StoredWorkNode {
+    const node = this.store.getNode(nodeId);
+    if (!node) throw this.httpError(`Node not found: ${nodeId}`, 404);
+    const exists = node.artifactRefs.some((a) => a.id === artifactId);
+    if (!exists) throw this.httpError(`Artifact not found: ${artifactId}`, 404);
+    const now = new Date().toISOString();
+    const updated = this.store.transaction(() => {
+      this.store.deleteArtifactBlob(artifactId);
+      const nextNode: StoredWorkNode = {
+        ...node,
+        artifactRefs: node.artifactRefs.filter((a) => a.id !== artifactId),
+        updatedAt: now,
+      };
+      this.store.upsertNode(nextNode);
+      return nextNode;
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "artifact.removed", nodeId: node.id, artifactId },
+    });
+    return updated;
+  }
+
+  readArtifactContent(
+    auth: AgentAuthContext,
+    artifactId: string,
+  ): { buffer: Buffer; mimeType: string; fileName: string } {
+    const found = this.store.getArtifactBlob(artifactId);
+    if (!found) throw this.httpError(`Artifact not found: ${artifactId}`, 404);
+    this.assertCanAccessNode(auth, found.meta.nodeId);
+    return {
+      buffer: found.buffer,
+      mimeType: found.meta.mimeType,
+      fileName: found.meta.fileName,
+    };
   }
 
   updateNode(
@@ -2070,6 +2311,17 @@ export class RossyService {
         nodeId: node.id,
         branch: snapshot.branch,
         conflictCount: conflicts.length,
+        // F20: include exact conflict files & participants directly in the SSE event.
+        conflicts: conflicts.map((c) => ({
+          repoName: c.repoName,
+          filePath: c.filePath,
+          severity: c.severity,
+          participants: c.participants.map((p) => ({
+            memberId: p.memberId,
+            branch: p.branch,
+            nodeId: p.nodeId,
+          })),
+        })),
       },
     });
     return conflicts;

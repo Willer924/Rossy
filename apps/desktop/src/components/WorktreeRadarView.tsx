@@ -16,12 +16,16 @@ const REPO_PATH_STORAGE_KEY = "rossy_last_repo_path";
 export function WorktreeRadarView({
   snapshot,
   currentMemberId,
+  autoWatchEnabled = false,
+  onConfigureAutoWatch,
   onOpenNode,
   onRefresh,
   onToast,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
+  autoWatchEnabled?: boolean;
+  onConfigureAutoWatch?: (config: { enabled: boolean; repoPath: string; targetNodeId: string }) => void;
   onOpenNode: (nodeId: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
@@ -45,13 +49,29 @@ export function WorktreeRadarView({
   const [ghStatus, setGhStatus] = useState<GitHubCliStatus | null>(null);
 
   useEffect(() => {
-    void (async () => {
-      const res = await nativeBridge.detectGitHubCli();
-      if (res) setGhStatus(res);
-    })().catch((err: unknown) => {
-      console.warn("[rossy] gh CLI detection failed", err);
-    });
-  }, []);
+    let active = true;
+    const check = (force = false) => {
+      void (async () => {
+        const res = await nativeBridge.detectGitHubCli(force);
+        if (active && res) setGhStatus(res);
+      })().catch((err: unknown) => {
+        console.warn("[rossy] gh CLI detection failed", err);
+      });
+    };
+    // Instant hit from Rust startup pre-warm cache (0ms, never blocks UI thread).
+    check(false);
+    // Zero manual refresh: if gh wasn't authenticated yet, silently re-check once on window focus.
+    const onFocus = () => {
+      if (isTauriRuntime() && !ghStatus?.authenticated) {
+        check(true);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [ghStatus?.authenticated]);
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -412,13 +432,44 @@ export function WorktreeRadarView({
           </div>
         </section>
 
-        {/* Local repo scanner */}
+        {/* Local repo scanner + zero-touch silent watcher */}
         <section className="border-t border-rule pt-6">
-          <div className="mb-3 flex items-baseline justify-between gap-3">
-            <h3 className="text-section font-semibold text-ink">扫描本机仓库</h3>
-            <span className="text-caption text-ink-3">
-              {isTauriRuntime() ? "桌面端，可以扫描" : "浏览器预览，无法扫描本机仓库"}
-            </span>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-section font-semibold text-ink">本机仓库与自动监听</h3>
+            <div className="flex items-center gap-3">
+              {isTauriRuntime() && onConfigureAutoWatch && (
+                <label className="inline-flex cursor-pointer items-center gap-2 text-caption font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={autoWatchEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      if (next && !repoPath.trim()) {
+                        onToast("请先填写本机 Git 仓库的绝对路径，再开启自动监听");
+                        return;
+                      }
+                      if (repoPath.trim()) {
+                        localStorage.setItem(REPO_PATH_STORAGE_KEY, repoPath.trim());
+                      }
+                      onConfigureAutoWatch({
+                        enabled: next,
+                        repoPath: repoPath.trim(),
+                        targetNodeId,
+                      });
+                    }}
+                    className="accent-ink"
+                  />
+                  <span>自动静默监听分支变更（免手动扫描）</span>
+                </label>
+              )}
+              <span className="text-caption text-ink-3">
+                {!isTauriRuntime()
+                  ? "浏览器预览，无法监听本机仓库"
+                  : autoWatchEnabled
+                    ? "后台监听中"
+                    : "未开启自动监听"}
+              </span>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-body">
             <input

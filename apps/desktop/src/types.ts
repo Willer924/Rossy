@@ -120,11 +120,26 @@ export type InferredNodeStatus =
   | "unassigned"
   | "idle";
 
+export type ArtifactProvider =
+  | "feishu"
+  | "notion"
+  | "gdocs"
+  | "figma"
+  | "yuque"
+  | "local"
+  | "web";
+
 export interface ArtifactRef {
   id: string;
   kind: string;
   title: string;
   uri: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  provider?: ArtifactProvider;
+  uploadedByMemberId?: string;
+  uploadedByAgentId?: string;
+  previewText?: string;
   updatedAt: string;
 }
 

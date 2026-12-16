@@ -3,6 +3,92 @@ import type { AuthenticatedUser, SavedAccountProfile } from "./types";
 const PROFILES_KEY = "rossy_saved_profiles_v1";
 const ACTIVE_PROFILE_KEY = "rossy_active_profile_id_v1";
 const SERVER_URL_KEY = "rossy_server_url";
+const KEYCHAIN_PLACEHOLDER = "__keychain__";
+
+/**
+ * F12: In Tauri desktop runtime, real user session tokens are kept in macOS Keychain
+ * (`dev.rossy.desktop`) and hydrated into this in-memory map at startup, while `localStorage`
+ * stores only non-secret profile metadata + `__keychain__` placeholder.
+ */
+const keychainTokenCache = new Map<string, string>();
+
+function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function keychainKeyForProfile(profileId: string): string {
+  // Deterministic safe key containing only [A-Za-z0-9_.-:]
+  let hash = 2166136261;
+  for (let i = 0; i < profileId.length; i += 1) {
+    hash ^= profileId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `session_${(hash >>> 0).toString(16)}`;
+}
+
+async function invokeKeychain<T>(cmd: string, args: Record<string, unknown>): Promise<T | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<T>(cmd, args);
+  } catch {
+    return null;
+  }
+}
+
+function readRawProfiles(): SavedAccountProfile[] {
+  try {
+    const raw = localStorage.getItem(PROFILES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedAccountProfile[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Call once before React renders (main.tsx): loads Keychain-backed tokens into memory and
+ * transparently migrates any pre-F12 plaintext tokens out of localStorage into macOS Keychain.
+ */
+export async function hydrateKeychainTokens(): Promise<void> {
+  if (!isTauriEnv()) return;
+  const profiles = readRawProfiles();
+  if (profiles.length === 0) return;
+
+  let migrated = false;
+  const nextProfiles: SavedAccountProfile[] = [];
+
+  for (const p of profiles) {
+    const kKey = keychainKeyForProfile(p.id);
+    if (p.sessionToken && p.sessionToken !== KEYCHAIN_PLACEHOLDER) {
+      // Legacy plaintext token in localStorage -> migrate into macOS Keychain.
+      keychainTokenCache.set(p.id, p.sessionToken);
+      const saved = await invokeKeychain<boolean>("save_secret_token", {
+        key: kKey,
+        value: p.sessionToken,
+      });
+      if (saved) {
+        nextProfiles.push({ ...p, sessionToken: KEYCHAIN_PLACEHOLDER });
+        migrated = true;
+      } else {
+        nextProfiles.push(p);
+      }
+    } else if (p.sessionToken === KEYCHAIN_PLACEHOLDER) {
+      const token = await invokeKeychain<string | null>("load_secret_token", { key: kKey });
+      if (token) {
+        keychainTokenCache.set(p.id, token);
+      }
+      nextProfiles.push(p);
+    } else {
+      nextProfiles.push(p);
+    }
+  }
+
+  if (migrated) {
+    localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+  }
+}
 
 export function detectDefaultServerUrl(): string {
   if (typeof window === "undefined") return "http://127.0.0.1:4310";
@@ -23,18 +109,23 @@ export function detectDefaultServerUrl(): string {
 }
 
 export function listSavedProfiles(): SavedAccountProfile[] {
-  try {
-    const raw = localStorage.getItem(PROFILES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedAccountProfile[]) : [];
-  } catch {
-    return [];
-  }
+  return readRawProfiles().map((p) => {
+    if (p.sessionToken === KEYCHAIN_PLACEHOLDER) {
+      return { ...p, sessionToken: keychainTokenCache.get(p.id) ?? "" };
+    }
+    return p;
+  });
 }
 
 function saveProfiles(profiles: SavedAccountProfile[]): void {
-  localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+  const sanitized = profiles.map((p) => {
+    if (isTauriEnv() && p.sessionToken && p.sessionToken !== KEYCHAIN_PLACEHOLDER) {
+      keychainTokenCache.set(p.id, p.sessionToken);
+      return { ...p, sessionToken: KEYCHAIN_PLACEHOLDER };
+    }
+    return p;
+  });
+  localStorage.setItem(PROFILES_KEY, JSON.stringify(sanitized));
 }
 
 /**
@@ -107,6 +198,21 @@ export function upsertSavedProfile(
     addedAt: new Date().toISOString(),
   };
   const existing = listSavedProfiles().filter((p) => p.id !== id);
+  if (isTauriEnv()) {
+    keychainTokenCache.set(id, sessionToken);
+    void invokeKeychain<boolean>("save_secret_token", {
+      key: keychainKeyForProfile(id),
+      value: sessionToken,
+    }).then((ok) => {
+      // Fallback: if Keychain is unavailable on this host, keep the token in localStorage.
+      if (!ok) {
+        const raw = readRawProfiles().map((p) =>
+          p.id === id ? { ...p, sessionToken } : p,
+        );
+        localStorage.setItem(PROFILES_KEY, JSON.stringify(raw));
+      }
+    });
+  }
   saveProfiles([profile, ...existing]);
   setActiveProfileId(id);
   localStorage.setItem(SERVER_URL_KEY, cleanUrl);
@@ -137,6 +243,12 @@ export function updateProfileServerUrl(profileId: string, serverUrl: string): vo
 }
 
 export function removeSavedProfile(profileId: string): SavedAccountProfile | null {
+  keychainTokenCache.delete(profileId);
+  if (isTauriEnv()) {
+    void invokeKeychain<boolean>("delete_secret_token", {
+      key: keychainKeyForProfile(profileId),
+    });
+  }
   const remaining = listSavedProfiles().filter((p) => p.id !== profileId);
   saveProfiles(remaining);
   const next = remaining[0] ?? null;
