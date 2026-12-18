@@ -71,6 +71,7 @@ import type {
 import { applyThemeMode, resolveThemeMode } from "./utils/theme";
 import { selectPersonalAgentStatus } from "./utils/agentStatus";
 import { selectInboxSummary } from "./utils/inbox";
+import { getShortcutHints } from "./utils/platform";
 import {
   canNavBack,
   canNavForward,
@@ -89,6 +90,7 @@ import {
 } from "./utils/workflow";
 
 const SIDEBAR_HOVER_OPEN_MS = 280;
+const SHORTCUTS = getShortcutHints();
 const SIDEBAR_HOVER_CLOSE_MS = 450;
 
 const INITIAL_FILTER: WorkflowFilterState = {
@@ -1898,7 +1900,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setSettingsSection("my_agents")}
-                  title="设置中心（⌘,）"
+                  title={`设置中心（${SHORTCUTS.settings}）`}
                   aria-label="打开设置中心"
                   className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
                 >
@@ -1986,7 +1988,7 @@ export function App() {
                       <Settings className="h-4 w-4 text-ink-2" />
                       设置中心
                     </span>
-                    <span className="font-mono text-caption text-ink-3">⌘,</span>
+                    <span className="font-mono text-caption text-ink-3">{SHORTCUTS.settings}</span>
                   </button>
                 </div>
 
@@ -2170,7 +2172,7 @@ export function App() {
                       type="button"
                       disabled={!canGoBack}
                       onClick={handleNavBack}
-                      title="返回上一视图（⌘←）"
+                      title={`返回上一视图（${SHORTCUTS.navBack}）`}
                       aria-label="返回"
                       className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
                     >
@@ -2180,7 +2182,7 @@ export function App() {
                       type="button"
                       disabled={!canGoForward}
                       onClick={handleNavForward}
-                      title="前进到下一视图（⌘→）"
+                      title={`前进到下一视图（${SHORTCUTS.navForward}）`}
                       aria-label="前进"
                       className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
                     >
@@ -2314,7 +2316,7 @@ export function App() {
                           ref={searchInputRef}
                           value={filter.q}
                           onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
-                          placeholder="搜索 ⌘K"
+                          placeholder={`搜索 ${SHORTCUTS.search}`}
                           aria-label="搜索事项"
                           className="h-8 w-full rounded-btn border border-transparent bg-sunken pl-8 pr-2 text-caption text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-rule-strong focus:bg-surface"
                         />
@@ -2543,7 +2545,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setInspectorCollapsed(false)}
-                      title="展开右侧栏（⌘\）"
+                      title={`展开右侧栏（${SHORTCUTS.inspector}）`}
                       aria-label="展开右侧栏"
                       className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-ink-2 hover:bg-sunken hover:text-ink"
                     >

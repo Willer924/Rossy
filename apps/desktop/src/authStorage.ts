@@ -109,8 +109,29 @@ export async function hydrateKeychainTokens(): Promise<void> {
   }
 }
 
+export function getConfiguredDefaultServerUrl(): string | null {
+  try {
+    const configured = (
+      (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_DEFAULT_SERVER_URL ?? ""
+    )
+      .trim()
+      .replace(/\/$/, "");
+    if (configured.startsWith("http://") || configured.startsWith("https://")) {
+      return configured;
+    }
+  } catch {
+    // Non-Vite runtime (e.g. Node unit tests)
+  }
+  return null;
+}
+
+export function isLocalServerUrl(url: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url.trim().replace(/\/$/, ""));
+}
+
 export function detectDefaultServerUrl(): string {
-  if (typeof window === "undefined") return "http://127.0.0.1:4310";
+  const configured = getConfiguredDefaultServerUrl();
+  if (typeof window === "undefined") return configured ?? "http://127.0.0.1:4310";
   const saved = localStorage.getItem(SERVER_URL_KEY);
   if (saved) return saved.replace(/\/$/, "");
   const isTauri = "__TAURI_INTERNALS__" in window;
@@ -124,7 +145,7 @@ export function detectDefaultServerUrl(): string {
   ) {
     return origin.replace(/\/$/, "");
   }
-  return "http://127.0.0.1:4310";
+  return configured ?? "http://127.0.0.1:4310";
 }
 
 export function listSavedProfiles(): SavedAccountProfile[] {

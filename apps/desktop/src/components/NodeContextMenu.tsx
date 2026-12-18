@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { rossyApi } from "../api";
 import type { EnrichedWorkNode, PriorityLevel, ProjectSnapshot } from "../types";
 import { canMemberDeleteNode, getAllParentIds, isSubNode } from "../utils/workflow";
+import { getShortcutHints } from "../utils/platform";
 
 export interface NodeContextMenuAnchor {
   nodeId: string;
@@ -307,7 +308,7 @@ export function NodeContextMenu({
           disabled={!canDelete}
           title={
             canDelete
-              ? "删除节点（8 秒内可撤销，快捷键 ⌘⌫）"
+              ? `删除节点（8 秒内可撤销，快捷键 ${getShortcutHints().deleteNode}）`
               : "只有节点负责人或管理员可以删除已有负责人的节点"
           }
           onClick={() => {
@@ -321,7 +322,7 @@ export function NodeContextMenu({
             <Trash2 className="h-3.5 w-3.5" />
             删除节点
           </span>
-          <span className="font-mono text-caption text-ink-3">⌘⌫</span>
+          <span className="font-mono text-caption text-ink-3">{getShortcutHints().deleteNode}</span>
         </button>
       </div>
     </div>,

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
 import type { EnrichedWorkNode, GraphChangeSet, ProjectSnapshot, ThreadItem } from "../types";
 import { selectInboxSummary } from "../utils/inbox";
+import { getShortcutHints } from "../utils/platform";
 import { formatRelativeTime } from "../utils/workflow";
 import { IdentityDot } from "./Identity";
 import { DraftCard } from "./shared/DraftCard";
@@ -664,7 +665,7 @@ export function InboxView({
                                   }
                                 }}
                                 rows={2}
-                                placeholder="输入回复内容（⌘回车直接回复并解决）"
+                                placeholder={`输入回复内容（${getShortcutHints().submitReply}直接回复并解决）`}
                                 className="w-full resize-none rounded-tag border border-rule bg-paper px-2.5 py-1.5 text-body text-ink outline-none focus:border-ink focus:bg-surface"
                               />
                               <div className="flex flex-wrap items-center gap-2">

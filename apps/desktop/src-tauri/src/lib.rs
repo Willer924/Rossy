@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +25,44 @@ static ACTIVE_LLM_ABORTS: OnceLock<Mutex<HashMap<String, Box<dyn FnOnce() + Send
     OnceLock::new();
 const GH_CACHE_TTL: Duration = Duration::from_secs(300);
 const KEYCHAIN_SERVICE: &str = "dev.rossy.desktop";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn new_command<S: AsRef<OsStr>>(program: S) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", rest));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn escape_toml_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 fn validate_git_repo_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
@@ -38,10 +79,12 @@ fn validate_git_repo_path(raw: &str) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err(format!("路径不存在或不是目录：{}", trimmed));
     }
-    let canonical = fs::canonicalize(&path).map_err(|e| format!("无法访问目录：{}", e))?;
+    let canonical = strip_windows_verbatim_prefix(
+        &fs::canonicalize(&path).map_err(|e| format!("无法访问目录：{}", e))?,
+    );
     // Verify it is actually a Git repository / worktree (never scan arbitrary sensitive directories).
     if !canonical.join(".git").exists() {
-        let check = Command::new("git")
+        let check = new_command("git")
             .args(["-C", &canonical.to_string_lossy(), "rev-parse", "--is-inside-work-tree"])
             .output();
         let is_git = check
@@ -126,34 +169,90 @@ pub struct LocalGitHubPrEntry {
     pub failing_checks: Vec<String>,
 }
 
-fn resolve_binary(name: &str) -> PathBuf {
-    if let Some(home) = dirs::home_dir() {
-        let local_bin = home.join(".local").join("bin").join(name);
-        if local_bin.exists() {
-            return local_bin;
+#[cfg(windows)]
+fn resolve_binary_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    for ext in ["exe", "cmd", "bat"] {
+        let candidate = dir.join(format!("{}.{}", name, ext));
+        if candidate.is_file() {
+            return Some(candidate);
         }
-        // Resolve nvm-managed node binaries cleanly when launched from macOS Finder GUI.
-        if name == "node" {
-            let nvm_dir = home.join(".nvm").join("versions").join("node");
-            if let Ok(entries) = fs::read_dir(&nvm_dir) {
-                let mut versions: Vec<PathBuf> = entries
-                    .filter_map(|e| e.ok().map(|x| x.path().join("bin").join("node")))
-                    .filter(|p| p.exists())
-                    .collect();
-                versions.sort();
-                if let Some(latest) = versions.pop() {
-                    return latest;
+    }
+    let bare = dir.join(name);
+    if bare.is_file() {
+        return Some(bare);
+    }
+    None
+}
+
+fn resolve_binary(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if let Some(found) = resolve_binary_in_dir(&dir, name) {
+                    return found;
                 }
             }
         }
-    }
-    for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let candidate = PathBuf::from(prefix).join(name);
-        if candidate.exists() {
-            return candidate;
+        let mut extra_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            extra_dirs.push(PathBuf::from(&appdata).join("npm"));
         }
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(&local_appdata);
+            extra_dirs.push(base.join("Programs").join("nodejs"));
+            extra_dirs.push(base.join("Programs").join("Git").join("cmd"));
+            extra_dirs.push(base.join("Microsoft").join("WinGet").join("Links"));
+        }
+        if let Some(nvm_symlink) = std::env::var_os("NVM_SYMLINK") {
+            extra_dirs.push(PathBuf::from(nvm_symlink));
+        }
+        if let Some(home) = dirs::home_dir() {
+            extra_dirs.push(home.join(".local").join("bin"));
+            extra_dirs.push(home.join(".cargo").join("bin"));
+            extra_dirs.push(home.join("scoop").join("shims"));
+        }
+        extra_dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
+        extra_dirs.push(PathBuf::from(r"C:\Program Files\Git\cmd"));
+        extra_dirs.push(PathBuf::from(r"C:\Program Files\GitHub CLI"));
+        for dir in extra_dirs {
+            if let Some(found) = resolve_binary_in_dir(&dir, name) {
+                return found;
+            }
+        }
+        return PathBuf::from(name);
     }
-    PathBuf::from(name)
+
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            let local_bin = home.join(".local").join("bin").join(name);
+            if local_bin.exists() {
+                return local_bin;
+            }
+            // Resolve nvm-managed node binaries cleanly when launched from macOS Finder GUI.
+            if name == "node" {
+                let nvm_dir = home.join(".nvm").join("versions").join("node");
+                if let Ok(entries) = fs::read_dir(&nvm_dir) {
+                    let mut versions: Vec<PathBuf> = entries
+                        .filter_map(|e| e.ok().map(|x| x.path().join("bin").join("node")))
+                        .filter(|p| p.exists())
+                        .collect();
+                    versions.sort();
+                    if let Some(latest) = versions.pop() {
+                        return latest;
+                    }
+                }
+            }
+        }
+        for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let candidate = PathBuf::from(prefix).join(name);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        PathBuf::from(name)
+    }
 }
 
 fn rossy_workspace_root() -> Option<PathBuf> {
@@ -325,6 +424,7 @@ fn backup_if_exists(path: &Path) {
 
 fn resolve_mcp_cli_path(app: &AppHandle) -> PathBuf {
     if let Ok(res_dir) = app.path().resource_dir() {
+        let res_dir = strip_windows_verbatim_prefix(&res_dir);
         let bundled_nested = res_dir.join("resources").join("rossy-mcp.mjs");
         if bundled_nested.exists() {
             return bundled_nested;
@@ -335,6 +435,7 @@ fn resolve_mcp_cli_path(app: &AppHandle) -> PathBuf {
         }
     }
     if let Some(root) = rossy_workspace_root() {
+        let root = strip_windows_verbatim_prefix(&root);
         let dist_cli = root
             .join("packages")
             .join("mcp-server")
@@ -478,14 +579,15 @@ fn install_agent_bridge_sync(
             let marker_start = "# --- Added by Rossy Desktop ---";
             let marker_end = "# --- End Rossy Desktop ---";
             let node_bin = resolve_binary("node").display().to_string();
+            let mcp_entry_str = mcp_entry.display().to_string();
             let block = format!(
                 "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
                 marker_start,
-                node_bin,
-                mcp_entry.display(),
-                server_url,
-                agent_id,
-                agent_token,
+                escape_toml_string(&node_bin),
+                escape_toml_string(&mcp_entry_str),
+                escape_toml_string(&server_url),
+                escape_toml_string(&agent_id),
+                escape_toml_string(&agent_token),
                 marker_end
             );
             let next = if let (Some(s), Some(e)) = (existing.find(marker_start), existing.find(marker_end)) {
@@ -631,7 +733,7 @@ fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry
     let path = validate_git_repo_path(&repo_path)?;
     let repo_str = path.to_string_lossy().to_string();
 
-    let output = Command::new("git")
+    let output = new_command("git")
         .args(["-C", &repo_str, "worktree", "list", "--porcelain"])
         .output()
         .map_err(|e| format!("无法执行 git worktree list: {}", e))?;
@@ -664,7 +766,7 @@ fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry
                 .to_string();
         } else if line.trim().is_empty() {
             if let Some(wt_path) = current_path.take() {
-                let status_out = Command::new("git")
+                let status_out = new_command("git")
                     .args(["-C", &wt_path, "status", "--porcelain"])
                     .output()
                     .ok();
@@ -683,7 +785,7 @@ fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry
                     })
                     .unwrap_or_default();
 
-                let commit_out = Command::new("git")
+                let commit_out = new_command("git")
                     .args(["-C", &wt_path, "log", "-1", "--oneline"])
                     .output()
                     .ok();
@@ -725,27 +827,30 @@ async fn start_local_sync_server() -> Result<String, String> {
 fn start_local_sync_server_sync() -> Result<String, String> {
     let root = rossy_workspace_root()
         .ok_or_else(|| "当前为独立安装包，未找到本机源码仓库；请连接团队服务器或设置 ROSSY_ROOT".to_string())?;
-    let launcher = root.join("start-rossy.command");
-    if launcher.exists() {
-        let output = Command::new("/bin/bash")
-            .arg(&launcher)
-            .arg("--server-only")
-            .arg("--restart")
-            .current_dir(&root)
-            .output()
-            .map_err(|e| format!("执行一键启动脚本失败：{}", e))?;
-        if output.status.success() {
-            return Ok("已在后台启动最新版 Rossy Sync Server (http://127.0.0.1:4310)".into());
+    #[cfg(unix)]
+    {
+        let launcher = root.join("start-rossy.command");
+        if launcher.exists() {
+            let output = new_command("/bin/bash")
+                .arg(&launcher)
+                .arg("--server-only")
+                .arg("--restart")
+                .current_dir(&root)
+                .output()
+                .map_err(|e| format!("执行一键启动脚本失败：{}", e))?;
+            if output.status.success() {
+                return Ok("已在后台启动最新版 Rossy Sync Server (http://127.0.0.1:4310)".into());
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Err(if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                "启动本地 Sync Server 失败".into()
+            });
         }
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Err(if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            "启动本地 Sync Server 失败".into()
-        });
     }
 
     let entry = root.join("apps").join("server").join("src").join("index.ts");
@@ -754,7 +859,7 @@ fn start_local_sync_server_sync() -> Result<String, String> {
     }
 
     let node_bin = resolve_binary("node");
-    Command::new(node_bin)
+    new_command(node_bin)
         .arg(&entry)
         .current_dir(&root)
         .spawn()
@@ -835,7 +940,7 @@ fn detect_github_cli_sync(force: bool) -> GitHubCliStatus {
     }
 
     let gh_bin = resolve_binary("gh");
-    let ver = Command::new(&gh_bin).arg("--version").output();
+    let ver = new_command(&gh_bin).arg("--version").output();
     let fresh = if ver.is_err() || !ver.as_ref().unwrap().status.success() {
         GitHubCliStatus {
             installed: false,
@@ -844,7 +949,7 @@ fn detect_github_cli_sync(force: bool) -> GitHubCliStatus {
             note: "未检测到本机 gh CLI；安装 gh 并运行 gh auth login 即可零配置直连 GitHub PR/CI".into(),
         }
     } else {
-        let auth = Command::new(&gh_bin)
+        let auth = new_command(&gh_bin)
             .env_remove("GITHUB_TOKEN")
             .args(["auth", "status"])
             .output();
@@ -916,7 +1021,7 @@ fn scan_local_github_prs_sync(repo_path: String) -> Result<Vec<LocalGitHubPrEntr
         return Err(status.note);
     }
 
-    let remote_out = Command::new("git")
+    let remote_out = new_command("git")
         .args(["-C", &repo_str, "remote", "get-url", "origin"])
         .output()
         .map_err(|e| format!("无法读取 git remote: {}", e))?;
@@ -932,7 +1037,7 @@ fn scan_local_github_prs_sync(repo_path: String) -> Result<Vec<LocalGitHubPrEntr
         if wt.branch.is_empty() || wt.branch == "detached" {
             continue;
         }
-        let pr_out = Command::new(&gh_bin)
+        let pr_out = new_command(&gh_bin)
             .env_remove("GITHUB_TOKEN")
             .args([
                 "pr",
@@ -1233,7 +1338,20 @@ fn load_secret_token_sync(key: &str) -> Result<Option<String>, String> {
             Ok(None)
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account)
+            .map_err(|e| format!("读取 Windows 凭据管理器失败：{}", e))?;
+        match entry.get_password() {
+            Ok(token) => {
+                let trimmed = token.trim().to_string();
+                Ok(if trimmed.is_empty() { None } else { Some(trimmed) })
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("读取 Windows 凭据管理器失败：{}", e)),
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = account;
         Ok(None)
@@ -1703,12 +1821,40 @@ fn is_binary_available(name: &str) -> (bool, String) {
     if resolved.exists() {
         return (true, resolved.display().to_string());
     }
-    let check = Command::new("/usr/bin/which").arg(name).output().ok();
-    if let Some(o) = check {
-        if o.status.success() {
-            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if !p.is_empty() {
-                return (true, p);
+    #[cfg(windows)]
+    {
+        if let Ok(o) = new_command("where").arg(name).output() {
+            if o.status.success() {
+                let stdout = String::from_utf8_lossy(&o.stdout);
+                let lines: Vec<&str> = stdout
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let preferred = lines
+                    .iter()
+                    .find(|l| {
+                        let lower = l.to_ascii_lowercase();
+                        lower.ends_with(".exe")
+                            || lower.ends_with(".cmd")
+                            || lower.ends_with(".bat")
+                    })
+                    .or_else(|| lines.first());
+                if let Some(p) = preferred {
+                    return (true, (*p).to_string());
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let check = new_command("/usr/bin/which").arg(name).output().ok();
+        if let Some(o) = check {
+            if o.status.success() {
+                let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !p.is_empty() {
+                    return (true, p);
+                }
             }
         }
     }
@@ -1832,7 +1978,7 @@ async fn start_agent_execution(
         let branch_name = format!("rossy/{}-{}", slug, short_id);
         let wt_dir = wt_parent.join(format!("{}-{}", slug, short_id));
         if !wt_dir.exists() {
-            let out = Command::new("git")
+            let out = new_command("git")
                 .args([
                     "-C",
                     &canonical_repo.to_string_lossy(),
@@ -1891,7 +2037,7 @@ async fn start_agent_execution(
             prompt
         };
 
-        let mut cmd = Command::new(&runner_bin);
+        let mut cmd = new_command(&runner_bin);
         if chosen_runner == "codex" {
             cmd.args(["exec", "--skip-git-repo-check", &full_prompt]);
         } else {
@@ -1977,7 +2123,7 @@ async fn start_agent_execution(
         let mut changed_files: Vec<String> = Vec::new();
         let mut latest_commit = String::new();
         if mode == "engineering_worktree" {
-            if let Ok(st_out) = Command::new("git")
+            if let Ok(st_out) = new_command("git")
                 .args(["-C", &work_dir.to_string_lossy(), "status", "--porcelain"])
                 .output()
             {
@@ -1986,7 +2132,7 @@ async fn start_agent_execution(
                     .filter_map(|l| if l.len() > 3 { Some(l[3..].trim().to_string()) } else { None })
                     .collect();
             }
-            if let Ok(c_out) = Command::new("git")
+            if let Ok(c_out) = new_command("git")
                 .args(["-C", &work_dir.to_string_lossy(), "log", "-1", "--oneline"])
                 .output()
             {
@@ -2053,8 +2199,14 @@ fn cancel_agent_execution(run_id: String) -> Result<bool, String> {
     if let Some(pid) = pid_opt {
         #[cfg(unix)]
         {
-            let _ = Command::new("/bin/kill")
+            let _ = new_command("/bin/kill")
                 .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = new_command("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
         }
         return Ok(true);
@@ -2087,7 +2239,16 @@ async fn save_secret_token(key: String, value: String) -> Result<bool, String> {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account)
+                .map_err(|e| format!("写入 Windows 凭据管理器失败：{}", e))?;
+            entry
+                .set_password(&value)
+                .map_err(|e| format!("写入 Windows 凭据管理器失败：{}", e))?;
+            Ok(true)
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
         {
             let _ = (account, value);
             Ok(false)
@@ -2123,7 +2284,17 @@ async fn delete_secret_token(key: String) -> Result<bool, String> {
                 .map_err(|e| format!("清理 macOS 钥匙串失败：{}", e))?;
             Ok(out.status.success())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account)
+                .map_err(|e| format!("清理 Windows 凭据管理器失败：{}", e))?;
+            match entry.delete_credential() {
+                Ok(()) => Ok(true),
+                Err(keyring::Error::NoEntry) => Ok(false),
+                Err(e) => Err(format!("清理 Windows 凭据管理器失败：{}", e)),
+            }
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
         {
             let _ = account;
             Ok(false)
@@ -2142,7 +2313,11 @@ async fn open_external_url(url: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         let status = Command::new("/usr/bin/open").arg(&trimmed).status();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        let status = new_command("rundll32")
+            .args(["url.dll,FileProtocolHandler", &trimmed])
+            .status();
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
         let status = Command::new("xdg-open").arg(&trimmed).status();
         status
             .map_err(|e| format!("无法打开外部链接：{}", e))
@@ -2190,11 +2365,12 @@ pub fn run() {
             let _tray = tray_builder.build(app)?;
 
             // Auto-ensure local Rossy Sync Server is running and up to date when running from a dev checkout.
+            #[cfg(unix)]
             if let Some(root) = rossy_workspace_root() {
                 let launcher = root.join("start-rossy.command");
                 if launcher.exists() {
                     std::thread::spawn(move || {
-                        let _ = Command::new("/bin/bash")
+                        let _ = new_command("/bin/bash")
                             .arg(&launcher)
                             .arg("--server-only")
                             .current_dir(&root)
@@ -2235,4 +2411,42 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rossy desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_toml_string_handles_windows_paths_and_quotes() {
+        let win_path = r#"C:\Program Files\nodejs\node.exe"#;
+        assert_eq!(
+            escape_toml_string(win_path),
+            r#"C:\\Program Files\\nodejs\\node.exe"#
+        );
+        assert_eq!(escape_toml_string("a\"b\nc"), "a\\\"b\\nc");
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_removes_extended_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\demo\Rossy")),
+            PathBuf::from(r"C:\Users\demo\Rossy")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Rossy")),
+            PathBuf::from(r"\\server\share\Rossy")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new("/Users/demo/Rossy")),
+            PathBuf::from("/Users/demo/Rossy")
+        );
+    }
+
+    #[test]
+    fn sanitize_secret_key_validates_strictly() {
+        assert_eq!(sanitize_secret_key("session_abc123").unwrap(), "session_abc123");
+        assert!(sanitize_secret_key("").is_err());
+        assert!(sanitize_secret_key("../bad").is_err());
+    }
 }

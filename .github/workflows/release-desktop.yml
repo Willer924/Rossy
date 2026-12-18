@@ -1,0 +1,184 @@
+name: Build and Publish Rossy Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      default_server_url:
+        description: "Default Sync Server URL baked into the desktop installers (leave blank to use repo var or default cloud server)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run UI token lint & full test suite
+        run: |
+          npm run lint:ui
+          npm test
+
+  build:
+    needs: test
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - label: macos-arm64
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            bundles: dmg
+          - label: macos-x64
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            bundles: dmg
+          - label: windows-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+    runs-on: ${{ matrix.os }}
+    env:
+      VITE_DEFAULT_SERVER_URL: ${{ inputs.default_server_url || vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust stable (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          key: ${{ matrix.label }}
+
+      - name: Install Node dependencies & refresh bundled MCP CLI
+        run: |
+          npm ci
+          npm run mcp:build
+
+      - name: Run Rust unit tests (native host target)
+        if: matrix.label != 'macos-x64'
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --lib
+
+      - name: Build Tauri desktop installers (${{ matrix.label }})
+        run: npm --workspace @rossy/desktop run tauri -- build --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }}
+
+      - name: Collect macOS installer artifacts
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          shopt -s nullglob
+          for f in "$BUNDLE_DIR"/dmg/*.dmg; do
+            base="$(basename "$f")"
+            cp "$f" "release-assets/$base"
+          done
+          ls -lh release-assets
+
+      - name: Collect Windows installer artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $bundleDir = "apps/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          Get-ChildItem -Path "$bundleDir/nsis/*.exe", "$bundleDir/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName -Destination "release-assets/$($_.Name)"
+          }
+          Get-ChildItem release-assets
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rossy-${{ matrix.label }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_SERVER_URL: ${{ vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist-all
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## Rossy ${TAG}
+
+          多人 × 多异构个人 Agent（BYOA）协同工作台桌面端安装包（macOS Apple Silicon / Intel + Windows x64）。
+
+          ### 快速上手（30 秒）
+          1. 下载对应系统的安装包并打开 **Rossy**（已默认指向官方体验云端 \`${DEFAULT_SERVER_URL}\`，也可随时在登录页左侧切换为自托管服务器地址）。
+          2. 点击 **免费注册** 使用邮箱创建你的独立隔离工作空间，或通过队友的邀请链接 / 邀请码直接加入团队。
+          3. 进入 **设置 -> 我的 Agent** 一键写入 Codex / Claude Code / Cursor / Antigravity / WorkBuddy 的 MCP 配置与 \`SKILL.md\`。
+          4. 也可以免安装直接访问网页版：${DEFAULT_SERVER_URL}
+
+          ### 首次打开提示（未签名开源测试版）
+          - **macOS**：首次打开若提示“无法验证开发者”或“已损坏”，将 \`Rossy.app\` 拖入「应用程序」后，在终端运行一次：
+            \`\`\`bash
+            xattr -cr /Applications/Rossy.app
+            \`\`\`
+          - **Windows**：安装或运行时若触发 SmartScreen 蓝色提示，点击 **更多信息 -> 仍要运行** 即可。
+
+          ### 完整性校验
+          下载目录附带 \`SHA256SUMS.txt\`，可使用 \`shasum -a 256\` 或 \`Get-FileHash\` 核对安装包指纹。
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-all/* --clobber
+            gh release edit "$TAG" --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" dist-all/* --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
+          fi

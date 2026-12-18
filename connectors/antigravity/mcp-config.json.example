@@ -2,7 +2,7 @@
   "mcpServers": {
     "rossy": {
       "command": "node",
-      "args": ["/Users/willer/special/Rossy/packages/mcp-server/src/index.ts"],
+      "args": ["/path/to/Rossy/packages/mcp-server/src/index.ts"],
       "env": {
         "ROSSY_SERVER_URL": "http://localhost:4310",
         "ROSSY_AGENT_ID": "ag_my_antigravity",

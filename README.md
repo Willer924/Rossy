@@ -56,7 +56,15 @@ Rossy 不替代你顺手的个人 Agent，而是作为团队共享的**轻量协
 
 ## 快速开始
 
-### 方式 1：Docker 一键部署（推荐 · 含 Web 伴侣端与 `/mcp`）
+### 方式 1：直接下载桌面端（macOS / Windows）或免安装体验网页版
+
+- **下载桌面端安装包**：前往 [GitHub Releases](https://github.com/Willer924/Rossy/releases) 下载对应系统的 `.dmg`（macOS Apple Silicon / Intel）或 `.exe` / `.msi`（Windows x64）。
+  - 首次打开后点击 **免费注册** 即可用邮箱创建独立工作空间（默认直连体验云端，也可在登录页左侧随时切换为自托管服务器地址）。
+  - **macOS 首次打开提示**：若提示“无法验证开发者”或“已损坏”，拖入 Applications 后在终端执行一次 `xattr -cr /Applications/Rossy.app`。
+  - **Windows 首次打开提示**：若触发 SmartScreen 拦截，点击 **更多信息 -> 仍要运行**。
+- **零安装网页版**：直接打开体验云端或团队自托管地址即可注册并复制一键远程 MCP 配置与 `SKILL.md`。
+
+### 方式 2：Docker 一键自托管（推荐 · 含 Web 伴侣端与 `/mcp`）
 
 ```bash
 git clone https://github.com/Willer924/Rossy.git
@@ -69,7 +77,7 @@ docker compose up -d --build
 - 也可直接使用 GitHub Container Registry 自动构建的镜像：`ghcr.io/willer924/rossy:latest`
 - 完整云主机（Caddy 自动 HTTPS / 已有 Nginx / Ubuntu 原生 `systemd` / Sealos Cloud 容器托管）部署说明见 [deploy/DEPLOY.md](deploy/DEPLOY.md)。
 
-### 方式 2：本机开发与桌面端体验（需 Node `>= 24.0`）
+### 方式 3：本机源码开发（需 Node `>= 24.0`）
 
 ```bash
 npm install
@@ -77,11 +85,11 @@ npm test                    # 运行全部协议、MCP、多租户安全与前�
 npm run server:start        # 启动 Sync Server + Web 伴侣端（http://127.0.0.1:4310）
 ```
 
-如需构建原生 macOS 桌面应用（Tauri 2）：
+如需本地构建原生桌面应用（macOS / Windows，Tauri 2）：
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-npm run tauri:build -- --bundles app
+npm run mcp:build
+npm run tauri:build
 ```
 
 ---

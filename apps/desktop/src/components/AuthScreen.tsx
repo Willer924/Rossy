@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import {
   detectDefaultServerUrl,
+  isLocalServerUrl,
   parseInviteInput,
   upsertSavedProfile,
 } from "../authStorage";
 import type { AuthStatusResponse, SavedAccountProfile } from "../types";
+import { getDesktopDeviceLabel } from "../utils/platform";
 
 type AuthTab = "login" | "register" | "join" | "bootstrap";
 
@@ -112,10 +114,7 @@ export function AuthScreen({
     };
     window.addEventListener("focus", onFocus);
     let timer: ReturnType<typeof setTimeout> | null = null;
-    if (
-      isTauriRuntime() &&
-      /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(serverUrl.trim().replace(/\/$/, ""))
-    ) {
+    if (isTauriRuntime() && isLocalServerUrl(serverUrl)) {
       timer = setTimeout(() => {
         void probeServer(serverUrl);
       }, 1400);
@@ -176,7 +175,7 @@ export function AuthScreen({
       const res = await rossyApi.login(cleanUrl, {
         email: targetEmail,
         password: targetPwd,
-        deviceLabel: isTauriRuntime() ? "Rossy Desktop (macOS)" : "Rossy Web Companion",
+        deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
@@ -211,7 +210,7 @@ export function AuthScreen({
           .split(/[,，、\s]+/)
           .map((s) => s.trim())
           .filter(Boolean),
-        deviceLabel: isTauriRuntime() ? "Rossy Desktop (macOS)" : "Rossy Web Companion",
+        deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
@@ -237,7 +236,7 @@ export function AuthScreen({
         password: regPassword,
         ...(regWsName.trim() ? { workspaceName: regWsName.trim() } : {}),
         seedStarterNodes: regStarterNodes,
-        deviceLabel: isTauriRuntime() ? "Rossy Desktop (macOS)" : "Rossy Web Companion",
+        deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
@@ -260,7 +259,7 @@ export function AuthScreen({
         email: bootEmail.trim(),
         password: bootPassword,
         ...(bootToken.trim() ? { bootstrapToken: bootToken.trim() } : {}),
-        deviceLabel: isTauriRuntime() ? "Rossy Desktop (macOS)" : "Rossy Web Companion",
+        deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
@@ -365,7 +364,7 @@ export function AuthScreen({
             {serverError && (
               <div className="mt-2 text-caption text-collide">
                 <div>{serverError}</div>
-                {isTauriRuntime() && (
+                {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
                   <button
                     type="button"
                     disabled={busy}

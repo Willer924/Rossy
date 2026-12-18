@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rossyApi } from "../api";
+import { getShortcutHints } from "../utils/platform";
 import type {
   AutonomyLevel,
   DeviceSettingsV2,
@@ -671,7 +672,7 @@ export function RightInspector({
                 <button
                   type="button"
                   onClick={onCollapse}
-                  title="收起右侧栏（⌘\）"
+                  title={`收起右侧栏（${getShortcutHints().inspector}）`}
                   aria-label="收起右侧栏"
                   className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
                 >
@@ -906,7 +907,7 @@ export function RightInspector({
           <button
             type="button"
             onClick={onCollapse}
-            title="收起右侧栏（⌘\）"
+            title={`收起右侧栏（${getShortcutHints().inspector}）`}
             aria-label="收起右侧栏"
             className="rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
           >
@@ -1266,7 +1267,7 @@ export function RightInspector({
                 <button
                   type="button"
                   onClick={() => onRequestDeleteNode(node)}
-                  title="删除节点（⌘⌫）"
+                  title={`删除节点（${getShortcutHints().deleteNode}）`}
                   aria-label="删除节点"
                   className="rounded-btn p-1 text-ink-3 transition-colors hover:bg-collide-soft hover:text-collide"
                 >
@@ -1276,7 +1277,7 @@ export function RightInspector({
             <button
               type="button"
               onClick={onCollapse}
-              title="收起右侧栏（⌘\）"
+              title={`收起右侧栏（${getShortcutHints().inspector}）`}
               aria-label="收起右侧栏"
               className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
             >

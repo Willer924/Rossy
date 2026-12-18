@@ -12,6 +12,8 @@ import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
+import { isLocalServerUrl } from "../src/authStorage.ts";
+import { getDesktopDeviceLabel } from "../src/utils/platform.ts";
 import {
   isChangeSetActionableForMember,
   isElicitationRelevantToMember,
@@ -612,19 +614,19 @@ test("Personal Agent status prioritizes current member and distinguishes active,
 });
 
 test("buildRemoteMcpGuide generates valid Streamable HTTP configs for all supported Agents", () => {
-  assert.equal(normalizeMcpEndpoint("http://39.107.191.223:4310/"), "http://39.107.191.223:4310/mcp");
+  assert.equal(normalizeMcpEndpoint("http://203.0.113.10:4310/"), "http://203.0.113.10:4310/mcp");
   assert.equal(normalizeMcpEndpoint("https://rossy.example.com/mcp"), "https://rossy.example.com/mcp");
 
   // 1) Codex uses TOML with [mcp_servers.rossy.http_headers]
   const codex = buildRemoteMcpGuide({
     kind: "codex",
-    serverUrl: "http://39.107.191.223:4310/",
+    serverUrl: "http://203.0.113.10:4310/",
     agentId: "ag_codex_1",
     token: "rsy_tok_abc",
   });
-  assert.equal(codex.endpointUrl, "http://39.107.191.223:4310/mcp");
+  assert.equal(codex.endpointUrl, "http://203.0.113.10:4310/mcp");
   assert.match(codex.snippet, /\[mcp_servers\.rossy\]/);
-  assert.match(codex.snippet, /url = "http:\/\/39\.107\.191\.223:4310\/mcp"/);
+  assert.match(codex.snippet, /url = "http:\/\/203\.0\.113\.10:4310\/mcp"/);
   assert.match(codex.snippet, /\[mcp_servers\.rossy\.http_headers\]/);
   assert.match(codex.snippet, /Authorization = "Bearer rsy_tok_abc"/);
   assert.match(codex.configPathWin, /%USERPROFILE%\\\.codex\\config\.toml/);
@@ -646,12 +648,12 @@ test("buildRemoteMcpGuide generates valid Streamable HTTP configs for all suppor
   for (const kind of ["cursor", "antigravity", "workbuddy"] as const) {
     const g = buildRemoteMcpGuide({
       kind,
-      serverUrl: "http://39.107.191.223:4310",
+      serverUrl: "http://203.0.113.10:4310",
       agentId: `ag_${kind}`,
       token: `tok_${kind}`,
     });
     const parsed = JSON.parse(g.snippet);
-    assert.equal(parsed.mcpServers.rossy.url, "http://39.107.191.223:4310/mcp");
+    assert.equal(parsed.mcpServers.rossy.url, "http://203.0.113.10:4310/mcp");
     assert.equal(parsed.mcpServers.rossy.headers.Authorization, `Bearer tok_${kind}`);
     assert.equal(parsed.mcpServers.rossy.headers["X-Rossy-Agent-Id"], `ag_${kind}`);
   }
@@ -659,7 +661,7 @@ test("buildRemoteMcpGuide generates valid Streamable HTTP configs for all suppor
   // 4) OpenClaw & LangGraph
   const oc = buildRemoteMcpGuide({
     kind: "openclaw",
-    serverUrl: "http://39.107.191.223:4310",
+    serverUrl: "http://203.0.113.10:4310",
     agentId: "ag_oc",
     token: "tok_oc",
   });
@@ -667,9 +669,18 @@ test("buildRemoteMcpGuide generates valid Streamable HTTP configs for all suppor
 
   const lg = buildRemoteMcpGuide({
     kind: "langgraph",
-    serverUrl: "http://39.107.191.223:4310",
+    serverUrl: "http://203.0.113.10:4310",
     agentId: "ag_lg",
     token: "tok_lg",
   });
-  assert.match(lg.snippet, /ROSSY_MCP_URL=http:\/\/39\.107\.191\.223:4310\/mcp/);
+  assert.match(lg.snippet, /ROSSY_MCP_URL=http:\/\/203\.0\.113\.10:4310\/mcp/);
+});
+
+test("isLocalServerUrl and getDesktopDeviceLabel distinguish local vs remote cloud endpoints", () => {
+  assert.equal(isLocalServerUrl("http://127.0.0.1:4310"), true);
+  assert.equal(isLocalServerUrl("http://localhost:4310/"), true);
+  assert.equal(isLocalServerUrl("https://rossy.example.com"), false);
+  assert.equal(isLocalServerUrl("http://203.0.113.10:4310"), false);
+  assert.equal(getDesktopDeviceLabel(false), "Rossy Web Companion");
+  assert.match(getDesktopDeviceLabel(true), /^Rossy Desktop \((macOS|Windows|Linux)\)$/);
 });

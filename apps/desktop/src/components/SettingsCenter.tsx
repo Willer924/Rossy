@@ -20,6 +20,7 @@ import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { deleteSecretValue, saveSecretValue } from "../authStorage";
 import { GROUP_COLOR_TOKENS } from "../tokens";
 import { copyTextToClipboard } from "../utils/clipboard";
+import { getShortcutHints } from "../utils/platform";
 import { buildRemoteMcpGuide, getAgentDisplayName } from "../utils/mcpSnippet";
 import { downloadRossySkillFile, ROSSY_COLLAB_SKILL_MD } from "../utils/rossySkill";
 import type {
@@ -117,6 +118,8 @@ const SECTION_META: Array<{
     keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复",
   },
 ];
+
+const SHORTCUTS = getShortcutHints();
 
 const FALLBACK_AGENTS: DetectedLocalAgent[] = [
   { kind: "codex", displayName: "OpenAI Codex CLI", installed: false, rossyConfigured: false, configPath: "~/.codex/config.toml", skillPath: "~/.codex/skills/rossy-collab/SKILL.md", note: "支持 MCP 与本机 headless 执行闭环" },
@@ -1711,7 +1714,7 @@ export function SettingsCenter({
                         {
                           id: "system" as ThemeMode,
                           title: "跟随系统",
-                          desc: "随 macOS 外观自动切换",
+                          desc: "随系统外观自动切换",
                           icon: Monitor,
                         },
                       ] as const
@@ -1801,16 +1804,17 @@ export function SettingsCenter({
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-rule pt-2.5 text-caption text-ink-2">
                     <span>
-                      返回 / 前进：<span className="font-mono text-ink">⌘←</span> /{" "}
-                      <span className="font-mono text-ink">⌘→</span>（非画布区支持双指右滑返回）
+                      返回 / 前进：<span className="font-mono text-ink">{SHORTCUTS.navBack}</span> /{" "}
+                      <span className="font-mono text-ink">{SHORTCUTS.navForward}</span>
+                      {SHORTCUTS.mac ? "（非画布区支持双指右滑返回）" : ""}
                     </span>
                     <span>
-                      缩放：<span className="font-mono text-ink">⌘+</span> /{" "}
-                      <span className="font-mono text-ink">⌘-</span> /{" "}
-                      <span className="font-mono text-ink">⌘0</span>
+                      缩放：<span className="font-mono text-ink">{SHORTCUTS.zoomIn}</span> /{" "}
+                      <span className="font-mono text-ink">{SHORTCUTS.zoomOut}</span> /{" "}
+                      <span className="font-mono text-ink">{SHORTCUTS.zoomReset}</span>
                     </span>
                     <span>
-                      删除选中节点：<span className="font-mono text-ink">⌘⌫</span>
+                      删除选中节点：<span className="font-mono text-ink">{SHORTCUTS.deleteNode}</span>
                     </span>
                   </div>
                 </section>
