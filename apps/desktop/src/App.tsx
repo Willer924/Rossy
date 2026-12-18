@@ -11,6 +11,7 @@ import {
   Monitor,
   Moon,
   PanelRightOpen,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -223,6 +224,13 @@ export function App() {
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDesc, setNewProjectDesc] = useState("");
+  const [editingProjectName, setEditingProjectName] = useState(false);
+  const [projectNameDraft, setProjectNameDraft] = useState("");
+  const [savingProjectName, setSavingProjectName] = useState(false);
+  const projectNameInputRef = useRef<HTMLInputElement | null>(null);
+  const projectNameCancellingRef = useRef(false);
+  const projectNameComposingRef = useRef(false);
+  const projectNameSubmittingRef = useRef(false);
   const [showNewGroupModal, setShowNewGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupDesc, setNewGroupDesc] = useState("");
@@ -1250,6 +1258,87 @@ export function App() {
     }
   }
 
+  const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
+  const canRenameProject = Boolean(
+    snapshot &&
+      (activeProfile?.authMode === "demo" ||
+        currentMember?.workspaceRole === "admin" ||
+        activeProfile?.workspaceRole === "admin" ||
+        snapshot.project.adminMemberIds?.includes(currentMemberId)),
+  );
+
+  useEffect(() => {
+    setEditingProjectName(false);
+    setSavingProjectName(false);
+    projectNameCancellingRef.current = false;
+    projectNameComposingRef.current = false;
+    projectNameSubmittingRef.current = false;
+  }, [snapshot?.project.id, activeTab]);
+
+  useEffect(() => {
+    if (!editingProjectName) return;
+    const el = projectNameInputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, [editingProjectName]);
+
+  function startEditingProjectName() {
+    if (!snapshot || !canRenameProject || savingProjectName) return;
+    projectNameCancellingRef.current = false;
+    projectNameComposingRef.current = false;
+    setProjectNameDraft(snapshot.project.name);
+    setEditingProjectName(true);
+  }
+
+  function cancelEditingProjectName() {
+    projectNameCancellingRef.current = true;
+    setEditingProjectName(false);
+    setProjectNameDraft(snapshot?.project.name ?? "");
+  }
+
+  async function commitProjectName(source: "enter" | "blur", rawValue?: string) {
+    if (!snapshot || projectNameSubmittingRef.current) return;
+    if (source === "blur" && projectNameCancellingRef.current) {
+      projectNameCancellingRef.current = false;
+      return;
+    }
+    const trimmed = (rawValue ?? projectNameDraft).trim();
+    if (!trimmed) {
+      if (source === "enter") {
+        showToast("项目名称不能为空");
+        projectNameInputRef.current?.focus();
+        return;
+      }
+      setEditingProjectName(false);
+      setProjectNameDraft(snapshot.project.name);
+      return;
+    }
+    if (trimmed === snapshot.project.name) {
+      setEditingProjectName(false);
+      return;
+    }
+    projectNameSubmittingRef.current = true;
+    setSavingProjectName(true);
+    try {
+      const { project: updated } = await rossyApi.updateProjectSettings(snapshot.project.id, {
+        name: trimmed,
+      });
+      setSnapshot((prev) =>
+        prev && prev.project.id === updated.id ? { ...prev, project: updated } : prev,
+      );
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setEditingProjectName(false);
+      showToast("项目名称已更新");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      projectNameInputRef.current?.focus();
+    } finally {
+      projectNameSubmittingRef.current = false;
+      setSavingProjectName(false);
+    }
+  }
+
   const hasActiveFilter = Boolean(
     filter.q.trim() ||
       filter.memberId !== "all" ||
@@ -1303,7 +1392,6 @@ export function App() {
     }
     return null;
   }, [reviewingChangeSetId, snapshot?.pendingGraphChangeSets, fetchedReviewChangeSet]);
-  const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
   const avatarChar = (currentMember?.displayName ?? activeProfile?.displayName ?? "R").slice(-1);
 
   // Personal Agent honest status (active within 15m / standby / unconfigured)
@@ -2100,13 +2188,62 @@ export function App() {
                     </button>
                   </div>
 
-                  <h1 className="max-w-[220px] shrink-0 truncate text-title font-bold tracking-tight text-ink">
-                    {activeTab === "workflow"
-                      ? snapshot.project.name
-                      : activeTab === "inbox"
-                        ? "待处理"
-                        : "分支和冲突"}
-                  </h1>
+                  {activeTab === "workflow" && canRenameProject ? (
+                    editingProjectName ? (
+                      <input
+                        ref={projectNameInputRef}
+                        type="text"
+                        value={projectNameDraft}
+                        disabled={savingProjectName}
+                        maxLength={80}
+                        aria-label="项目名称"
+                        data-testid="project-name-input"
+                        onChange={(e) => setProjectNameDraft(e.target.value)}
+                        onCompositionStart={() => {
+                          projectNameComposingRef.current = true;
+                        }}
+                        onCompositionEnd={() => {
+                          projectNameComposingRef.current = false;
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            if (e.nativeEvent.isComposing || projectNameComposingRef.current) return;
+                            e.preventDefault();
+                            void commitProjectName("enter", e.currentTarget.value);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            cancelEditingProjectName();
+                          }
+                        }}
+                        onBlur={(e) => {
+                          void commitProjectName("blur", e.currentTarget.value);
+                        }}
+                        className="-ml-1.5 w-[220px] shrink-0 rounded-btn border border-ink bg-surface px-1.5 py-0.5 text-title font-bold tracking-tight text-ink outline-none disabled:opacity-60"
+                      />
+                    ) : (
+                      <h1 className="-ml-1.5 flex min-w-0 max-w-[240px] shrink-0 items-center">
+                        <button
+                          type="button"
+                          onClick={startEditingProjectName}
+                          title="点击重命名项目"
+                          aria-label={`重命名项目：${snapshot.project.name}`}
+                          data-testid="project-name-button"
+                          className="group inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-btn px-1.5 py-0.5 text-left text-title font-bold tracking-tight text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink"
+                        >
+                          <span className="truncate">{snapshot.project.name}</span>
+                          <Pencil className="h-3.5 w-3.5 shrink-0 text-ink-3 opacity-40 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+                        </button>
+                      </h1>
+                    )
+                  ) : (
+                    <h1 className="max-w-[220px] shrink-0 truncate text-title font-bold tracking-tight text-ink">
+                      {activeTab === "workflow"
+                        ? snapshot.project.name
+                        : activeTab === "inbox"
+                          ? "待处理"
+                          : "分支和冲突"}
+                    </h1>
+                  )}
 
                   {/* Responsive Inline Group Tabs (zero sliced labels at any viewport width) */}
                   {activeTab === "workflow" && maxHeaderGroups > 0 && (
