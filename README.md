@@ -67,7 +67,7 @@ docker compose up -d --build
 ```
 
 - 也可直接使用 GitHub Container Registry 自动构建的镜像：`ghcr.io/willer924/rossy:latest`
-- 完整云主机（Caddy 自动 HTTPS / 已有 Nginx / ClawCloud Run 免信用卡 0 元试跑）部署说明见 [deploy/DEPLOY.md](deploy/DEPLOY.md)。
+- 完整云主机（Caddy 自动 HTTPS / 已有 Nginx / Ubuntu 原生 `systemd` / Sealos Cloud 容器托管）部署说明见 [deploy/DEPLOY.md](deploy/DEPLOY.md)。
 
 ### 方式 2：本机开发与桌面端体验（需 Node `>= 24.0`）
 
@@ -107,7 +107,7 @@ Rossy/
 │   ├── mcp-server/      # 标准 Rossy MCP Server（stdio 桥接）
 │   └── skill/           # 通用 Agent 协同 SOP（SKILL.md）
 ├── connectors/          # 多异构 Agent 官方接入模板
-├── deploy/              # Caddy / Nginx / ClawCloud Run 云端部署指南与脚本
+├── deploy/              # Caddy / Nginx / systemd / Sealos 云端部署指南与脚本
 └── docs/                # 架构协议与自动建图技术文档
 ```
 

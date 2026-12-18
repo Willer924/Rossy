@@ -62,7 +62,7 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Build and push linux/amd64 image (ClawCloud Run ready)
+      - name: Build and push linux/amd64 image (Sealos / Docker VPS ready)
         uses: docker/build-push-action@v6
         with:
           context: .

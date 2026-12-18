@@ -51,36 +51,64 @@ Rossy Sync Server 采用 **Node 24+ 原生 `node:sqlite`（WAL 模式）**，同
 
 ---
 
-## 模式 D：ClawCloud Run（0 元免信用卡 · GitHub 直登 · 自带 HTTPS 与持久化卷）
+## 模式 D：Ubuntu / Debian 云主机原生 Node 24 + `systemd` 部署（国内云主机推荐，免拉 Docker 镜像）
 
-适合拥有注册满 180 天 GitHub 账号、不想绑定信用卡的个人或小团队免费试跑（每月 5 美元免费额度，跑 Rossy 容器每月消耗不到 2 美元）。
+Rossy Sync Server 与协议包均为 **Node 24+ 原生零第三方依赖**，内置前端编译产物仅约 500 KB。在国内云主机（如阿里云/腾讯云轻量机或 ECS）上直接以原生 `systemd` 服务运行，无需拉取 Docker Hub / GHCR 镜像，内存占用仅约 50 MB：
 
-### 1. 自动构建并推送镜像到 GHCR
-仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送代码到 `main` 分支后，GitHub Actions 会自动运行全部自动化测试与 UI Token 校验，并将生产镜像推送至：
+1. 本机构建前端并打生产运行包：
+   ```bash
+   npm --workspace @rossy/desktop run build
+   tar -czf rossy-release.tar.gz \
+     package.json \
+     packages/protocol/package.json packages/protocol/src \
+     packages/mcp-server/package.json packages/mcp-server/src \
+     apps/server/package.json apps/server/src \
+     apps/desktop/dist
+   scp rossy-release.tar.gz root@<服务器IP>:/tmp/
+   ```
+2. 登录服务器安装 **Node.js 24 LTS**（国内可使用 `https://npmmirror.com/mirrors/node/latest-v24.x/` 官方二进制包），解压至 `/opt/rossy`，将数据目录 `/var/lib/rossy` 授权给非 root 系统用户 `rossy`。
+3. 在 `/etc/rossy/rossy.env` 配置环境变量（纯公网 IP 直连时务必设 `ROSSY_TRUST_PROXY=0` 防止伪造 `X-Forwarded-For` 绕过限流；前面套了 Caddy/Nginx 后改为 `1`）：
+   ```dotenv
+   NODE_ENV=production
+   HOST=0.0.0.0
+   PORT=4310
+   ROSSY_AUTH_MODE=strict
+   ROSSY_PUBLIC_SIGNUP=true
+   ROSSY_SEED_DEMO=false
+   ROSSY_SERVE_WEB=true
+   ROSSY_DB_PATH=/var/lib/rossy/rossy.sqlite
+   ROSSY_WEB_DIST_DIR=/opt/rossy/apps/desktop/dist
+   ROSSY_TRUST_PROXY=0
+   ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0
+   ```
+4. 配置 `/etc/systemd/system/rossy.service` 指向 `/usr/local/bin/node /opt/rossy/apps/server/src/index.ts` 并执行 `systemctl enable --now rossy`，同时在云安全组放行 `4310` 端口即可通过 `http://<服务器IP>:4310` 访问；后续更新版本只需重新上传 `rossy-release.tar.gz` 解压并 `systemctl restart rossy`（`/var/lib/rossy/rossy.sqlite` 数据完整保留）。
+
+---
+
+## 模式 E：Sealos Cloud 容器托管（免运维 · 自带免费 HTTPS 域名）
+
+适合不想维护 Linux 宿主机、希望直接托管容器并自带免费 HTTPS 域名的个人或小团队（国内站 `https://hzh.sealos.run` 支持支付宝/微信按量计费，国际站 `https://cloud.sealos.io` 支持 GitHub 登录）。
+
+### 1. 使用自动发布的 GHCR 镜像
+仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送到 `main` 分支会自动运行全部测试与 UI Token 校验，并将生产镜像发布至：
 ```text
 ghcr.io/<你的GitHub小写用户名>/rossy:latest
 ```
-> **拉取权限说明**：如果 GitHub 仓库是**私有仓**，生成的 GHCR 镜像包默认也是私有。在 ClawCloud Run 部署前可二选一：
-> - **方式 1（最省事）**：在 GitHub → 个人主页 **Packages → rossy → Package settings → Change visibility** 仅把容器镜像包（不含源码）设为 Public；或
-> - **方式 2（全私有拉取）**：在 ClawCloud Run 勾选 **Private Image**，填入你的 GitHub 用户名与一个带 `read:packages` 权限的 Classic PAT。
+> 若仓库为私有，请在 GitHub **Packages → rossy → Package settings → Change visibility** 将镜像包设为 Public，或在容器平台填入带 `read:packages` 权限的 PAT。
 
-### 2. 在 ClawCloud Run 创建应用（App Launchpad）
-打开 `https://run.claw.cloud` 用 GitHub 登录 → 选 **新加坡（Singapore）** 区域 → 进入 **App Launchpad → Create Application**，按下面逐项填写：
+### 2. 在应用管理（App Launchpad）创建应用
 
 | 配置项 | 推荐填写值 | 说明 |
 | :--- | :--- | :--- |
 | **Application Name** | `rossy-sync` | 任意小写字母与连字符 |
 | **Image Name** | `ghcr.io/<你的小写用户名>/rossy:latest` | 例如 `ghcr.io/willer924/rossy:latest` |
-| **Deployment Mode / Replicas** | **固定 `1` 副本** | **重要！SQLite 为单文件数据库，切勿开多副本** |
-| **CPU / Memory** | `0.5 Core` / `512 MB`（或 `1024 MB`） | 足够 20+ 人流畅协作，且远低于每月 5 美元免费额度 |
+| **Replicas** | **固定 `1` 副本** | **重要！SQLite 为单文件数据库，切勿开多副本** |
+| **CPU / Memory** | `0.5 Core` / `512 MB`（或 `1024 MB`） | 足够 20+ 人流畅协作 |
 | **Network → Container Port** | `4310` | 开启 **Public Access**，协议选 `HTTP`（平台自动套 HTTPS） |
-| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_PUBLIC_SIGNUP=true`（开放自助注册独立空间；若仅单团队私用设为 `false` 并配 `ROSSY_BOOTSTRAP_TOKEN`）<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_TRUST_PROXY=1`<br>`ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0` | 位于平台反代后务必设 `ROSSY_TRUST_PROXY=1` 以防限流共享同一出口 IP；开放公测时每个注册用户自动获得严格隔离的独立工作空间，并内置项目数/节点数/附件空间限额；如需接入 GitHub Webhook 请同时配置 `ROSSY_GITHUB_WEBHOOK_SECRET` |
-| **Local Storage（持久化卷，必配！）** | Mount Path: **`/data`**，Capacity: **`1 Gi`** | **必须挂载！** 否则容器重启会清空 SQLite 数据库 |
+| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_PUBLIC_SIGNUP=true`（开放自助注册独立空间；单团队私用设为 `false` 并配 `ROSSY_BOOTSTRAP_TOKEN`）<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_TRUST_PROXY=1`<br>`ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0` | 位于平台反代后务必设 `ROSSY_TRUST_PROXY=1`；如需接入 GitHub Webhook 请同时配置 `ROSSY_GITHUB_WEBHOOK_SECRET` |
+| **Local Storage（必配）** | Mount Path: **`/data`**，Capacity: **`1 Gi`** | **必须挂载持久化卷！** 否则容器重启会清空 SQLite 数据库 |
 
-### 3. 点击 Deploy 并开始公测或团队协作
-1. 等待状态变为 **Running**，点击面板自动分配的 **`https://xxxx.ap-southeast-1.clawcloudrun.com`** 链接。
-2. 若已开启 `ROSSY_PUBLIC_SIGNUP=true`：任意访客打开网址即可在 **「免费注册」** 页 30 秒注册出自己严格隔离的独立工作空间（附带 3 个可随时删除的双轨入门节点），注册后点左栏 **「成员与权限」** 一键复制浏览器邀请链接拉队友加入；
-3. 若为单团队私有模式（`ROSSY_PUBLIC_SIGNUP=false`）：首次打开进入 **「创建工作空间」** 页，填入 `ROSSY_BOOTSTRAP_TOKEN` 初始化管理员账号后再发邀请链接。
+部署变为 **Running** 后打开平台分配的 `https://...` 地址即可使用。
 
 ---
 
