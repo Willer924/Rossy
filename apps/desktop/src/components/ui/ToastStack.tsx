@@ -31,7 +31,7 @@ export function ToastStack({
       {items.slice(-3).map((item) => (
         <div
           key={item.id}
-          className="pointer-events-auto flex items-center gap-2.5 rounded-card border border-rule bg-ink px-3.5 py-2 text-body text-white shadow-modal"
+          className="pointer-events-auto flex items-center gap-2.5 rounded-card border border-rule bg-ink px-3.5 py-2 text-body text-ink-fg shadow-modal"
         >
           <span className="min-w-0 leading-snug">{item.message}</span>
           {item.onUndo && (
@@ -41,7 +41,7 @@ export function ToastStack({
                 onDismiss(item.id);
                 void item.onUndo?.();
               }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-tag bg-surface/15 px-2 py-0.5 text-caption font-medium text-white hover:bg-surface/25"
+              className="inline-flex shrink-0 items-center gap-1 rounded-tag bg-ink-fg/15 px-2 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-fg/25"
             >
               <RotateCcw className="h-3 w-3" />
               {item.undoLabel ?? "撤销"}
@@ -51,7 +51,7 @@ export function ToastStack({
             type="button"
             onClick={() => onDismiss(item.id)}
             aria-label="关闭提示"
-            className="shrink-0 rounded-tag p-0.5 text-white/70 hover:text-white"
+            className="shrink-0 rounded-tag p-0.5 text-ink-fg/70 hover:text-ink-fg"
           >
             <X className="h-3.5 w-3.5" />
           </button>

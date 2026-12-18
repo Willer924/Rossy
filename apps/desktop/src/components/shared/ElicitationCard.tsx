@@ -154,7 +154,7 @@ export function ElicitationCard({
             type="button"
             disabled={busy}
             onClick={() => void handleSplit()}
-            className="rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+            className="rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
           >
             按建议拆分
           </button>

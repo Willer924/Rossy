@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type {
+  AgentInfo,
   EnrichedWorkNode,
   GraphChangeSet,
   ProjectSnapshot,
   WorkflowFilterState,
 } from "../src/types.ts";
+import { selectPersonalAgentStatus } from "../src/utils/agentStatus.ts";
 import {
   isChangeSetActionableForMember,
   isElicitationRelevantToMember,
   selectInboxSummary,
 } from "../src/utils/inbox.ts";
+import {
+  DRAIN_GRACE_MS,
+  DRAIN_IDLE_GAP_MS,
+  createMomentumDrain,
+  evaluateMomentumDrain,
+} from "../src/utils/swipeMomentum.ts";
 import {
   canNavBack,
   canNavForward,
@@ -458,4 +466,143 @@ test("Sub-node with cross-parent blocks dependency promotes to satellite on canv
   });
   assert.equal(vis.displayMode, "satellite");
   assert.ok(vis.reasons.includes("跨节点依赖"));
+});
+
+test("Swipe momentum drain absorbs trailing inertia and releases on idle gap or new gesture", () => {
+  const mkWheel = (
+    deltaX: number,
+    deltaY = 0,
+    extra: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; deltaMode: number }> = {},
+  ) => ({
+    deltaX,
+    deltaY,
+    deltaMode: extra.deltaMode ?? 0,
+    ctrlKey: extra.ctrlKey ?? false,
+    metaKey: extra.metaKey ?? false,
+    altKey: extra.altKey ?? false,
+  });
+
+  // Back swipe committed at t=1000 with deltaX=-28
+  let drain = createMomentumDrain(-1, 1000, -28);
+
+  // Trailing decaying macOS inertia every 16ms is fully absorbed
+  const inertiaSteps = [-26, -22, -17, -12, -8, -5, -3, -2, -1];
+  let t = 1000;
+  for (const dx of inertiaSteps) {
+    t += 16;
+    const r = evaluateMomentumDrain(drain, mkWheel(dx, -2), t);
+    assert.equal(r.absorb, true, `expected momentum dx=${dx} at t=${t} to be absorbed`);
+    assert.ok(r.nextState);
+    drain = r.nextState;
+  }
+
+  // After a >=140ms quiet gap, a fresh canvas pan is released immediately
+  const afterGap = evaluateMomentumDrain(drain, mkWheel(-18, 0), t + DRAIN_IDLE_GAP_MS + 10);
+  assert.equal(afterGap.absorb, false);
+  assert.equal(afterGap.nextState, null);
+
+  // Pinch-to-zoom releases immediately even inside grace period
+  const pinchDrain = createMomentumDrain(-1, 2000, -30);
+  const pinchRes = evaluateMomentumDrain(pinchDrain, mkWheel(0, -4, { ctrlKey: true }), 2030);
+  assert.equal(pinchRes.absorb, false);
+
+  // Reversing direction after grace window releases immediately
+  let revDrain = createMomentumDrain(-1, 3000, -30);
+  revDrain = evaluateMomentumDrain(revDrain, mkWheel(-20, 0), 3100).nextState!;
+  revDrain = evaluateMomentumDrain(revDrain, mkWheel(-12, 0), 3200).nextState!;
+  const revRes = evaluateMomentumDrain(revDrain, mkWheel(14, 0), 3000 + DRAIN_GRACE_MS + 20);
+  assert.equal(revRes.absorb, false);
+
+  // Re-acceleration spike after decay releases immediately (fresh two-finger pan)
+  let spikeDrain = createMomentumDrain(-1, 4000, -32);
+  spikeDrain = evaluateMomentumDrain(spikeDrain, mkWheel(-20, 0), 4100).nextState!;
+  spikeDrain = evaluateMomentumDrain(spikeDrain, mkWheel(-10, 0), 4200).nextState!;
+  spikeDrain = evaluateMomentumDrain(spikeDrain, mkWheel(-3, 0), 4260).nextState!;
+  const spikeRes = evaluateMomentumDrain(spikeDrain, mkWheel(-24, 0), 4300);
+  assert.equal(spikeRes.absorb, false);
+});
+
+test("Personal Agent status prioritizes current member and distinguishes active, standby, and unconfigured", () => {
+  const now = Date.parse("2026-12-18T12:00:00.000Z");
+  const fiveMinAgo = new Date(now - 5 * 60_000).toISOString();
+  const twoHoursAgo = new Date(now - 2 * 60 * 60_000).toISOString();
+
+  const mkAgent = (partial: Partial<AgentInfo>): AgentInfo => ({
+    id: partial.id ?? "ag_1",
+    name: partial.name ?? "我的 Codex",
+    ownerMemberId: partial.ownerMemberId ?? "m_me",
+    kind: partial.kind ?? "codex",
+    transport: "mcp_stdio",
+    autonomyCap: "L3_AUTONOMOUS",
+    presence: partial.presence ?? "online",
+    ...(partial.lastHeartbeatAt ? { lastHeartbeatAt: partial.lastHeartbeatAt } : {}),
+    ...(partial.revokedAt ? { revokedAt: partial.revokedAt } : {}),
+  });
+
+  // 1) New cloud member with 0 personal Agents must see "接入我的 Agent" even when teammates are active
+  const teammatesOnly = [
+    mkAgent({ id: "ag_t1", ownerMemberId: "m_other1", lastHeartbeatAt: fiveMinAgo }),
+    mkAgent({ id: "ag_t2", ownerMemberId: "m_other2", lastHeartbeatAt: fiveMinAgo }),
+  ];
+  const unconfigured = selectPersonalAgentStatus(teammatesOnly, "m_newbie", now);
+  assert.equal(unconfigured.state, "unconfigured");
+  assert.equal(unconfigured.label, "接入我的 Agent");
+  assert.equal(unconfigured.teamConnectedCount, 2);
+
+  // 2) Newly generated token without first MCP call -> standby ("待接入")
+  const awaitingFirstCall = selectPersonalAgentStatus(
+    [...teammatesOnly, mkAgent({ id: "ag_me", ownerMemberId: "m_me", kind: "antigravity" })],
+    "m_me",
+    now,
+  );
+  assert.equal(awaitingFirstCall.state, "standby");
+  assert.equal(awaitingFirstCall.label, "Antigravity 待接入");
+
+  // 3) Personal Agent active within 15m -> active ("Antigravity 活跃")
+  const active = selectPersonalAgentStatus(
+    [
+      ...teammatesOnly,
+      mkAgent({
+        id: "ag_me",
+        ownerMemberId: "m_me",
+        kind: "antigravity",
+        lastHeartbeatAt: fiveMinAgo,
+      }),
+    ],
+    "m_me",
+    now,
+  );
+  assert.equal(active.state, "active");
+  assert.equal(active.label, "Antigravity 活跃");
+
+  // 4) Personal Agent last called 2 hours ago -> standby ("Antigravity 待命")
+  const standby = selectPersonalAgentStatus(
+    [
+      mkAgent({
+        id: "ag_me",
+        ownerMemberId: "m_me",
+        kind: "antigravity",
+        lastHeartbeatAt: twoHoursAgo,
+      }),
+    ],
+    "m_me",
+    now,
+  );
+  assert.equal(standby.state, "standby");
+  assert.equal(standby.label, "Antigravity 待命");
+
+  // 5) Multiple personal Agents (1 active + 1 standby)
+  const multi = selectPersonalAgentStatus(
+    [
+      mkAgent({ id: "ag_m1", ownerMemberId: "m_me", kind: "codex", lastHeartbeatAt: fiveMinAgo }),
+      mkAgent({ id: "ag_m2", ownerMemberId: "m_me", kind: "antigravity", lastHeartbeatAt: twoHoursAgo }),
+      mkAgent({ id: "ag_rev", ownerMemberId: "m_me", kind: "cursor", revokedAt: twoHoursAgo }),
+    ],
+    "m_me",
+    now,
+  );
+  assert.equal(multi.state, "active");
+  assert.equal(multi.myAgentCount, 2);
+  assert.equal(multi.myActiveCount, 1);
+  assert.equal(multi.label, "我的 Agent · 1/2 活跃");
 });

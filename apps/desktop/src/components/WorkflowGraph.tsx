@@ -18,7 +18,9 @@ import {
 import {
   AlertTriangle,
   Clock,
+  FileText,
   Flag,
+  GitBranch,
   GitFork,
   HelpCircle,
   Lock,
@@ -164,7 +166,7 @@ function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean,
         : "opacity-100";
 }
 
-/** Border treatment: selected = 2px ink outline; unowned = dashed rule. */
+/** Card Style B frame: airy paper card with soft elevation; selected gets refined accent ring. */
 function cardFrame({
   selected,
   unowned,
@@ -172,8 +174,12 @@ function cardFrame({
   selected: boolean;
   unowned: boolean;
 }) {
-  const base = unowned ? "border border-dashed border-rule-strong" : "border border-rule";
-  return selected ? `${base} outline-2 -outline-offset-1 outline-ink` : `${base} hover:border-rule-strong`;
+  const base = unowned
+    ? "border border-dashed border-rule-strong shadow-card"
+    : "border border-rule shadow-card";
+  return selected
+    ? "border border-accent ring-2 ring-accent/20 shadow-pop"
+    : `${base} transition-[border-color,box-shadow] hover:border-rule-strong`;
 }
 
 function lensStyle(
@@ -395,15 +401,16 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
   return (
     <div
       style={lensStyle(lensState, activeLensColor, activeLensHalo)}
-      className={`group w-[278px] rounded-card bg-surface ${bird ? "p-3.5" : "px-3.5 py-3"} ${cardFrame(
-        { selected, unowned: owners.length === 0 },
-      )} ${opacityClass}`}
+      className={`group w-[282px] overflow-hidden rounded-card bg-surface ${cardFrame({
+        selected,
+        unowned: owners.length === 0,
+      })} ${opacityClass}`}
     >
       <Handle
         type="target"
         position={Position.Left}
         title="拖到这里建立先后依赖（成为后续节点）"
-        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-rule-strong transition-transform hover:!scale-125 hover:!bg-ink"
+        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-rule-strong transition-transform hover:!scale-125 hover:!bg-accent"
       />
       <Handle
         type="target"
@@ -413,172 +420,190 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         className="!pointer-events-none !h-1.5 !w-1.5 !border-0 !bg-transparent"
       />
 
-      {/* Top row: state (left) + owners (right) */}
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <InferredStatusBadge
-            status={derivedState.status}
-            isManualOverride={derivedState.isManualOverride}
-            waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
-          />
-          {reusedInPreview && (
-            <span className="shrink-0 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
-              拟复用
-            </span>
-          )}
-        </div>
-        <OwnerCluster
-          owners={owners}
-          pendingOwners={pendingOwners}
-          agents={agents}
-          currentMemberId={currentMemberId}
-          pickerOpen={assigneePickerOpen}
-          compact={bird}
-          onTogglePicker={(rect) => onToggleAssigneePicker(workNode.id, rect)}
-          showAgents={!bird}
-        />
-      </div>
-
-      {/* Title */}
-      <div
-        className={`font-semibold text-ink ${
-          bird ? "mb-2 text-section" : "line-clamp-2 text-body"
-        }`}
-      >
-        {workNode.title}
-      </div>
-
-      {bird ? (
-        <div className="mt-1 flex items-center gap-2">
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-sunken">
-            <div
-              className={`h-full rounded-full ${
-                derivedState.status === "completed" ? "bg-done" : "bg-ink-2"
-              }`}
-              style={{ width: `${derivedState.completionPercent}%` }}
+      {/* Airy white/surface upper body (Card Style B) */}
+      <div className={bird ? "p-3.5" : "px-3.5 pb-2.5 pt-3"}>
+        {/* Top row: status + priority (left) + owners (right) */}
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <InferredStatusBadge
+              status={derivedState.status}
+              isManualOverride={derivedState.isManualOverride}
+              waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
             />
+            {!bird && <PriorityBadge priority={workNode.priority} />}
+            {reusedInPreview && (
+              <span className="shrink-0 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
+                拟复用
+              </span>
+            )}
           </div>
-          <span className="font-mono text-caption text-ink-2">{derivedState.completionPercent}%</span>
+          <OwnerCluster
+            owners={owners}
+            pendingOwners={pendingOwners}
+            agents={agents}
+            currentMemberId={currentMemberId}
+            pickerOpen={assigneePickerOpen}
+            compact={bird}
+            onTogglePicker={(rect) => onToggleAssigneePicker(workNode.id, rect)}
+            showAgents={!bird}
+          />
         </div>
-      ) : (
-        <>
-          {/* Why it is in this state */}
-          {(derivedState.reasons[0] || workNode.description) && (
-            <div className="mt-1 line-clamp-2 text-caption text-ink-2">
-              {derivedState.reasons[0] || workNode.description}
-            </div>
-          )}
 
-          {/* Engineering: branch + PR signal */}
-          {workNode.track === "engineering" && worktree && (
-            <div className="mt-2 flex items-center justify-between gap-2 rounded-tag bg-sunken px-2 py-1 text-caption">
-              <span className="flex min-w-0 items-center gap-1.5 text-ink-2">
-                {worktree.githubPr && (
-                  <span className="shrink-0 font-mono text-ink">#{worktree.githubPr.number}</span>
+        {/* Title */}
+        <div
+          className={`font-semibold leading-snug tracking-tight text-ink ${
+            bird ? "mb-2 text-section" : "line-clamp-2 text-body"
+          }`}
+        >
+          {workNode.title}
+        </div>
+
+        {bird ? (
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className="h-1 flex-1 overflow-hidden rounded-full bg-sunken">
+              <div
+                className={`h-full rounded-full ${
+                  derivedState.status === "completed" ? "bg-done" : "bg-accent"
+                }`}
+                style={{ width: `${derivedState.completionPercent}%` }}
+              />
+            </div>
+            <span className="font-mono text-caption text-ink-2">
+              {derivedState.completionPercent}%
+            </span>
+          </div>
+        ) : (
+          <>
+            {/* Concise status rationale / summary */}
+            {(derivedState.reasons[0] || workNode.description) && (
+              <div className="mt-1 line-clamp-2 text-caption text-ink-2">
+                {derivedState.reasons[0] || workNode.description}
+              </div>
+            )}
+
+            {/* One state alert at most */}
+            {conflictFile ? (
+              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  文件冲突 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
+                </span>
+              </div>
+            ) : derivedState.openElicitationIds.length > 0 ? (
+              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
+                <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+                {derivedState.openElicitationIds.length === 1
+                  ? "待确认负责人"
+                  : `${derivedState.openElicitationIds.length} 项分工待确认`}
+              </div>
+            ) : isStale ? (
+              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                超过 48 小时无更新
+              </div>
+            ) : null}
+
+            {/* Group chips & visibility (only when present) */}
+            {(nodeGroups.length > 0 || workNode.groupVisibility === "group_only") && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-ink-3">
+                <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
+                {workNode.groupVisibility === "group_only" && (
+                  <span title="只有小组成员和管理员能看到" className="inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" />
+                    组内可见
+                  </span>
                 )}
-                <span className="truncate font-mono">{worktree.branch}</span>
-              </span>
-              <span className={`shrink-0 font-medium ${worktreeSignal(worktree).tone}`}>
-                {worktreeSignal(worktree).label}
-              </span>
-            </div>
-          )}
+              </div>
+            )}
 
-          {/* General: deliverable */}
-          {workNode.track === "general" && workNode.artifactRefs.length > 0 && (
-            <div className="mt-2 flex items-center justify-between gap-2 rounded-tag bg-sunken px-2 py-1 text-caption text-ink-2">
-              <span className="truncate">{workNode.artifactRefs[0]?.title}</span>
-              <span className="shrink-0 text-ink-3">自动推进</span>
-            </div>
-          )}
-
-          {/* One state line at most */}
-          {conflictFile ? (
-            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                文件冲突 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
-              </span>
-            </div>
-          ) : derivedState.openElicitationIds.length > 0 ? (
-            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
-              <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-              {derivedState.openElicitationIds.length === 1
-                ? "待确认负责人"
-                : `${derivedState.openElicitationIds.length} 项分工待确认`}
-            </div>
-          ) : isStale ? (
-            <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
-              <Clock className="h-3.5 w-3.5 shrink-0" />
-              超过 48 小时无更新
-            </div>
-          ) : null}
-        </>
-      )}
-
-      {/* Same-owner internal steps */}
-      {microChildren.length > 0 && (
-        <div className="mt-2 border-t border-rule pt-2">
-          <div className="flex items-center justify-between text-caption text-ink-2">
-            <span className="inline-flex items-center gap-1.5">
-              内部步骤
-              <span className="inline-flex items-center gap-1">
-                {microChildren.map((mc) => (
-                  <span
-                    key={mc.id}
-                    title={`${mc.title}（${mc.derivedState.completionPercent}%）`}
-                    className={`h-1.5 w-1.5 rounded-full ${statusDotColor(mc.derivedState.status)}`}
-                  />
-                ))}
-              </span>
-            </span>
-            <span className="font-mono text-ink-3">
-              {completedMicro}/{microChildren.length}
-            </span>
-          </div>
-          {showMicroList && (
-            <div className="mt-1 space-y-0.5">
-              {microChildren.map((mc) => (
-                <button
-                  key={mc.id}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectSubNode(mc.id);
-                  }}
-                  className="nodrag flex w-full items-center justify-between rounded-tag px-1 py-0.5 text-left text-caption text-ink-2 hover:bg-sunken hover:text-ink"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
-                        mc.derivedState.status,
-                      )}`}
-                    />
-                    <span className="truncate">{mc.title}</span>
+            {/* Same-owner internal steps */}
+            {microChildren.length > 0 && (
+              <div className="mt-2 border-t border-rule/70 pt-2">
+                <div className="flex items-center justify-between text-caption text-ink-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    内部步骤
+                    <span className="inline-flex items-center gap-1">
+                      {microChildren.map((mc) => (
+                        <span
+                          key={mc.id}
+                          title={`${mc.title}（${mc.derivedState.completionPercent}%）`}
+                          className={`h-1.5 w-1.5 rounded-full ${statusDotColor(mc.derivedState.status)}`}
+                        />
+                      ))}
+                    </span>
                   </span>
-                  <span className="shrink-0 pl-1 font-mono text-ink-3">
-                    {mc.derivedState.completionPercent}%
+                  <span className="font-mono text-ink-3">
+                    {completedMicro}/{microChildren.length}
                   </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                </div>
+                {showMicroList && (
+                  <div className="mt-1 space-y-0.5">
+                    {microChildren.map((mc) => (
+                      <button
+                        key={mc.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectSubNode(mc.id);
+                        }}
+                        className="nodrag flex w-full items-center justify-between rounded-tag px-1 py-0.5 text-left text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
+                              mc.derivedState.status,
+                            )}`}
+                          />
+                          <span className="truncate">{mc.title}</span>
+                        </span>
+                        <span className="shrink-0 pl-1 font-mono text-ink-3">
+                          {mc.derivedState.completionPercent}%
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
-      {/* Meta row: neutral 12px */}
+      {/* Card Style B signature footer: crisp 1px hairline + airy dual-track micro-pill on pure surface */}
       {!bird && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-2">
-          <PriorityBadge priority={workNode.priority} />
-          <TrackBadge track={workNode.track} />
-          <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
-          {workNode.groupVisibility === "group_only" && (
-            <span title="只有小组成员和管理员能看到" className="inline-flex items-center gap-1">
-              <Lock className="h-3.5 w-3.5" />
-              组内可见
-            </span>
+        <div className="flex items-center justify-between gap-2 border-t border-rule/75 bg-surface px-3.5 py-2 text-caption">
+          {workNode.track === "engineering" ? (
+            <>
+              <span className="inline-flex min-w-0 max-w-[178px] items-center gap-1.5 rounded-tag bg-pill-eng px-2 py-0.5 font-mono text-pill-eng-ink">
+                <GitBranch className="h-3 w-3 shrink-0 opacity-75" />
+                {worktree?.githubPr && (
+                  <span className="shrink-0 font-semibold">#{worktree.githubPr.number}</span>
+                )}
+                <span className="truncate">{worktree ? worktree.branch : "研发分支"}</span>
+              </span>
+              {worktree ? (
+                <span className={`shrink-0 font-medium ${worktreeSignal(worktree).tone}`}>
+                  {worktreeSignal(worktree).label}
+                </span>
+              ) : (
+                <span className="shrink-0 font-mono text-ink-3">
+                  {derivedState.completionPercent}%
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="inline-flex min-w-0 max-w-[186px] items-center gap-1.5 rounded-tag bg-pill-doc px-2 py-0.5 text-pill-doc-ink">
+                <FileText className="h-3 w-3 shrink-0 opacity-75" />
+                <span className="truncate">
+                  {workNode.artifactRefs[0]?.title ?? "非研发交付"}
+                </span>
+              </span>
+              <span className="shrink-0 font-mono text-ink-3">
+                {derivedState.completionPercent}%
+              </span>
+            </>
           )}
-          <span className="ml-auto font-mono text-ink-2">{derivedState.completionPercent}%</span>
         </div>
       )}
 
@@ -586,7 +611,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         type="source"
         position={Position.Right}
         title="从这里拖到另一个节点左侧，建立先后依赖"
-        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-ink-2 transition-transform hover:!scale-125 hover:!bg-ink"
+        className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-ink-2 transition-transform hover:!scale-125 hover:!bg-accent"
       />
       <Handle
         type="source"
@@ -700,39 +725,45 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
   return (
     <div
       data-testid="rossy-ghost-node"
-      className="w-[278px] rounded-card border border-dashed border-ink/60 bg-surface/90 px-3.5 py-3 shadow-xs"
+      className="w-[282px] overflow-hidden rounded-card border-[1.5px] border-dashed border-accent/65 bg-surface/95 shadow-card"
     >
       <Handle
         type="target"
         position={Position.Left}
         isConnectable={false}
-        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-wait"
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-accent"
       />
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
-        <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-1.5 py-0.5 font-medium text-wait">
-          <Sparkles className="h-3 w-3" />
-          拟新增
-        </span>
-        {data.suggestedOwnerNames.length > 0 && (
-          <span className="truncate text-ink-2">
-            待 {data.suggestedOwnerNames[0]} 认领
+      <div className="px-3.5 pb-2.5 pt-3">
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
+          <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
+            <Sparkles className="h-3 w-3" />
+            AI 拟新增
           </span>
+          {data.suggestedOwnerNames.length > 0 && (
+            <span className="truncate rounded-full bg-wait-soft px-2 py-0.5 font-medium text-wait">
+              待 {data.suggestedOwnerNames[0]} 认领
+            </span>
+          )}
+        </div>
+        <div className="line-clamp-2 text-body font-semibold leading-snug text-ink">
+          {data.title}
+        </div>
+        {data.quote && (
+          <div className="mt-1 line-clamp-2 text-caption text-ink-3">依据：{data.quote}</div>
         )}
       </div>
-      <div className="line-clamp-2 text-body font-semibold text-ink">{data.title}</div>
-      {data.quote && (
-        <div className="mt-1 line-clamp-2 text-caption text-ink-3">依据：{data.quote}</div>
-      )}
-      <div className="mt-2 flex items-center gap-2 text-caption text-ink-2">
-        <PriorityBadge priority={data.priority} />
-        <TrackBadge track={data.track} />
-        <span className="ml-auto text-ink-3">待确认</span>
+      <div className="flex items-center justify-between gap-2 border-t border-dashed border-accent/35 bg-accent-soft/45 px-3.5 py-2 text-caption">
+        <span className="inline-flex items-center gap-1.5">
+          <PriorityBadge priority={data.priority} />
+          <TrackBadge track={data.track} />
+        </span>
+        <span className="font-medium text-accent">待确认落图</span>
       </div>
       <Handle
         type="source"
         position={Position.Right}
         isConnectable={false}
-        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-wait"
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-accent"
       />
     </div>
   );
@@ -1400,13 +1431,13 @@ function SpatialWorkflowCanvas({
           target: dst,
           animated: effectiveKind === "blocks",
           style: {
-            stroke: effectiveKind === "blocks" ? COLOR.wait : COLOR.ink3,
+            stroke: effectiveKind === "blocks" ? COLOR.accent : COLOR.ink3,
             strokeWidth: effectiveKind === "blocks" ? 2 : 1.5,
             strokeDasharray: effectiveKind === "blocks" ? "6 4" : "3 4",
             opacity: 0.92,
           },
           ...(effectiveKind === "blocks"
-            ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.wait } }
+            ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.accent } }
             : {}),
         });
       });
@@ -1839,16 +1870,20 @@ function SpatialWorkflowCanvas({
         fitView
         fitViewOptions={{ padding: 0.14, maxZoom: 0.96 }}
       >
-        <Background color={COLOR.ruleStrong} gap={22} size={1.15} />
+        <Background
+          color="color-mix(in srgb, var(--color-ink-3) 34%, transparent)"
+          gap={24}
+          size={1.2}
+        />
         {canvasWidth >= 680 && (
           <MiniMap
             pannable
             zoomable
             nodeColor={(n) => {
-              if (isGhostNodeData(n.data)) return COLOR.wait;
+              if (isGhostNodeData(n.data)) return COLOR.accent;
               const d = n.data as RossyFlowNodeData | undefined;
               if (!d || !d.workNode) return COLOR.ruleStrong;
-              if (d.selected) return COLOR.ink;
+              if (d.selected) return COLOR.accent;
               if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
               if (d.lensState === "dimmed") return COLOR.rule;
               if (d.workNode.derivedState.status === "blocked") {
@@ -1911,7 +1946,7 @@ function SpatialWorkflowCanvas({
             <button
               type="button"
               onClick={() => onOpenChangeSetReview(snapshot.pendingGraphChangeSets![0]!.id)}
-              className="rounded-btn bg-ink px-2 py-0.5 font-medium text-surface hover:bg-ink-hover"
+              className="rounded-btn bg-accent px-2.5 py-0.5 font-medium text-accent-fg hover:bg-accent-hover"
             >
               预览落图
             </button>

@@ -1,8 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { consumeProfileQueryParam, hydrateKeychainTokens } from "./authStorage";
+import { consumeProfileQueryParam, hydrateKeychainTokens, loadDeviceSettings } from "./authStorage";
+import { applyThemeMode } from "./utils/theme";
 import "./index.css";
+
+// Apply persisted appearance before first render so dark mode never flashes white.
+applyThemeMode(loadDeviceSettings().themeMode ?? "light");
 
 // F7: read ?profile= once, persist to this tab's sessionStorage, then strip it from the URL.
 consumeProfileQueryParam();

@@ -482,7 +482,7 @@ export function NodeCreateDialog({
               disabled={parsingDraft || !draftText.trim()}
               onClick={() => void handleGenerateGraphDraft()}
               data-testid="generate-graph-draft-btn"
-              className="inline-flex items-center gap-1 rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-btn bg-accent px-3.5 py-1 text-body font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" />
               {parsingDraft ? "正在生成草图…" : "生成预览"}
@@ -501,7 +501,7 @@ export function NodeCreateDialog({
               type="button"
               disabled={creating || !title.trim()}
               onClick={() => void handleCreate()}
-              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               {creating ? "正在创建…" : "创建"}
             </button>

@@ -3,12 +3,15 @@ import {
   Copy,
   KeyRound,
   Lock,
+  Monitor,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
+  Sun,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -35,6 +38,7 @@ import type {
   ProjectSnapshot,
   ProjectTrack,
   SavedAccountProfile,
+  ThemeMode,
   Workspace,
   WorkspaceInvite,
   WorkspaceRole,
@@ -903,7 +907,7 @@ export function SettingsCenter({
                         type="button"
                         disabled={savingProfile}
                         onClick={() => void handleSaveProfile()}
-                        className="rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                        className="rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
                         {savingProfile ? "正在保存…" : "保存资料"}
                       </button>
@@ -1309,7 +1313,7 @@ export function SettingsCenter({
                       type="button"
                       disabled={savingWebhook || !snapshot}
                       onClick={() => void handleRegisterWebhook()}
-                      className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                      className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                     >
                       {savingWebhook ? "登记中…" : "登记 Webhook"}
                     </button>
@@ -1399,6 +1403,67 @@ export function SettingsCenter({
                     >
                       立即重试连接
                     </button>
+                  </div>
+                </section>
+
+                {/* Appearance Theme Selector */}
+                <section className="space-y-3 rounded-card border border-rule bg-surface p-4 text-caption">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-section font-semibold text-ink">界面外观与主题</h4>
+                    <span className="text-ink-3">仅这台电脑生效</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: "light" as ThemeMode,
+                          title: "暖纸浅色",
+                          desc: "瑞士象牙暖纸 + 陶土点睛",
+                          icon: Sun,
+                        },
+                        {
+                          id: "dark" as ThemeMode,
+                          title: "曜石深色",
+                          desc: "哑光曜石黑 + 暖琥珀微光",
+                          icon: Moon,
+                        },
+                        {
+                          id: "system" as ThemeMode,
+                          title: "跟随系统",
+                          desc: "随 macOS 外观自动切换",
+                          icon: Monitor,
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (deviceSettings.themeMode ?? "light") === opt.id;
+                      const Icon = opt.icon;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`theme-option-${opt.id}`}
+                          onClick={() => {
+                            onUpdateDeviceSettings({
+                              ...deviceSettings,
+                              themeMode: opt.id,
+                            });
+                            onToast(`外观主题已切换为 ${opt.title}`);
+                          }}
+                          className={`rounded-card border p-2.5 text-left transition-colors ${
+                            active
+                              ? "border-ink bg-sunken"
+                              : "border-rule bg-paper hover:border-rule-strong"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-body font-medium text-ink">
+                            <Icon className="h-3.5 w-3.5 shrink-0 text-ink-2" />
+                            <span>{opt.title}</span>
+                          </div>
+                          <div className="mt-0.5 text-caption text-ink-2">{opt.desc}</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
 
@@ -1497,7 +1562,7 @@ export function SettingsCenter({
                         });
                         onToast("仓库路径已保存并生效");
                       }}
-                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover"
+                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover"
                     >
                       保存路径
                     </button>
@@ -1670,7 +1735,7 @@ export function SettingsCenter({
                     <button
                       type="button"
                       onClick={() => void handleSaveTier1Settings()}
-                      className="rounded-btn bg-ink px-3.5 py-1 text-caption font-medium text-white hover:bg-ink-hover"
+                      className="rounded-btn bg-ink px-3.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover"
                     >
                       保存模型设置
                     </button>
@@ -1797,7 +1862,7 @@ export function SettingsCenter({
                             setCreatingInvite(false);
                           }
                         }}
-                        className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                        className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
                         生成邀请码
                       </button>
@@ -1890,7 +1955,7 @@ export function SettingsCenter({
                   <button
                     type="button"
                     onClick={startNewGroup}
-                    className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover"
+                    className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     新建小组
@@ -1986,7 +2051,7 @@ export function SettingsCenter({
                         type="button"
                         disabled={savingGroup || !grpName.trim()}
                         onClick={() => void handleSaveGroup()}
-                        className="rounded-btn bg-ink px-3.5 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                        className="rounded-btn bg-ink px-3.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
                         {savingGroup ? "保存中…" : "保存小组"}
                       </button>
@@ -2145,7 +2210,7 @@ export function SettingsCenter({
                         type="button"
                         disabled={savingProject}
                         onClick={() => void handleSaveProject()}
-                        className="rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                        className="rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
                         {savingProject ? "保存中…" : "保存项目设置"}
                       </button>

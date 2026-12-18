@@ -78,17 +78,17 @@ export function TrackBadge({ track }: { track: ProjectTrack }) {
 }
 
 const PRIORITY_STYLE: Record<PriorityLevel, string> = {
-  P0: "text-collide border-collide/40",
-  P1: "text-ink border-rule",
-  P2: "text-ink-2 border-rule",
-  P3: "text-ink-3 border-rule",
+  P0: "bg-collide-soft text-collide border-transparent",
+  P1: "bg-sunken text-ink border-transparent",
+  P2: "bg-sunken text-ink-2 border-transparent",
+  P3: "bg-sunken text-ink-3 border-transparent",
 };
 
 export function PriorityBadge({ priority }: { priority?: PriorityLevel }) {
   const p = priority ?? "P2";
   return (
     <span
-      className={`inline-flex items-center rounded-tag border px-1.5 text-caption font-medium tabular-nums ${PRIORITY_STYLE[p]}`}
+      className={`inline-flex items-center rounded-tag border px-1.5 py-0.5 font-mono text-caption font-semibold leading-none tabular-nums ${PRIORITY_STYLE[p]}`}
     >
       {p}
     </span>

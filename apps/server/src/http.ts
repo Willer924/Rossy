@@ -264,6 +264,7 @@ function resolveAuth(
           throw err;
         }
       }
+      service.recordAgentHeartbeat(agent);
       return {
         memberId: agent.ownerMemberId,
         agentId: agent.id,

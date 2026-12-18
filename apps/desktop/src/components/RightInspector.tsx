@@ -871,7 +871,7 @@ export function RightInspector({
                 type="button"
                 disabled={busy || !groupComposerText.trim()}
                 onClick={() => void submitGroupComposer(activeGroup)}
-                className="shrink-0 rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                className="shrink-0 rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
               >
                 创建
               </button>
@@ -1301,7 +1301,7 @@ export function RightInspector({
                 }
                 className={`rounded-btn px-2.5 py-0.5 text-body font-medium disabled:opacity-50 ${
                   isUnclaimedOrClarifying
-                    ? "bg-ink text-white hover:bg-ink-hover"
+                    ? "bg-ink text-ink-fg hover:bg-ink-hover"
                     : "border border-rule bg-surface text-ink hover:bg-sunken"
                 }`}
               >
@@ -1569,7 +1569,7 @@ export function RightInspector({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleClaimCurrentNode(node)}
-                    className="rounded-btn bg-ink px-2.5 py-0.5 font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                    className="rounded-btn bg-ink px-2.5 py-0.5 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
                     认领
                   </button>
@@ -1886,7 +1886,7 @@ export function RightInspector({
                       type="button"
                       disabled={busy || !linkCandidateId}
                       onClick={() => void handleMountExistingAsSubNode(node.id, linkCandidateId)}
-                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-40"
+                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-40"
                     >
                       挂到这里
                     </button>
@@ -1983,7 +1983,7 @@ export function RightInspector({
                       type="button"
                       disabled={busy || !depCandidateId}
                       onClick={() => void handleAddUpstreamDep(node, depCandidateId)}
-                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-40"
+                      className="shrink-0 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-40"
                     >
                       关联
                     </button>
@@ -2308,7 +2308,7 @@ export function RightInspector({
                 onClick={() =>
                   void handleMountExistingAsSubNode(node.id, similarDraftMatches[0]!.nodeId)
                 }
-                className="rounded-btn bg-ink px-2.5 py-0.5 font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                className="rounded-btn bg-ink px-2.5 py-0.5 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
               >
                 改为挂上那一项
               </button>
@@ -2431,7 +2431,7 @@ export function RightInspector({
             type="button"
             disabled={busy || !text.trim()}
             onClick={() => void handleSubmitComposer(node)}
-            className="rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+            className="rounded-btn bg-ink px-3 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
           >
             {composerMode === "subnode" ? "拆出" : composerMode === "comment" ? "发表" : "发出"}
           </button>

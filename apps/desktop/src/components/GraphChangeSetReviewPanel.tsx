@@ -200,17 +200,17 @@ export function GraphChangeSetReviewPanel({
       data-testid="graph-changeset-review-panel"
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-rule px-4 py-3">
+      <div className="flex items-start justify-between gap-2 border-b border-rule px-5 py-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-section font-semibold text-ink">
-            <Sparkles className="h-4 w-4 text-ink-2" />
+          <div className="flex items-center gap-2 text-caption font-semibold text-accent">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
             <span>建图提案</span>
-            <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-caption font-normal text-ink-2">
-              置信度 {avgConfidence}%
-            </span>
+            <span className="font-mono font-normal text-ink-3">· 置信度 {avgConfidence}%</span>
           </div>
-          <div className="mt-1 text-caption text-ink-2">{sourceLabel(changeSet, snapshot)}</div>
-          <div className="mt-1 text-body text-ink">{changeSet.summary}</div>
+          <div className="mt-1 text-section font-semibold tracking-tight text-ink">
+            {changeSet.summary}
+          </div>
+          <div className="mt-0.5 text-caption text-ink-3">{sourceLabel(changeSet, snapshot)}</div>
         </div>
         <button
           type="button"
@@ -223,7 +223,7 @@ export function GraphChangeSetReviewPanel({
       </div>
 
       {/* Body */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
+      <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {newWarnings && newWarnings.length > 0 && (
           <div className="rounded-card border border-rule-strong bg-wait-soft p-3 text-caption text-wait">
             <div className="flex items-center gap-1.5 font-medium">
@@ -239,7 +239,7 @@ export function GraphChangeSetReviewPanel({
               <button
                 type="button"
                 onClick={() => void handleApply(true)}
-                className="rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-surface hover:bg-ink-hover"
+                className="rounded-btn bg-accent px-2.5 py-1 text-caption font-medium text-accent-fg hover:bg-accent-hover"
               >
                 仍继续落图
               </button>
@@ -256,10 +256,12 @@ export function GraphChangeSetReviewPanel({
 
         {/* Nodes section */}
         {nodeEntries.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-caption font-medium text-ink-2">
-              <span>拟新增节点（{nodeEntries.length}）</span>
+          <div>
+            <div className="mb-1 flex items-center justify-between border-b border-ink/80 pb-1.5 font-mono text-caption font-medium text-ink-2">
+              <span>01 拟新增节点</span>
+              <span>{nodeEntries.length} 项</span>
             </div>
+            <div className="divide-y divide-rule">
             {nodeEntries.map(({ op, idx }) => {
               const st = changeSet.opStates[idx];
               const ovr = overrides[idx] ?? {};
@@ -283,12 +285,12 @@ export function GraphChangeSetReviewPanel({
               return (
                 <div
                   key={idx}
-                  className={`rounded-card border p-2.5 ${
+                  className={`py-2.5 ${
                     st === "applied"
-                      ? "border-rule bg-done-soft/50"
+                      ? "rounded-tag bg-done-soft/50 px-2"
                       : st === "invalid" || st === "rejected"
-                        ? "border-rule bg-sunken opacity-70"
-                        : "border-rule bg-paper"
+                        ? "opacity-60"
+                        : ""
                   }`}
                 >
                   <div className="flex items-start gap-2">
@@ -415,15 +417,18 @@ export function GraphChangeSetReviewPanel({
                 </div>
               );
             })}
+            </div>
           </div>
         )}
 
         {/* Edges & parent links section */}
         {edgeEntries.length > 0 && (
-          <div className="space-y-2">
-            <div className="text-caption font-medium text-ink-2">
-              连线与层级（{edgeEntries.length}）
+          <div>
+            <div className="mb-1 flex items-center justify-between border-b border-ink/80 pb-1.5 font-mono text-caption font-medium text-ink-2">
+              <span>02 拟建立依赖</span>
+              <span>{edgeEntries.length} 条</span>
             </div>
+            <div className="divide-y divide-rule">
             {edgeEntries.map(({ op, idx }) => {
               const st = changeSet.opStates[idx];
               const ovr = overrides[idx] ?? {};
@@ -439,12 +444,12 @@ export function GraphChangeSetReviewPanel({
               return (
                 <div
                   key={idx}
-                  className={`rounded-card border p-2.5 ${
+                  className={`py-2.5 ${
                     st === "applied"
-                      ? "border-rule bg-done-soft/50"
+                      ? "rounded-tag bg-done-soft/50 px-2"
                       : st === "invalid" || st === "rejected"
-                        ? "border-rule bg-sunken opacity-70"
-                        : "border-rule bg-paper"
+                        ? "opacity-60"
+                        : ""
                   }`}
                 >
                   <div className="flex items-start gap-2">
@@ -541,25 +546,26 @@ export function GraphChangeSetReviewPanel({
                 </div>
               );
             })}
+            </div>
           </div>
         )}
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between gap-2 border-t border-rule px-4 py-3">
+      <div className="flex items-center gap-2.5 border-t border-rule px-5 py-3.5">
         <button
           type="button"
           disabled={submitting}
           onClick={() => void handleReject()}
-          className="rounded-btn border border-rule bg-surface px-3 py-1.5 text-body text-ink-2 hover:bg-hover disabled:opacity-50"
+          className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50"
         >
-          拒绝提案
+          拒绝
         </button>
         <button
           type="button"
           disabled={submitting || selected.length === 0}
           onClick={() => void handleApply(false)}
-          className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-surface hover:bg-ink-hover disabled:opacity-50"
+          className="flex-1 rounded-btn bg-accent px-3.5 py-1.5 text-body font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-50"
           data-testid="confirm-graph-changeset-btn"
         >
           {submitting

@@ -14,3 +14,16 @@ data/
 __pycache__/
 .venv/
 venv/
+
+# Local design assets & internal working drafts (kept locally, excluded from public repo)
+/icons/
+/docs/ui-directions/
+/docs/previews/
+/docs/*.html
+/docs/05-code-review-*.md
+/docs/06-ui-redesign-*.md
+/docs/07-fix-summary-*.md
+/docs/09-auto-graph-building-dev-spec-v1.0.md
+/docs/09-dev-spec-review.md
+/Rossy_产品定位_*.md
+/Rossy_定位报告评审.md

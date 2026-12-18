@@ -435,7 +435,7 @@ export function NodeArtifactsSection({
               type="button"
               disabled={busy || !linkUrl.trim()}
               onClick={() => void handleAddLink()}
-              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               保存链接
             </button>
@@ -481,7 +481,7 @@ export function NodeArtifactsSection({
                         onClick={() => setPreviewArtifactId(isOpen ? null : art.id)}
                         className={`inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-caption font-medium ${
                           isOpen
-                            ? "border-ink bg-ink text-white"
+                            ? "border-ink bg-ink text-ink-fg"
                             : "border-rule bg-surface text-ink hover:bg-sunken"
                         }`}
                       >

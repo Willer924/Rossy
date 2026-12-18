@@ -14,6 +14,8 @@ export const COLOR = {
   ink: "var(--color-ink)",
   ink2: "var(--color-ink-2)",
   ink3: "var(--color-ink-3)",
+  accent: "var(--color-accent)",
+  accentSoft: "var(--color-accent-soft)",
   collide: "var(--color-collide)",
   wait: "var(--color-wait)",
   waitSoft: "var(--color-wait-soft)",

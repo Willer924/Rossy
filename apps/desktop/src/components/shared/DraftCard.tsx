@@ -215,7 +215,7 @@ export function DraftCard({
           disabled={busy || missingRequiredAnswer}
           onClick={() => void handleApprove()}
           title={missingRequiredAnswer ? "请先回答上方问题再发布" : "确认并发布"}
-          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-45"
+          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-45"
         >
           {busy ? "正在发布…" : "确认并发布"}
         </button>

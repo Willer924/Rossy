@@ -416,7 +416,7 @@ export function InboxView({
                                 onMarkItemRead(`cs:${cs.id}`, cs.updatedAt);
                                 onOpenChangeSetReview?.(cs.id);
                               }}
-                              className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover"
+                              className="inline-flex items-center gap-1 rounded-btn bg-accent px-3 py-1 text-caption font-medium text-accent-fg hover:bg-accent-hover"
                             >
                               画布预览并确认
                               <ArrowRight className="h-3.5 w-3.5" />
@@ -510,7 +510,7 @@ export function InboxView({
                                 e.stopPropagation();
                                 void handleClaimInvitedNode(cn);
                               }}
-                              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                             >
                               {busy ? "处理中…" : "认领"}
                             </button>
@@ -672,7 +672,7 @@ export function InboxView({
                                   type="button"
                                   disabled={busy || !quickReplyText.trim()}
                                   onClick={() => void handleResolveRequest(req, quickReplyText)}
-                                  className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                                  className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                                 >
                                   {busy ? "提交中…" : "回复并解决"}
                                 </button>

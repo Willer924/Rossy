@@ -442,3 +442,54 @@ test("Node soft-delete & restore: enforces permissions & human-only, detaches de
     await srv.close();
   }
 });
+
+test("Agent heartbeat stays unset until first real authenticated MCP/API call", async () => {
+  const srv = await startDemoServer();
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-rossy-member-id": "m_bob" },
+      body: JSON.stringify({
+        name: "王工的本地 Antigravity",
+        ownerMemberId: "m_bob",
+        kind: "antigravity",
+        transport: "mcp_http",
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const reg = (await regRes.json()) as {
+      agent: { id: string; token: string; lastHeartbeatAt?: string };
+    };
+    assert.equal(
+      reg.agent.lastHeartbeatAt,
+      undefined,
+      "newly registered token should not forge a heartbeat before its first real call",
+    );
+
+    // Real authenticated MCP initialize call populates lastHeartbeatAt
+    const mcpRes = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${reg.agent.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {},
+      }),
+    });
+    assert.equal(mcpRes.status, 200);
+
+    const snap = (await (
+      await fetch(`${srv.baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_bob`)
+    ).json()) as {
+      agents: Array<{ id: string; lastHeartbeatAt?: string }>;
+    };
+    const updated = snap.agents.find((a) => a.id === reg.agent.id);
+    assert.ok(updated?.lastHeartbeatAt, "authenticated MCP call must record lastHeartbeatAt");
+  } finally {
+    await srv.close();
+  }
+});

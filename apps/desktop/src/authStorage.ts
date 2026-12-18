@@ -287,6 +287,8 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
   tier1HasKeychainKey: false,
   preferredRunner: "auto",
   canvasInputMode: "auto",
+  themeMode: "light",
+  sidebarPinned: false,
   notifications: {
     desktopEnabled: true,
     requests: true,

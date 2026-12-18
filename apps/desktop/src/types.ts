@@ -749,6 +749,8 @@ export interface NotificationPrefs {
 
 export type CanvasInputMode = "auto" | "trackpad" | "mouse";
 
+export type ThemeMode = "light" | "dark" | "system";
+
 export interface DeletedWorkNodeSummary {
   id: string;
   projectId: string;
@@ -771,5 +773,7 @@ export interface DeviceSettingsV2 {
   tier1HasKeychainKey: boolean;
   preferredRunner: "auto" | "codex" | "claude";
   canvasInputMode: CanvasInputMode;
+  themeMode?: ThemeMode;
+  sidebarPinned?: boolean;
   notifications: NotificationPrefs;
 }

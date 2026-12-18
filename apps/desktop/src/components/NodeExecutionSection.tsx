@@ -447,7 +447,7 @@ export function NodeExecutionSection({
                     ? "请先在本机安装 codex 或 claude CLI"
                     : "立即拉起本机 Agent 执行本节点"
                 }
-                className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-45"
               >
                 <Play className="h-3.5 w-3.5" />
                 {starting ? "正在启动…" : "交给我的 Agent 执行"}
@@ -518,7 +518,7 @@ export function NodeExecutionSection({
                   <p className="mt-1 text-collide">{run.error}</p>
                 )}
                 {expanded && logText && (
-                  <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-tag bg-ink p-2 font-mono text-caption text-white/90">
+                  <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-tag border border-rule bg-sunken p-2 font-mono text-caption text-ink">
                     {logText}
                   </pre>
                 )}

@@ -2,52 +2,65 @@
 @import "@xyflow/react/dist/style.css";
 
 /*
- * Rossy design tokens. See DESIGN.md.
- * Paper + ink for everything; colour only for state (collide / wait / done)
- * and identity (member hues). No brand accent.
+ * Rossy design tokens — Swiss Warm Paper (light) + Obsidian Amber (dark).
+ * Light mode: warm ivory paper + carbon ink + terracotta vermilion accent.
+ * Dark mode: matte obsidian + warm ivory ink + warm amber accent matching the Rossy icon.
  */
-/* `static` keeps every variable in the output even when only referenced from TS (tokens.ts). */
 @theme static {
   /* Surfaces */
-  --color-paper: #f4f5f3;
+  --color-paper: #faf8f4;
   --color-surface: #ffffff;
-  --color-sunken: #eceeeb;
-  --color-hover: #e3e6e2;
-  --color-rule: #d8dcd8;
-  --color-rule-strong: #c3c8c4;
+  --color-sunken: #f3efe7;
+  --color-hover: #eae4d9;
+  --color-rule: #e4ddd2;
+  --color-rule-strong: #cfc6b8;
+  --color-backdrop: rgba(26, 24, 22, 0.34);
 
   /* Ink */
-  --color-ink: #1e2226;
-  --color-ink-hover: #343a40;
-  --color-ink-2: #565d63;
-  --color-ink-3: #737a7f;
+  --color-ink: #1a1816;
+  --color-ink-hover: #322e2a;
+  --color-ink-fg: #faf8f4;
+  --color-ink-2: #625a51;
+  --color-ink-3: #8a8177;
+
+  /* Accent (used sparingly for primary confirms, active focus, and AI proposals) */
+  --color-accent: #c4452b;
+  --color-accent-hover: #ab3922;
+  --color-accent-fg: #fffdf9;
+  --color-accent-soft: #fbece8;
+
+  /* Card Style B micro-pills: subtle cool slate (engineering) vs warm sand (general) */
+  --color-pill-eng: #f2f4f7;
+  --color-pill-eng-ink: #344254;
+  --color-pill-doc: #f7f2ea;
+  --color-pill-doc-ink: #665848;
 
   /* State: only appears when the state exists */
-  --color-collide: #c23b22;
-  --color-collide-soft: #f8e9e5;
-  --color-wait: #9a6100;
-  --color-wait-soft: #f6eedc;
-  --color-done: #2e7a4e;
-  --color-done-soft: #e5f0e9;
+  --color-collide: #c4452b;
+  --color-collide-soft: #fbece8;
+  --color-wait: #a16207;
+  --color-wait-soft: #f8eed9;
+  --color-done: #247a52;
+  --color-done-soft: #e6f3ec;
 
   /* Keyboard focus */
   --color-focus: #3d6fd9;
 
   /* Identity hues (members and their agents) */
-  --color-id-blue: #3d6fd9;
-  --color-id-teal: #1f9180;
-  --color-id-purple: #8a5cc7;
-  --color-id-orange: #c9711a;
-  --color-id-olive: #5c8a2e;
-  --color-id-rose: #c0457a;
+  --color-id-blue: #3b6fd4;
+  --color-id-teal: #1f8a77;
+  --color-id-purple: #7d54c4;
+  --color-id-orange: #c96f1d;
+  --color-id-olive: #68872c;
+  --color-id-rose: #bc4578;
 
-  /* Group swatches: muted, square-only, never used for identity */
-  --color-group-terracotta: #b07a62;
-  --color-group-sage: #6f8f7c;
-  --color-group-ochre: #b8a27a;
-  --color-group-slate: #7a8794;
-  --color-group-plum: #93788a;
-  --color-group-stone: #8f8a82;
+  /* Group swatches: muted, never used for identity */
+  --color-group-terracotta: #c4563a;
+  --color-group-sage: #4a8c6c;
+  --color-group-ochre: #b5924f;
+  --color-group-slate: #5c7696;
+  --color-group-plum: #8d6b8e;
+  --color-group-stone: #8a8278;
 
   /* Type scale: 12 / 13 / 15 / 18 / 22 */
   --text-caption: 12px;
@@ -61,21 +74,79 @@
   --text-display: 22px;
   --text-display--line-height: 30px;
 
-  /* Radii: 4 tag/input, 6 button, 8 card/panel, 12 modal */
-  --radius-tag: 4px;
-  --radius-btn: 6px;
-  --radius-card: 8px;
-  --radius-modal: 12px;
+  /* Radii */
+  --radius-tag: 6px;
+  --radius-btn: 8px;
+  --radius-card: 12px;
+  --radius-modal: 14px;
 
-  /* Elevation: only for things that float */
-  --shadow-pop: 0 6px 20px rgba(30, 34, 38, 0.12);
-  --shadow-modal: 0 20px 56px rgba(30, 34, 38, 0.2);
-  --shadow-drag: 0 10px 28px rgba(30, 34, 38, 0.16);
+  /* Elevation */
+  --shadow-card: 0 2px 10px rgba(26, 24, 22, 0.045), 0 1px 2px rgba(26, 24, 22, 0.025);
+  --shadow-rail: 16px 0 38px rgba(26, 24, 22, 0.11), 2px 0 8px rgba(26, 24, 22, 0.04);
+  --shadow-pop: 0 8px 24px rgba(26, 24, 22, 0.11), 0 1px 3px rgba(26, 24, 22, 0.05);
+  --shadow-modal: 0 22px 58px rgba(26, 24, 22, 0.18);
+  --shadow-drag: 0 12px 30px rgba(26, 24, 22, 0.14);
 
   /* Fonts */
-  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Helvetica Neue",
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
+}
+
+/* Dark theme: Obsidian Amber (matches the sculpted Rossy icon) */
+:root[data-theme="dark"] {
+  --color-paper: #121417;
+  --color-surface: #1b1e23;
+  --color-sunken: #0d0f11;
+  --color-hover: #252931;
+  --color-rule: #2a2f38;
+  --color-rule-strong: #404754;
+  --color-backdrop: rgba(0, 0, 0, 0.62);
+
+  --color-ink: #eeebe4;
+  --color-ink-hover: #ffffff;
+  --color-ink-fg: #141619;
+  --color-ink-2: #a5a9b2;
+  --color-ink-3: #757b86;
+
+  --color-accent: #e29d63;
+  --color-accent-hover: #ecae79;
+  --color-accent-fg: #161311;
+  --color-accent-soft: #2e231a;
+
+  --color-pill-eng: #232831;
+  --color-pill-eng-ink: #b8c7dc;
+  --color-pill-doc: #29241d;
+  --color-pill-doc-ink: #d9c3a6;
+
+  --color-collide: #e05d47;
+  --color-collide-soft: #311d1a;
+  --color-wait: #e5a54b;
+  --color-wait-soft: #2c2214;
+  --color-done: #4bb583;
+  --color-done-soft: #172b22;
+
+  --color-focus: #6c97ec;
+
+  --color-id-blue: #5c8ae6;
+  --color-id-teal: #2ea692;
+  --color-id-purple: #9b74de;
+  --color-id-orange: #dd8736;
+  --color-id-olive: #82a343;
+  --color-id-rose: #d46392;
+
+  --color-group-terracotta: #d97659;
+  --color-group-sage: #5ea885;
+  --color-group-ochre: #d1ae6c;
+  --color-group-slate: #7996ba;
+  --color-group-plum: #ad89ae;
+  --color-group-stone: #9e968b;
+
+  --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-rail: 18px 0 42px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
+  --shadow-drag: 0 16px 36px rgba(0, 0, 0, 0.54);
 }
 
 @layer base {
@@ -92,11 +163,12 @@
     background-color: var(--color-paper);
     color: var(--color-ink);
     overflow: hidden;
+    overscroll-behavior-x: none;
     -webkit-font-smoothing: antialiased;
   }
 
   ::selection {
-    background: color-mix(in srgb, var(--color-focus) 22%, transparent);
+    background: color-mix(in srgb, var(--color-accent) 22%, transparent);
     color: var(--color-ink);
   }
 
@@ -125,11 +197,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--color-ink-3) 30%, transparent);
+  background: color-mix(in srgb, var(--color-ink-3) 32%, transparent);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--color-ink-3) 55%, transparent);
+  background: color-mix(in srgb, var(--color-ink-3) 56%, transparent);
 }
 
 /* React Flow overrides */
@@ -140,7 +212,7 @@
   background: var(--color-surface) !important;
   border: 1px solid var(--color-rule) !important;
   border-radius: var(--radius-card) !important;
-  box-shadow: none !important;
+  box-shadow: var(--shadow-card) !important;
   overflow: hidden;
 }
 .react-flow__controls-button {
@@ -156,7 +228,7 @@
   background: var(--color-surface) !important;
   border: 1px solid var(--color-rule) !important;
   border-radius: var(--radius-card) !important;
-  box-shadow: none !important;
+  box-shadow: var(--shadow-card) !important;
 }
 .react-flow__node.dragging {
   box-shadow: var(--shadow-drag);

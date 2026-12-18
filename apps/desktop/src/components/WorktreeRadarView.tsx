@@ -320,7 +320,7 @@ export function WorktreeRadarView({
                           <button
                             type="button"
                             onClick={() => onOpenNode(existingReq.nodeId)}
-                            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover"
                           >
                             去讨论
                             <ArrowRight className="h-3.5 w-3.5" />
@@ -335,7 +335,7 @@ export function WorktreeRadarView({
                           type="button"
                           disabled={isRaising}
                           onClick={() => void handleRaiseConflictRequest(c)}
-                          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                          className="rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                         >
                           {isRaising
                             ? "正在发出…"
@@ -537,7 +537,7 @@ export function WorktreeRadarView({
               disabled={scanning || !isTauriRuntime()}
               title={!isTauriRuntime() ? "需要 Rossy 桌面端" : "扫描本机 Git Worktree 并上报"}
               onClick={() => void handleScanLocalWorktrees()}
-              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1.5 font-medium text-white hover:bg-ink-hover disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1.5 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-45"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
               {scanning ? "正在扫描…" : "扫描并上报"}

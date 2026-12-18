@@ -54,7 +54,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -137,10 +137,10 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`rounded-btn px-3 py-1 text-body font-medium text-white disabled:opacity-50 ${
+            className={`rounded-btn px-3 py-1 text-body font-medium disabled:opacity-50 ${
               danger
-                ? "bg-collide hover:opacity-90"
-                : "bg-ink hover:bg-ink-hover"
+                ? "bg-collide text-accent-fg hover:opacity-90"
+                : "bg-ink text-ink-fg hover:bg-ink-hover"
             }`}
           >
             {busy ? "处理中…" : confirmLabel}

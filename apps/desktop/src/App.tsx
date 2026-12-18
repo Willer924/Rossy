@@ -8,15 +8,22 @@ import {
   ListFilter,
   LogOut,
   Map as MapIcon,
+  Monitor,
+  Moon,
   PanelRightOpen,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
+  Sun,
   User,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   isTauriRuntime,
   nativeBridge,
@@ -57,8 +64,11 @@ import type {
   ProjectSnapshot,
   ProjectTrack,
   SavedAccountProfile,
+  ThemeMode,
   WorkflowFilterState,
 } from "./types";
+import { applyThemeMode, resolveThemeMode } from "./utils/theme";
+import { selectPersonalAgentStatus } from "./utils/agentStatus";
 import { selectInboxSummary } from "./utils/inbox";
 import {
   canNavBack,
@@ -77,16 +87,8 @@ import {
   filterSnapshotNodes,
 } from "./utils/workflow";
 
-const AGENT_KIND_SHORT: Record<string, string> = {
-  codex: "Codex",
-  claude_code: "Claude",
-  cursor: "Cursor",
-  antigravity: "Antigravity",
-  workbuddy: "WorkBuddy",
-  openclaw: "OpenClaw",
-  langgraph: "LangGraph",
-  custom: "Agent",
-};
+const SIDEBAR_HOVER_OPEN_MS = 280;
+const SIDEBAR_HOVER_CLOSE_MS = 450;
 
 const INITIAL_FILTER: WorkflowFilterState = {
   q: "",
@@ -174,10 +176,20 @@ export function App() {
   const [filter, setFilter] = useState<WorkflowFilterState>(INITIAL_FILTER);
   const [expandAllSubNodes, setExpandAllSubNodes] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [sidebarCompact, setSidebarCompact] = useState(false);
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const [sidebarFocusWithin, setSidebarFocusWithin] = useState(false);
+  const [showFilterPopover, setShowFilterPopover] = useState(false);
+  const sidebarHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
   const [windowWidth, setWindowWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
+  const [statusClockMs, setStatusClockMs] = useState(() => Date.now());
 
   // Delete confirmation & node composer focus nonce
   const [pendingDeleteNode, setPendingDeleteNode] = useState<EnrichedWorkNode | null>(null);
@@ -230,6 +242,51 @@ export function App() {
   const activeGroupId =
     filter.groupId !== "all" && filter.groupId !== "__ungrouped__" ? filter.groupId : null;
 
+  // Apply persisted appearance theme reactively & track OS color scheme
+  const themeMode: ThemeMode = deviceSettings.themeMode ?? "light";
+  useEffect(() => {
+    const cleanup = applyThemeMode(themeMode);
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      setSystemDark(mq.matches);
+      const onChange = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
+      mq.addEventListener("change", onChange);
+      return () => {
+        cleanup();
+        mq.removeEventListener("change", onChange);
+      };
+    }
+    return cleanup;
+  }, [themeMode]);
+
+  const resolvedTheme: "light" | "dark" =
+    themeMode === "system" ? (systemDark ? "dark" : "light") : resolveThemeMode(themeMode);
+
+  // Close filter popover on outside click or Escape
+  useEffect(() => {
+    if (!showFilterPopover) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setShowFilterPopover(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowFilterPopover(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showFilterPopover]);
+
+  useEffect(() => {
+    return () => {
+      if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
+    };
+  }, []);
+
   // Responsive viewport listener
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -237,8 +294,27 @@ export function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    const id = setInterval(() => setStatusClockMs(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   const isDrawerInspector = windowWidth < 1260;
-  const isCompactNav = sidebarCompact || windowWidth < 1080;
+  const sidebarPinned = Boolean(deviceSettings.sidebarPinned) && windowWidth >= 1080;
+  const isSidebarExpanded =
+    sidebarPinned || sidebarHovered || sidebarFocusWithin || showAccountMenu;
+
+  const handleSidebarPointerEnter = useCallback((e: ReactMouseEvent<HTMLElement>) => {
+    // Ignore accidental hover while dragging a node or panning the canvas near the left edge
+    if (e.buttons !== 0) return;
+    if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
+    sidebarHoverTimerRef.current = setTimeout(() => setSidebarHovered(true), SIDEBAR_HOVER_OPEN_MS);
+  }, []);
+
+  const handleSidebarPointerLeave = useCallback(() => {
+    if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
+    sidebarHoverTimerRef.current = setTimeout(() => setSidebarHovered(false), SIDEBAR_HOVER_CLOSE_MS);
+  }, []);
 
   // Push navigation state transitions into the history stack (skipped during back/forward restoration)
   useEffect(() => {
@@ -1230,16 +1306,16 @@ export function App() {
   const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
   const avatarChar = (currentMember?.displayName ?? activeProfile?.displayName ?? "R").slice(-1);
 
-  // Top-bar "My Agent" capsule state
-  const myActiveAgents = useMemo(
+  // Personal Agent honest status (active within 15m / standby / unconfigured)
+  const personalAgentStatus = useMemo(
     () =>
-      (snapshot?.agents ?? []).filter(
-        (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
+      selectPersonalAgentStatus(
+        snapshot?.agents ?? [],
+        currentMemberId,
+        Math.max(statusClockMs, Date.now()),
       ),
-    [snapshot?.agents, currentMemberId],
+    [snapshot?.agents, currentMemberId, statusClockMs],
   );
-  const primaryMyAgent =
-    myActiveAgents.find((a) => a.presence === "online") ?? myActiveAgents[0] ?? null;
 
   const projectProgressPct = useMemo(() => {
     if (!snapshot || snapshot.nodes.length === 0) return 0;
@@ -1271,20 +1347,29 @@ export function App() {
         : "连接中";
 
   const sideRow = (active: boolean) =>
-    `flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left text-body transition-colors ${
+    `flex w-full items-center justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left text-body transition-colors ${
       active
-        ? "bg-surface font-medium text-ink shadow-xs"
-        : "text-ink-2 hover:bg-hover hover:text-ink"
+        ? "border-rule-strong/80 bg-surface font-medium text-ink shadow-card"
+        : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
     }`;
 
-  const countBadge = (n: number, tone: "collide" | "wait" | "none") => (
+  const railIconBtn = (active: boolean) =>
+    `relative flex h-9 w-9 items-center justify-center rounded-btn border transition-colors ${
+      active
+        ? "border-rule-strong/80 bg-surface text-accent shadow-card"
+        : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
+    }`;
+
+  const countBadge = (n: number, tone: "collide" | "wait" | "none", active = false) => (
     <span
       className={`shrink-0 text-caption tabular-nums ${
         tone === "collide"
-          ? "font-semibold text-collide"
+          ? "rounded-full bg-collide-soft px-1.5 font-semibold text-collide"
           : tone === "wait"
-            ? "font-semibold text-wait"
-            : "text-ink-3"
+            ? "rounded-full bg-wait-soft px-1.5 font-semibold text-wait"
+            : active
+              ? "font-medium text-ink-2"
+              : "text-ink-3"
       }`}
     >
       {n}
@@ -1292,15 +1377,54 @@ export function App() {
   );
 
   const filterSelectCls =
-    "rounded-tag border border-rule bg-surface px-1.5 py-1 text-caption text-ink-2 outline-none focus:border-ink focus:text-ink";
+    "w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none focus:border-ink";
   const inputCls =
     "w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink";
+
+  const handleSetThemeMode = (nextMode: ThemeMode) => {
+    handleUpdateDeviceSettings({ ...deviceSettings, themeMode: nextMode });
+  };
+
+  const handleToggleQuickTheme = () => {
+    const nextMode: ThemeMode = resolvedTheme === "dark" ? "light" : "dark";
+    handleSetThemeMode(nextMode);
+  };
+
+  const handleToggleSidebarPinned = () => {
+    const nextPinned = !sidebarPinned;
+    handleUpdateDeviceSettings({ ...deviceSettings, sidebarPinned: nextPinned });
+    if (!nextPinned) setSidebarHovered(false);
+  };
 
   // Should Right Inspector (or GraphChangeSet Review Panel) be visible right now?
   const showRightInspectorPanel =
     Boolean(snapshot) &&
     !inspectorCollapsed &&
     (activeTab === "workflow" || Boolean(selectedNode) || Boolean(activeReviewChangeSet));
+
+  const estimatedCenterWidth =
+    windowWidth -
+    (sidebarPinned ? 236 : 58) -
+    (showRightInspectorPanel && !isDrawerInspector ? (activeReviewChangeSet ? 360 : 392) : 0);
+  const maxHeaderGroups =
+    estimatedCenterWidth >= 1220 ? 3 : estimatedCenterWidth >= 1060 ? 2 : estimatedCenterWidth >= 900 ? 1 : 0;
+  const headerInlineGroups = (() => {
+    if (maxHeaderGroups <= 0) return [];
+    const active = activeGroupId
+      ? activeProjectGroups.find((g) => g.id === activeGroupId)
+      : undefined;
+    const ordered = active
+      ? [active, ...activeProjectGroups.filter((g) => g.id !== active.id)]
+      : activeProjectGroups;
+    return ordered.slice(0, maxHeaderGroups);
+  })();
+
+  const popoverFilterCount =
+    (filter.memberId !== "all" && filter.memberId !== currentMemberId ? 1 : 0) +
+    (filter.priority !== "all" ? 1 : 0) +
+    (filter.timeRange !== "all" ? 1 : 0) +
+    (filter.track !== "all" ? 1 : 0) +
+    (filter.groupId === "__ungrouped__" ? 1 : 0);
 
   // Visible active filter chips (zero hidden filter state!)
   const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
@@ -1356,347 +1480,540 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-paper text-ink">
-      {/* Left Navigation Sidebar (4 clean zones, collapsible to icon rail) */}
-      <aside
-        className={`flex shrink-0 flex-col border-r border-rule bg-sunken py-3.5 transition-all ${
-          isCompactNav ? "w-[58px] items-center px-1.5" : "w-[232px] px-3"
+      {/* Left Navigation Anchor (58px collapsed rail by default; smoothly expands as floating overlay on hover without pushing the canvas) */}
+      <div
+        className={`relative z-30 shrink-0 transition-[width] duration-200 ${
+          sidebarPinned ? "w-[236px]" : "w-[58px]"
         }`}
       >
-        {/* Zone 1: Brand + Workspace + Project switcher */}
-        <div
-          className={`mb-2.5 flex items-center ${
-            isCompactNav ? "justify-center" : "justify-between px-1.5"
+        <aside
+          data-testid="rossy-left-rail"
+          data-expanded={isSidebarExpanded ? "true" : "false"}
+          onMouseEnter={handleSidebarPointerEnter}
+          onMouseLeave={handleSidebarPointerLeave}
+          onFocusCapture={() => setSidebarFocusWithin(true)}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setSidebarFocusWithin(false);
+            }
+          }}
+          className={`absolute inset-y-0 left-0 flex flex-col border-r border-rule pb-3 transition-[width,box-shadow,background-color] duration-200 ease-out ${
+            isSidebarExpanded
+              ? `w-[236px] bg-sunken/95 backdrop-blur-md ${sidebarPinned ? "" : "shadow-rail"}`
+              : "w-[58px] bg-sunken"
           }`}
         >
-          {!isCompactNav && (
-            <div className="min-w-0">
-              <div className="text-section font-semibold tracking-tight text-ink">Rossy</div>
-              <div className="truncate text-caption text-ink-3">
-                {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-              </div>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setSidebarCompact((v) => !v)}
-            title={isCompactNav ? "展开侧栏" : "收起侧栏"}
-            aria-label={isCompactNav ? "展开侧栏" : "收起侧栏"}
-            className="rounded-btn p-1 text-ink-2 hover:bg-hover hover:text-ink"
+          {/* Zone 1: Dedicated Brand Header (53px aligned pixel-for-pixel with main header hairline) */}
+          <div
+            className={`flex h-[53px] shrink-0 items-center border-b border-rule ${
+              isSidebarExpanded ? "justify-between pl-[11px] pr-3" : "justify-center px-1.5"
+            }`}
           >
-            {isCompactNav ? (
-              <ChevronRight className="h-4 w-4" />
-            ) : (
-              <ChevronLeft className="h-4 w-4" />
-            )}
-          </button>
-        </div>
-
-        {!isCompactNav && (
-          <div className="mb-3 flex items-center gap-1.5">
-            <select
-              value={activeProjectId}
-              onChange={(e) => {
-                setSelectedNodeId(null);
-                handleCloseChangeSetReview();
-                setFilter(INITIAL_FILTER);
-                const freshNav = createNavHistory({
-                  tab: activeTab,
-                  workflowViewMode,
-                  groupId: "all",
-                  nodeId: null,
-                  settingsSection: null,
-                });
-                navHistoryRef.current = freshNav;
-                setNavHistory(freshNav);
-                void loadProjectsAndSnapshot(e.target.value, currentMemberId);
-              }}
-              aria-label="切换项目"
-              className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
-            >
-              {projects.length === 0 ? (
-                <option value="">暂无项目</option>
-              ) : (
-                projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))
-              )}
-            </select>
-            <button
-              type="button"
-              onClick={() => setShowNewProject(true)}
-              title="新建项目"
-              aria-label="新建项目"
-              className="shrink-0 rounded-tag border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Zone 2: Primary Views (3 mutually exclusive views, unified counters) */}
-        <nav
-          className={`space-y-0.5 ${isCompactNav ? "flex flex-col items-center" : ""}`}
-          aria-label="主视图"
-        >
-          <button
-            type="button"
-            title="工作流（G W）"
-            onClick={() => setActiveTab("workflow")}
-            className={
-              isCompactNav
-                ? `rounded-btn p-2 ${activeTab === "workflow" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
-                : sideRow(activeTab === "workflow")
-            }
-          >
-            <span className="inline-flex items-center gap-2">
-              <MapIcon className="h-4 w-4 shrink-0" />
-              {!isCompactNav && <span>工作流</span>}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            title="待处理（G I）"
-            onClick={() => setActiveTab("inbox")}
-            className={
-              isCompactNav
-                ? `relative rounded-btn p-2 ${activeTab === "inbox" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
-                : sideRow(activeTab === "inbox")
-            }
-          >
-            <span className="inline-flex items-center gap-2">
-              <Inbox className="h-4 w-4 shrink-0" />
-              {!isCompactNav && <span>待处理</span>}
-            </span>
-            {!isCompactNav &&
-              inboxSummary.inboxCount > 0 &&
-              countBadge(
-                inboxSummary.inboxCount,
-                inboxSummary.hasBlockingRequest ? "collide" : "wait",
-              )}
-            {isCompactNav && inboxSummary.inboxCount > 0 && (
-              <span
-                className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
-                  inboxSummary.hasBlockingRequest ? "bg-collide" : "bg-wait"
-                }`}
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img
+                src="/favicon.png"
+                alt="Rossy"
+                className="h-[35px] w-[35px] shrink-0 rounded-btn shadow-card ring-1 ring-rule-strong/50"
               />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="分支和冲突（G B）"
-            onClick={() => setActiveTab("worktrees")}
-            className={
-              isCompactNav
-                ? `relative rounded-btn p-2 ${activeTab === "worktrees" ? "bg-surface text-ink shadow-xs" : "text-ink-2 hover:bg-hover"}`
-                : sideRow(activeTab === "worktrees")
-            }
-          >
-            <span className="inline-flex items-center gap-2">
-              <GitBranch className="h-4 w-4 shrink-0" />
-              {!isCompactNav && <span>分支和冲突</span>}
-            </span>
-            {!isCompactNav &&
-              inboxSummary.conflictCount > 0 &&
-              countBadge(inboxSummary.conflictCount, "collide")}
-            {isCompactNav && inboxSummary.conflictCount > 0 && (
-              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-collide" />
-            )}
-          </button>
-        </nav>
-
-        {/* Zone 3: Saved Views — Peer Groups (click applies unified group filter) */}
-        {!isCompactNav && snapshot && (
-          <div className="mt-3 flex-1 overflow-y-auto border-t border-rule pt-3">
-            <div className="mb-1 flex items-center justify-between px-2">
-              <h3 className="text-caption font-semibold text-ink-3">小组视图</h3>
+              {isSidebarExpanded && (
+                <div className="min-w-0">
+                  <div className="text-section font-semibold leading-tight tracking-tight text-ink">
+                    Rossy
+                  </div>
+                  <div className="truncate text-caption text-ink-3">
+                    {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                  </div>
+                </div>
+              )}
+            </div>
+            {isSidebarExpanded && windowWidth >= 1080 && (
               <button
                 type="button"
-                onClick={() => {
-                  setNewGroupMemberIds([currentMemberId]);
-                  setShowNewGroupModal(true);
-                }}
-                title="新建小组"
-                className="rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink"
+                onClick={handleToggleSidebarPinned}
+                title={sidebarPinned ? "取消固定（恢复悬停展开）" : "固定展开侧栏"}
+                aria-label={sidebarPinned ? "取消固定侧栏" : "固定展开侧栏"}
+                aria-pressed={sidebarPinned}
+                data-testid="pin-sidebar-btn"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-btn px-1.5 py-1 text-caption transition-colors ${
+                  sidebarPinned
+                    ? "bg-hover text-ink"
+                    : "text-ink-3 hover:bg-hover hover:text-ink"
+                }`}
               >
-                + 新建
+                {sidebarPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+              </button>
+            )}
+          </div>
+
+          <div
+            className={`flex min-h-0 flex-1 flex-col pt-3 ${
+              isSidebarExpanded ? "px-3" : "items-center px-1.5"
+            }`}
+          >
+          {isSidebarExpanded && (
+            <div className="mb-3 flex items-center gap-1.5">
+              <select
+                value={activeProjectId}
+                onChange={(e) => {
+                  setSelectedNodeId(null);
+                  handleCloseChangeSetReview();
+                  setFilter(INITIAL_FILTER);
+                  const freshNav = createNavHistory({
+                    tab: activeTab,
+                    workflowViewMode,
+                    groupId: "all",
+                    nodeId: null,
+                    settingsSection: null,
+                  });
+                  navHistoryRef.current = freshNav;
+                  setNavHistory(freshNav);
+                  void loadProjectsAndSnapshot(e.target.value, currentMemberId);
+                }}
+                aria-label="切换项目"
+                className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
+              >
+                {projects.length === 0 ? (
+                  <option value="">暂无项目</option>
+                ) : (
+                  projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowNewProject(true)}
+                title="新建项目"
+                aria-label="新建项目"
+                className="shrink-0 rounded-btn border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                <Plus className="h-4 w-4" />
               </button>
             </div>
+          )}
 
-            {activeProjectGroups.length === 0 && (
-              <p className="px-2 pb-1 text-caption text-ink-3">暂无小组</p>
-            )}
-
-            <div className="space-y-0.5">
-              {myGroups.length > 0 && otherGroups.length > 0 && (
-                <div className="px-2 pt-0.5 text-caption text-ink-3">我参与的</div>
-              )}
-              {[...myGroups, ...otherGroups].map((grp, idx) => {
-                const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
-                const isSelectedGroup = activeGroupId === grp.id;
-                const grpNodeCount = snapshot.nodes.filter((n) =>
-                  (n.groupIds ?? []).includes(grp.id),
-                ).length;
-                const showOtherDivider =
-                  idx === myGroups.length && myGroups.length > 0 && otherGroups.length > 0;
-                return (
-                  <div key={grp.id}>
-                    {showOtherDivider && (
-                      <div className="px-2 pt-2 text-caption text-ink-3">其他小组</div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectGroup(isSelectedGroup ? null : grp.id)}
-                      aria-pressed={isSelectedGroup}
-                      className={sideRow(isSelectedGroup)}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <GroupSwatch color={gt.spine} />
-                        <span className="truncate">{grp.name}</span>
-                      </span>
-                      {countBadge(grpNodeCount, "none")}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        {isCompactNav && <div className="flex-1" />}
-
-        {/* Zone 4: Fixed Footer (Account Switcher + Settings trigger) */}
-        <div className="relative mt-3 w-full border-t border-rule pt-2.5">
-          {showAccountMenu && (
-            <div
-              className={`absolute bottom-[50px] z-40 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop ${
-                isCompactNav ? "left-1" : "left-0 right-0"
-              }`}
+          {/* Zone 2: Primary Views */}
+          <nav
+            className={`space-y-1 ${isSidebarExpanded ? "" : "flex flex-col items-center"}`}
+            aria-label="主视图"
+          >
+            <button
+              type="button"
+              title="工作流画布（G W）"
+              onClick={() => setActiveTab("workflow")}
+              className={
+                isSidebarExpanded
+                  ? sideRow(activeTab === "workflow")
+                  : railIconBtn(activeTab === "workflow")
+              }
             >
-              <div className="space-y-0.5 border-b border-rule pb-1 text-body">
+              <span className="inline-flex items-center gap-2.5">
+                <MapIcon
+                  className={`h-4 w-4 shrink-0 ${
+                    activeTab === "workflow" ? "text-accent" : ""
+                  }`}
+                />
+                {isSidebarExpanded && <span>工作流画布</span>}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              title="待处理（G I）"
+              onClick={() => setActiveTab("inbox")}
+              className={
+                isSidebarExpanded
+                  ? sideRow(activeTab === "inbox")
+                  : railIconBtn(activeTab === "inbox")
+              }
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Inbox
+                  className={`h-4 w-4 shrink-0 ${
+                    activeTab === "inbox" ? "text-accent" : ""
+                  }`}
+                />
+                {isSidebarExpanded && <span>待处理</span>}
+              </span>
+              {isSidebarExpanded &&
+                inboxSummary.inboxCount > 0 &&
+                countBadge(
+                  inboxSummary.inboxCount,
+                  inboxSummary.hasBlockingRequest ? "collide" : "wait",
+                  activeTab === "inbox",
+                )}
+              {!isSidebarExpanded && inboxSummary.inboxCount > 0 && (
+                <span
+                  className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ${
+                    activeTab === "inbox" ? "ring-surface" : "ring-sunken"
+                  } ${inboxSummary.hasBlockingRequest ? "bg-collide" : "bg-wait"}`}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              title="分支和冲突（G B）"
+              onClick={() => setActiveTab("worktrees")}
+              className={
+                isSidebarExpanded
+                  ? sideRow(activeTab === "worktrees")
+                  : railIconBtn(activeTab === "worktrees")
+              }
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <GitBranch
+                  className={`h-4 w-4 shrink-0 ${
+                    activeTab === "worktrees" ? "text-accent" : ""
+                  }`}
+                />
+                {isSidebarExpanded && <span>分支和冲突</span>}
+              </span>
+              {isSidebarExpanded &&
+                inboxSummary.conflictCount > 0 &&
+                countBadge(inboxSummary.conflictCount, "collide", activeTab === "worktrees")}
+              {!isSidebarExpanded && inboxSummary.conflictCount > 0 && (
+                <span
+                  className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-collide ring-2 ${
+                    activeTab === "worktrees" ? "ring-surface" : "ring-sunken"
+                  }`}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              title="成员与权限"
+              onClick={() => setSettingsSection("members_invites")}
+              className={isSidebarExpanded ? sideRow(false) : railIconBtn(false)}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Users className="h-4 w-4 shrink-0" />
+                {isSidebarExpanded && <span>成员与权限</span>}
+              </span>
+              {isSidebarExpanded && snapshot && countBadge(snapshot.members.length, "none")}
+            </button>
+          </nav>
+
+          {/* Zone 3: Saved Views — Peer Groups */}
+          {isSidebarExpanded && snapshot ? (
+            <div className="mt-3.5 flex-1 overflow-y-auto border-t border-rule pt-3">
+              <div className="mb-1.5 flex items-center justify-between px-2">
+                <h3 className="text-caption font-semibold text-ink-3">协作小组</h3>
                 <button
                   type="button"
                   onClick={() => {
-                    setShowAccountMenu(false);
-                    setSettingsSection("profile");
+                    setNewGroupMemberIds([currentMemberId]);
+                    setShowNewGroupModal(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                  title="新建小组"
+                  className="rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink"
                 >
-                  <User className="h-4 w-4 text-ink-2" />
-                  个人资料
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAccountMenu(false);
-                    setSettingsSection("my_agents");
-                  }}
-                  className="flex w-full items-center justify-between rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Settings className="h-4 w-4 text-ink-2" />
-                    设置中心
-                  </span>
-                  <span className="font-mono text-caption text-ink-3">⌘,</span>
+                  + 新建
                 </button>
               </div>
 
-              <div className="mb-1 mt-1.5 px-2 text-caption text-ink-3">
-                切换账号（{savedProfiles.length}）
-              </div>
-              <div className="max-h-40 space-y-0.5 overflow-y-auto">
-                {savedProfiles.map((prof) => {
-                  const isAct = prof.id === activeProfile.id;
+              {activeProjectGroups.length === 0 && (
+                <p className="px-2 pb-1 text-caption text-ink-3">暂无小组</p>
+              )}
+
+              <div className="space-y-0.5">
+                {myGroups.length > 0 && otherGroups.length > 0 && (
+                  <div className="px-2 pt-0.5 text-caption text-ink-3">我参与的</div>
+                )}
+                {[...myGroups, ...otherGroups].map((grp, idx) => {
+                  const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
+                  const isSelectedGroup = activeGroupId === grp.id;
+                  const grpNodeCount = snapshot.nodes.filter((n) =>
+                    (n.groupIds ?? []).includes(grp.id),
+                  ).length;
+                  const showOtherDivider =
+                    idx === myGroups.length && myGroups.length > 0 && otherGroups.length > 0;
                   return (
-                    <button
-                      key={prof.id}
-                      type="button"
-                      onClick={() => handleSwitchAccountProfile(prof)}
-                      aria-current={isAct}
-                      className={`flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left ${
-                        isAct ? "bg-sunken" : "hover:bg-sunken"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-body">
-                          <span className={`truncate ${isAct ? "font-medium text-ink" : "text-ink-2"}`}>
-                            {prof.displayName}
-                          </span>
-                          {prof.expired && (
-                            <span className="shrink-0 text-caption text-collide">已过期</span>
-                          )}
-                        </div>
-                        <div className="truncate text-caption text-ink-3">
-                          {prof.workspaceName}
-                        </div>
-                      </div>
-                      {isAct && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
-                    </button>
+                    <div key={grp.id}>
+                      {showOtherDivider && (
+                        <div className="px-2 pt-2 text-caption text-ink-3">其他小组</div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleSelectGroup(isSelectedGroup ? null : grp.id)}
+                        aria-pressed={isSelectedGroup}
+                        className={sideRow(isSelectedGroup)}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <GroupSwatch color={gt.spine} />
+                          <span className="truncate">{grp.name}</span>
+                        </span>
+                        {countBadge(grpNodeCount, "none", isSelectedGroup)}
+                      </button>
+                    </div>
                   );
                 })}
               </div>
-
-              <div className="mt-1 space-y-0.5 border-t border-rule pt-1 text-body">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAccountMenu(false);
-                    setShowAddAccountModal(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
-                >
-                  <UserPlus className="h-4 w-4 text-ink-2" />
-                  添加账号
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLogoutCurrentProfile()}
-                  className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-collide hover:bg-collide-soft"
-                >
-                  <LogOut className="h-4 w-4" />
-                  退出登录
-                </button>
-              </div>
             </div>
+          ) : (
+            <div className="flex-1" />
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowAccountMenu((v) => !v)}
-            aria-expanded={showAccountMenu}
-            title="个人设置、切换账号与退出"
-            className={`flex w-full items-center gap-2 rounded-btn py-1 text-left hover:bg-hover ${
-              isCompactNav ? "justify-center px-0" : "px-1.5"
+          {/* Zone 4: Live Agents, Theme Switcher, Settings & Account */}
+          <div
+            className={`relative mt-3 w-full border-t border-rule pt-2.5 ${
+              isSidebarExpanded ? "space-y-2" : "flex flex-col items-center gap-2"
             }`}
           >
-            <Avatar
-              memberId={currentMemberId}
-              name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
-              size={26}
-            />
-            {!isCompactNav && (
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1 text-body font-medium text-ink">
-                  <span className="truncate">
-                    {currentMember?.displayName ?? activeProfile.displayName}
-                  </span>
-                  <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-                </div>
-                <div className="flex items-center gap-1.5 truncate text-caption text-ink-3">
+            {/* Personal Agent live status card (expanded) or pulse indicator (collapsed) */}
+            {isSidebarExpanded && (
+              <button
+                type="button"
+                onClick={() => setSettingsSection("my_agents")}
+                title={personalAgentStatus.tooltip}
+                data-testid="sidebar-agent-status"
+                className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      serverOnline ? "bg-done" : "bg-collide"
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      personalAgentStatus.state === "active"
+                        ? "bg-done"
+                        : personalAgentStatus.state === "standby"
+                          ? "bg-ink-3"
+                          : "border border-ink-3 bg-transparent"
                     }`}
                   />
-                  <span>{serverOnline ? realtimeLabel : "已断开"}</span>
+                  <span className="truncate">{personalAgentStatus.label}</span>
+                </span>
+                <span className="shrink-0 text-ink-3">
+                  {serverOnline ? realtimeLabel : "已断开"}
+                </span>
+              </button>
+            )}
+
+            {/* Quick Theme & Settings row in collapsed rail */}
+            {!isSidebarExpanded && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleQuickTheme}
+                  title={resolvedTheme === "dark" ? "切换暖纸浅色主题" : "切换曜石深色主题"}
+                  aria-label="切换浅色或深色主题"
+                  data-testid="rail-theme-toggle"
+                  className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsSection("my_agents")}
+                  title="设置中心（⌘,）"
+                  aria-label="打开设置中心"
+                  className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+                <span
+                  title={
+                    serverOnline
+                      ? `${realtimeLabel} · ${personalAgentStatus.label}（${personalAgentStatus.tooltip}）`
+                      : "服务器已断开"
+                  }
+                  className={`h-2 w-2 rounded-full ${
+                    !serverOnline
+                      ? "bg-collide"
+                      : personalAgentStatus.state === "active"
+                        ? "bg-done"
+                        : personalAgentStatus.state === "standby"
+                          ? "bg-ink-3"
+                          : "border border-ink-3 bg-transparent"
+                  }`}
+                />
+              </>
+            )}
+
+            {showAccountMenu && (
+              <div
+                className={`absolute bottom-[50px] z-50 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop ${
+                  isSidebarExpanded ? "left-0 right-0" : "left-1"
+                }`}
+              >
+                {/* Quick 3-way theme switcher inside account popover */}
+                <div className="mb-1 border-b border-rule px-1.5 pb-2 pt-1">
+                  <div className="mb-1.5 text-caption text-ink-3">外观主题</div>
+                  <div className="grid grid-cols-3 gap-1 rounded-btn bg-sunken p-0.5 text-caption">
+                    {(
+                      [
+                        { id: "light" as ThemeMode, label: "浅色", icon: Sun },
+                        { id: "dark" as ThemeMode, label: "深色", icon: Moon },
+                        { id: "system" as ThemeMode, label: "自动", icon: Monitor },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = themeMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSetThemeMode(opt.id)}
+                          aria-pressed={active}
+                          className={`inline-flex items-center justify-center gap-1 rounded-tag py-1 font-medium transition-colors ${
+                            active
+                              ? "bg-surface text-ink shadow-card"
+                              : "text-ink-2 hover:text-ink"
+                          }`}
+                        >
+                          <Icon className="h-3 w-3" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-0.5 border-b border-rule pb-1 text-body">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      setSettingsSection("profile");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                  >
+                    <User className="h-4 w-4 text-ink-2" />
+                    个人资料
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      setSettingsSection("my_agents");
+                    }}
+                    className="flex w-full items-center justify-between rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Settings className="h-4 w-4 text-ink-2" />
+                      设置中心
+                    </span>
+                    <span className="font-mono text-caption text-ink-3">⌘,</span>
+                  </button>
+                </div>
+
+                <div className="mb-1 mt-1.5 px-2 text-caption text-ink-3">
+                  切换账号（{savedProfiles.length}）
+                </div>
+                <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                  {savedProfiles.map((prof) => {
+                    const isAct = prof.id === activeProfile.id;
+                    return (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        onClick={() => handleSwitchAccountProfile(prof)}
+                        aria-current={isAct}
+                        className={`flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left ${
+                          isAct ? "bg-sunken" : "hover:bg-sunken"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-body">
+                            <span
+                              className={`truncate ${isAct ? "font-medium text-ink" : "text-ink-2"}`}
+                            >
+                              {prof.displayName}
+                            </span>
+                            {prof.expired && (
+                              <span className="shrink-0 text-caption text-collide">已过期</span>
+                            )}
+                          </div>
+                          <div className="truncate text-caption text-ink-3">
+                            {prof.workspaceName}
+                          </div>
+                        </div>
+                        {isAct && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-1 space-y-0.5 border-t border-rule pt-1 text-body">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      setShowAddAccountModal(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
+                  >
+                    <UserPlus className="h-4 w-4 text-ink-2" />
+                    添加账号
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogoutCurrentProfile()}
+                    className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-collide hover:bg-collide-soft"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    退出登录
+                  </button>
                 </div>
               </div>
             )}
-          </button>
-        </div>
-      </aside>
+
+            <div className={`flex w-full items-center gap-1 ${isSidebarExpanded ? "" : "justify-center"}`}>
+              <button
+                type="button"
+                onClick={() => setShowAccountMenu((v) => !v)}
+                aria-expanded={showAccountMenu}
+                title="个人设置、主题与切换账号"
+                className={`flex min-w-0 flex-1 items-center gap-2 rounded-btn py-1 text-left hover:bg-hover ${
+                  isSidebarExpanded ? "px-1.5" : "justify-center px-0"
+                }`}
+              >
+                <Avatar
+                  memberId={currentMemberId}
+                  name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
+                  size={28}
+                />
+                {isSidebarExpanded && (
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1 text-body font-medium text-ink">
+                      <span className="truncate">
+                        {currentMember?.displayName ?? activeProfile.displayName}
+                      </span>
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+                    </div>
+                    <div className="truncate text-caption text-ink-3">
+                      {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                    </div>
+                  </div>
+                )}
+              </button>
+
+              {isSidebarExpanded && (
+                <button
+                  type="button"
+                  onClick={handleToggleQuickTheme}
+                  title={resolvedTheme === "dark" ? "切换暖纸浅色" : "切换曜石深色"}
+                  aria-label="快速切换浅色或深色主题"
+                  data-testid="expanded-theme-toggle"
+                  className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+          </div>
+        </aside>
+      </div>
 
       {/* Main content */}
       {!serverOnline ? (
@@ -1711,7 +2028,7 @@ export function App() {
             <button
               type="button"
               onClick={() => void handleStartLocalServer()}
-              className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-white hover:bg-ink-hover"
+              className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
             >
               {isTauriRuntime() ? "启动本机服务器" : "查看启动命令"}
             </button>
@@ -1742,7 +2059,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setShowNewProject(true)}
-            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-white hover:bg-ink-hover"
+            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
           >
             <Plus className="h-4 w-4" />
             新建第一个项目
@@ -1756,9 +2073,10 @@ export function App() {
         <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {/* Center column */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <header className="shrink-0 border-b border-rule bg-paper px-4 pb-2.5 pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
+            <header className="shrink-0 border-b border-rule bg-paper px-4">
+              <div className="flex h-[52px] items-center justify-between gap-3">
+                {/* Left: Back/Forward + Editorial Title + Responsive Inline Group Tabs */}
+                <div className="flex min-w-0 items-center gap-2">
                   <div className="inline-flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
@@ -1781,91 +2099,294 @@ export function App() {
                       <ChevronRight className="h-4 w-4" />
                     </button>
                   </div>
-                  <h1 className="truncate text-display font-semibold text-ink">
+
+                  <h1 className="max-w-[220px] shrink-0 truncate text-title font-bold tracking-tight text-ink">
                     {activeTab === "workflow"
                       ? snapshot.project.name
                       : activeTab === "inbox"
                         ? "待处理"
                         : "分支和冲突"}
                   </h1>
-                  {activeTab === "workflow" && (
+
+                  {/* Responsive Inline Group Tabs (zero sliced labels at any viewport width) */}
+                  {activeTab === "workflow" && maxHeaderGroups > 0 && (
                     <div
-                      className="hidden shrink-0 items-center gap-2 lg:flex"
-                      title="研发与非研发节点平均进度"
+                      className="flex min-w-0 items-center gap-1 pl-1"
+                      role="tablist"
+                      aria-label="小组快速切换"
                     >
-                      <div className="h-1 w-20 overflow-hidden rounded-full bg-rule">
-                        <div
-                          className="h-full rounded-full bg-ink-2"
-                          style={{ width: `${projectProgressPct}%` }}
-                        />
-                      </div>
-                      <span className="text-caption text-ink-2">
-                        平均 <span className="font-mono">{projectProgressPct}%</span>
-                      </span>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={filter.groupId === "all"}
+                        onClick={() => handleSelectGroup(null)}
+                        className={`shrink-0 rounded-tag px-2 py-1 text-caption font-medium transition-colors ${
+                          filter.groupId === "all"
+                            ? "bg-sunken font-semibold text-ink"
+                            : "text-ink-2 hover:bg-sunken/70 hover:text-ink"
+                        }`}
+                      >
+                        全部 · <span className="font-mono">{snapshot.nodes.length}</span>
+                      </button>
+
+                      {headerInlineGroups.map((grp) => {
+                        const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
+                        const active = activeGroupId === grp.id;
+                        return (
+                          <button
+                            key={grp.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => handleSelectGroup(active ? null : grp.id)}
+                            className={`inline-flex max-w-[126px] shrink-0 items-center gap-1.5 rounded-tag px-2 py-1 text-caption font-medium transition-colors ${
+                              active
+                                ? "bg-sunken font-semibold text-ink"
+                                : "text-ink-2 hover:bg-sunken/70 hover:text-ink"
+                            }`}
+                          >
+                            <GroupSwatch color={gt.spine} />
+                            <span className="truncate">{grp.name}</span>
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewGroupMemberIds([currentMemberId]);
+                          setShowNewGroupModal(true);
+                        }}
+                        title="新建协作小组"
+                        aria-label="新建协作小组"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-sunken hover:text-ink"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {/* My Agent status capsule -> direct jump to SettingsCenter -> my_agents */}
-                  <button
-                    type="button"
-                    onClick={() => setSettingsSection("my_agents")}
-                    title="管理我的 Agent 接入与权限（⌘,）"
-                    className="inline-flex items-center gap-1.5 rounded-tag border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:border-rule-strong hover:text-ink"
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        primaryMyAgent?.presence === "online"
-                          ? "bg-done"
-                          : primaryMyAgent
-                            ? "bg-wait"
-                            : "bg-rule-strong"
-                      }`}
-                    />
-                    <span>
-                      {primaryMyAgent
-                        ? `${AGENT_KIND_SHORT[primaryMyAgent.kind] ?? primaryMyAgent.kind}${
-                            primaryMyAgent.presence === "online" ? " 在线" : " 离线"
-                          }`
-                        : "接入 Agent"}
-                    </span>
-                  </button>
-
+                {/* Right: Compact Search + Filter Popover + Only Mine + Map/List + New Node */}
+                <div className="flex shrink-0 items-center gap-1.5">
                   {activeTab === "workflow" && (
-                    <div
-                      role="tablist"
-                      className="inline-flex rounded-btn border border-rule bg-surface p-0.5 text-caption font-medium"
-                    >
+                    <>
+                      <div className="relative w-32 transition-[width] focus-within:w-44">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
+                        <input
+                          ref={searchInputRef}
+                          value={filter.q}
+                          onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
+                          placeholder="搜索 ⌘K"
+                          aria-label="搜索事项"
+                          className="h-8 w-full rounded-btn border border-transparent bg-sunken pl-8 pr-2 text-caption text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-rule-strong focus:bg-surface"
+                        />
+                      </div>
+
+                      {/* Collapsible Multi-Facet Filter Popover */}
+                      <div className="relative" ref={filterPopoverRef}>
+                        <button
+                          type="button"
+                          onClick={() => setShowFilterPopover((v) => !v)}
+                          aria-expanded={showFilterPopover}
+                          data-testid="header-filter-btn"
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-btn border px-2.5 text-caption font-medium transition-colors ${
+                            showFilterPopover || popoverFilterCount > 0
+                              ? "border-ink bg-surface text-ink"
+                              : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink"
+                          }`}
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                          <span>筛选</span>
+                          {popoverFilterCount > 0 && (
+                            <span className="rounded-full bg-accent px-1.5 font-mono text-caption text-accent-fg">
+                              {popoverFilterCount}
+                            </span>
+                          )}
+                        </button>
+
+                        {showFilterPopover && (
+                          <div className="absolute right-0 top-10 z-40 w-[308px] space-y-3 rounded-card border border-rule bg-surface p-3.5 shadow-pop">
+                            <div className="flex items-center justify-between">
+                              <span className="text-body font-semibold text-ink">多维度筛选</span>
+                              <button
+                                type="button"
+                                onClick={() => setFilter(INITIAL_FILTER)}
+                                className="text-caption text-ink-3 hover:text-ink"
+                              >
+                                重置全部
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="mb-1 block text-caption text-ink-3">成员</label>
+                                <select
+                                  value={filter.memberId}
+                                  onChange={(e) =>
+                                    setFilter((f) => ({ ...f, memberId: e.target.value }))
+                                  }
+                                  aria-label="按成员筛选"
+                                  className={filterSelectCls}
+                                >
+                                  <option value="all">全部成员</option>
+                                  {snapshot.members.map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.id === currentMemberId ? `${m.displayName}（我）` : m.displayName}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="mb-1 block text-caption text-ink-3">小组</label>
+                                <select
+                                  value={filter.groupId}
+                                  onChange={(e) =>
+                                    setFilter((f) => ({ ...f, groupId: e.target.value }))
+                                  }
+                                  aria-label="按小组筛选"
+                                  className={filterSelectCls}
+                                >
+                                  <option value="all">全部小组</option>
+                                  {activeProjectGroups.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.name}
+                                    </option>
+                                  ))}
+                                  <option value="__ungrouped__">未分组</option>
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="mb-1 block text-caption text-ink-3">优先级</label>
+                                <select
+                                  value={filter.priority}
+                                  onChange={(e) =>
+                                    setFilter((f) => ({
+                                      ...f,
+                                      priority: e.target.value as PriorityLevel | "P0_P1" | "all",
+                                    }))
+                                  }
+                                  aria-label="按优先级筛选"
+                                  className={filterSelectCls}
+                                >
+                                  <option value="all">全部优先级</option>
+                                  <option value="P0_P1">P0 和 P1</option>
+                                  <option value="P0">只看 P0</option>
+                                  <option value="P1">只看 P1</option>
+                                  <option value="P2">只看 P2</option>
+                                  <option value="P3">只看 P3</option>
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="mb-1 block text-caption text-ink-3">更新时间</label>
+                                <select
+                                  value={filter.timeRange}
+                                  onChange={(e) =>
+                                    setFilter((f) => ({
+                                      ...f,
+                                      timeRange: e.target.value as WorkflowFilterState["timeRange"],
+                                    }))
+                                  }
+                                  aria-label="按时间筛选"
+                                  className={filterSelectCls}
+                                >
+                                  <option value="all">不限时间</option>
+                                  <option value="today">今天更新</option>
+                                  <option value="7d">近 7 天</option>
+                                  <option value="stale_48h">超过 48h 未动</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="mb-1 block text-caption text-ink-3">协同轨道</label>
+                              <div className="grid grid-cols-3 gap-1 rounded-btn bg-sunken p-0.5 text-caption">
+                                {(
+                                  [
+                                    { id: "all", label: "全部" },
+                                    { id: "engineering", label: "研发" },
+                                    { id: "general", label: "非研发" },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setFilter((f) => ({
+                                        ...f,
+                                        track: opt.id as ProjectTrack | "all",
+                                      }))
+                                    }
+                                    className={`rounded-tag py-1 font-medium transition-colors ${
+                                      filter.track === opt.id
+                                        ? "bg-surface text-ink shadow-card"
+                                        : "text-ink-2 hover:text-ink"
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                       <button
                         type="button"
-                        role="tab"
-                        aria-selected={workflowViewMode === "map"}
-                        onClick={() => setWorkflowViewMode("map")}
-                        className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 ${
-                          workflowViewMode === "map"
-                            ? "bg-sunken text-ink"
-                            : "text-ink-2 hover:text-ink"
+                        aria-pressed={filter.memberId === currentMemberId}
+                        onClick={() =>
+                          setFilter((f) => ({
+                            ...f,
+                            memberId: f.memberId === currentMemberId ? "all" : currentMemberId,
+                          }))
+                        }
+                        className={`h-8 rounded-btn border px-2.5 text-caption font-medium transition-colors ${
+                          filter.memberId === currentMemberId
+                            ? "border-ink bg-ink text-ink-fg"
+                            : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink"
                         }`}
                       >
-                        <MapIcon className="h-3.5 w-3.5" />
-                        画布
+                        只看我的
                       </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={workflowViewMode === "list"}
-                        onClick={() => setWorkflowViewMode("list")}
-                        className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 ${
-                          workflowViewMode === "list"
-                            ? "bg-sunken text-ink"
-                            : "text-ink-2 hover:text-ink"
-                        }`}
+
+                      <div
+                        role="tablist"
+                        className="inline-flex h-8 items-center rounded-btn border border-rule bg-sunken p-0.5 text-caption font-medium"
                       >
-                        <ListFilter className="h-3.5 w-3.5" />
-                        列表
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={workflowViewMode === "map"}
+                          onClick={() => setWorkflowViewMode("map")}
+                          className={`inline-flex h-7 items-center gap-1 rounded-tag px-2 transition-colors ${
+                            workflowViewMode === "map"
+                              ? "bg-surface text-ink shadow-card"
+                              : "text-ink-2 hover:text-ink"
+                          }`}
+                        >
+                          <MapIcon className="h-3.5 w-3.5" />
+                          画布
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={workflowViewMode === "list"}
+                          onClick={() => setWorkflowViewMode("list")}
+                          className={`inline-flex h-7 items-center gap-1 rounded-tag px-2 transition-colors ${
+                            workflowViewMode === "list"
+                              ? "bg-surface text-ink shadow-card"
+                              : "text-ink-2 hover:text-ink"
+                          }`}
+                        >
+                          <ListFilter className="h-3.5 w-3.5" />
+                          列表
+                        </button>
+                      </div>
+                    </>
                   )}
 
                   <button
@@ -1875,7 +2396,7 @@ export function App() {
                       setShowNewNodeModal(true);
                     }}
                     title="新建节点（快捷键 N）"
-                    className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-body font-medium text-white hover:bg-ink-hover"
+                    className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-3 text-body font-medium text-ink-fg transition-colors hover:bg-ink-hover"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     新建
@@ -1887,7 +2408,7 @@ export function App() {
                       onClick={() => setInspectorCollapsed(false)}
                       title="展开右侧栏（⌘\）"
                       aria-label="展开右侧栏"
-                      className="rounded-btn border border-rule bg-surface p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+                      className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-ink-2 hover:bg-sunken hover:text-ink"
                     >
                       <PanelRightOpen className="h-4 w-4" />
                     </button>
@@ -1895,149 +2416,30 @@ export function App() {
                 </div>
               </div>
 
-              {/* Unified filter bar (workflow view only) */}
-              {activeTab === "workflow" && (
-                <div className="mt-2.5 space-y-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="relative min-w-[130px] flex-1">
-                      <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-3" />
-                      <input
-                        ref={searchInputRef}
-                        value={filter.q}
-                        onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
-                        placeholder="搜索…（⌘K）"
-                        aria-label="搜索事项"
-                        className="w-full rounded-tag border border-rule bg-surface py-1 pl-7 pr-2 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                      />
-                    </div>
-
-                    <select
-                      value={filter.memberId}
-                      onChange={(e) =>
-                        setFilter((f) => ({ ...f, memberId: e.target.value }))
-                      }
-                      aria-label="按成员筛选"
-                      className={filterSelectCls}
-                    >
-                      <option value="all">成员：全部</option>
-                      {snapshot.members.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id === currentMemberId ? `${m.displayName}（我）` : m.displayName}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      value={filter.groupId}
-                      onChange={(e) =>
-                        setFilter((f) => ({ ...f, groupId: e.target.value }))
-                      }
-                      aria-label="按小组筛选"
-                      className={filterSelectCls}
-                    >
-                      <option value="all">小组：全部</option>
-                      {activeProjectGroups.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.name}
-                        </option>
-                      ))}
-                      <option value="__ungrouped__">未分组</option>
-                    </select>
-
-                    <select
-                      value={filter.priority}
-                      onChange={(e) =>
-                        setFilter((f) => ({
-                          ...f,
-                          priority: e.target.value as PriorityLevel | "P0_P1" | "all",
-                        }))
-                      }
-                      aria-label="按优先级筛选"
-                      className={filterSelectCls}
-                    >
-                      <option value="all">优先级：全部</option>
-                      <option value="P0_P1">P0 和 P1</option>
-                      <option value="P0">只看 P0</option>
-                      <option value="P1">只看 P1</option>
-                      <option value="P2">只看 P2</option>
-                      <option value="P3">只看 P3</option>
-                    </select>
-
-                    <select
-                      value={filter.timeRange}
-                      onChange={(e) =>
-                        setFilter((f) => ({
-                          ...f,
-                          timeRange: e.target.value as WorkflowFilterState["timeRange"],
-                        }))
-                      }
-                      aria-label="按时间筛选"
-                      className={filterSelectCls}
-                    >
-                      <option value="all">时间：不限</option>
-                      <option value="today">今天更新</option>
-                      <option value="7d">近 7 天</option>
-                      <option value="stale_48h">超过 48h 未动</option>
-                    </select>
-
-                    <select
-                      value={filter.track}
-                      onChange={(e) =>
-                        setFilter((f) => ({
-                          ...f,
-                          track: e.target.value as ProjectTrack | "all",
-                        }))
-                      }
-                      aria-label="按类型筛选"
-                      className={filterSelectCls}
-                    >
-                      <option value="all">类型：全部</option>
-                      <option value="engineering">只看研发</option>
-                      <option value="general">只看非研发</option>
-                    </select>
-
+              {/* Active filter chips (only shown when filters are active, keeping header ultra-slim by default!) */}
+              {activeTab === "workflow" && activeFilterChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-rule py-2 text-caption">
+                  {activeFilterChips.map((chip) => (
                     <button
+                      key={chip.key}
                       type="button"
-                      aria-pressed={filter.memberId === currentMemberId}
-                      onClick={() =>
-                        setFilter((f) => ({
-                          ...f,
-                          memberId: f.memberId === currentMemberId ? "all" : currentMemberId,
-                        }))
-                      }
-                      className={`rounded-tag border px-2 py-1 text-caption font-medium ${
-                        filter.memberId === currentMemberId
-                          ? "border-ink bg-surface text-ink"
-                          : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
-                      }`}
+                      onClick={chip.onClear}
+                      className="inline-flex items-center gap-1 rounded-tag border border-ink/35 bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
                     >
-                      只看我的
+                      <span>{chip.label}</span>
+                      <X className="h-3 w-3 text-ink-3" />
                     </button>
-                  </div>
-
-                  {/* Active filter chips: 100% visible, zero hidden stale filters */}
-                  {activeFilterChips.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-caption">
-                      {activeFilterChips.map((chip) => (
-                        <button
-                          key={chip.key}
-                          type="button"
-                          onClick={chip.onClear}
-                          className="inline-flex items-center gap-1 rounded-tag border border-ink/40 bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
-                        >
-                          <span>{chip.label}</span>
-                          <X className="h-3 w-3 text-ink-3" />
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => setFilter(INITIAL_FILTER)}
-                        className="rounded-tag px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink"
-                      >
-                        清除全部（{filteredNodes.length}/{snapshot.nodes.length}）
-                      </button>
-                    </div>
-                  )}
+                  ))}
+                  <span className="text-ink-3">
+                    整体进度 <span className="font-mono">{projectProgressPct}%</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFilter(INITIAL_FILTER)}
+                    className="ml-auto rounded-tag px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink"
+                  >
+                    清除全部（{filteredNodes.length}/{snapshot.nodes.length}）
+                  </button>
                 </div>
               )}
             </header>
@@ -2137,7 +2539,7 @@ export function App() {
             <>
               {isDrawerInspector && (
                 <div
-                  className="fixed inset-0 z-30 bg-ink/20"
+                  className="fixed inset-0 z-30 bg-backdrop"
                   onMouseDown={() => setInspectorCollapsed(true)}
                 />
               )}
@@ -2326,7 +2728,7 @@ export function App() {
               type="button"
               disabled={!newProjectName.trim()}
               onClick={() => void handleCreateProject()}
-              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               创建项目
             </button>
@@ -2373,7 +2775,7 @@ export function App() {
               type="button"
               disabled={!newGroupName.trim()}
               onClick={() => void handleCreatePeerGroup()}
-              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               创建小组
             </button>

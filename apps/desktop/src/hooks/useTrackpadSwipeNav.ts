@@ -1,4 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  DRAIN_IDLE_GAP_MS,
+  createMomentumDrain,
+  evaluateMomentumDrain,
+  type MomentumDrainState,
+} from "../utils/swipeMomentum";
 
 export interface SwipeNavIndicator {
   direction: "back" | "forward";
@@ -9,7 +15,7 @@ export interface SwipeNavIndicator {
 const COMMIT_THRESHOLD_PX = 96;
 const SHOW_INDICATOR_PX = 20;
 const GESTURE_IDLE_MS = 160;
-const POST_COMMIT_COOLDOWN_MS = 560;
+const POST_COMMIT_COOLDOWN_MS = 420;
 
 function hasHorizontalScrollRoom(
   target: EventTarget | null,
@@ -42,7 +48,9 @@ function hasHorizontalScrollRoom(
  * macOS natural-scrolling two-finger horizontal swipe navigation for NON-canvas areas.
  * - Two fingers moving RIGHT (wheel deltaX < 0) => Back
  * - Two fingers moving LEFT  (wheel deltaX > 0) => Forward
- * Never hijacks 2D canvas panning (`[data-rossy-canvas="true"]`) or horizontally scrollable tables.
+ * Never hijacks 2D canvas panning (`[data-rossy-canvas="true"]`) or horizontally scrollable tables,
+ * and drains trailing macOS momentum wheel events right after a swipe commits so the destination
+ * canvas never drifts with leftover inertia.
  */
 export function useTrackpadSwipeNav({
   enabled,
@@ -60,6 +68,8 @@ export function useTrackpadSwipeNav({
   const [indicator, setIndicator] = useState<SwipeNavIndicator | null>(null);
   const accumXRef = useRef(0);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const drainTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const drainRef = useRef<MomentumDrainState | null>(null);
   const cooldownUntilRef = useRef(0);
   const callbacksRef = useRef({ canGoBack, canGoForward, onBack, onForward });
   callbacksRef.current = { canGoBack, canGoForward, onBack, onForward };
@@ -67,8 +77,22 @@ export function useTrackpadSwipeNav({
   useEffect(() => {
     if (!enabled) {
       setIndicator(null);
+      drainRef.current = null;
       return;
     }
+
+    const clearDrain = () => {
+      drainRef.current = null;
+      if (drainTimerRef.current) {
+        clearTimeout(drainTimerRef.current);
+        drainTimerRef.current = null;
+      }
+    };
+
+    const scheduleDrainExpiry = () => {
+      if (drainTimerRef.current) clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = setTimeout(clearDrain, DRAIN_IDLE_GAP_MS + 20);
+    };
 
     const resetGesture = () => {
       accumXRef.current = 0;
@@ -80,12 +104,27 @@ export function useTrackpadSwipeNav({
     };
 
     const onWheel = (e: WheelEvent) => {
+      const now = Date.now();
+
+      // Capture-phase inertia drain: swallow trailing macOS momentum events belonging to the
+      // swipe that just triggered view navigation before React Flow's panOnScroll sees them.
+      if (drainRef.current?.active) {
+        const res = evaluateMomentumDrain(drainRef.current, e, now);
+        drainRef.current = res.nextState;
+        if (res.absorb) {
+          e.preventDefault();
+          e.stopPropagation();
+          scheduleDrainExpiry();
+          return;
+        }
+        clearDrain();
+      }
+
       // Ignore pinch-to-zoom or modified wheel events
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       // Ignore line-mode mouse wheels
       if (e.deltaMode !== 0) return;
 
-      const now = Date.now();
       if (now < cooldownUntilRef.current) return;
 
       const targetEl = e.target instanceof HTMLElement ? e.target : null;
@@ -127,6 +166,9 @@ export function useTrackpadSwipeNav({
         return;
       }
 
+      // Actively handling in-app horizontal swipe: suppress native browser/WebView rubber-band
+      e.preventDefault();
+
       // If user reversed horizontal direction mid-gesture, restart accumulation cleanly
       if (
         (accumXRef.current < 0 && e.deltaX > 0) ||
@@ -141,6 +183,10 @@ export function useTrackpadSwipeNav({
 
       const mag = Math.abs(accumXRef.current);
       if (mag >= COMMIT_THRESHOLD_PX) {
+        e.stopPropagation();
+        const sign: -1 | 1 = proposedDir === "back" ? -1 : 1;
+        drainRef.current = createMomentumDrain(sign, now, e.deltaX);
+        scheduleDrainExpiry();
         cooldownUntilRef.current = now + POST_COMMIT_COOLDOWN_MS;
         resetGesture();
         if (proposedDir === "back") goBack();
@@ -157,10 +203,11 @@ export function useTrackpadSwipeNav({
       }
     };
 
-    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: false, capture: true });
     return () => {
-      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("wheel", onWheel, true);
       if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      if (drainTimerRef.current) clearTimeout(drainTimerRef.current);
     };
   }, [enabled]);
 

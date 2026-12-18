@@ -152,6 +152,7 @@ export class RossyService {
     string,
     { auth: AgentAuthContext; projectId?: string; expiresAt: number }
   >();
+  private readonly agentHeartbeatTouchMs = new Map<string, number>();
   readonly defaultTriageWindowMs: number;
   readonly authMode: "strict" | "demo";
   readonly bootstrapToken?: string;
@@ -2089,7 +2090,7 @@ export class RossyService {
       // Re-registration must not silently un-revoke a revoked token.
       ...(existing?.revokedAt ? { revokedAt: existing.revokedAt } : {}),
       token: existing?.token ?? `rossy_tok_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
-      lastHeartbeatAt: now,
+      ...(existing?.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
     };
     this.store.upsertAgent(agent);
     this.realtime.broadcast({
@@ -2138,7 +2139,7 @@ export class RossyService {
       token: freshToken,
       tokenIssuedAt: now,
       presence: "online",
-      lastHeartbeatAt: now,
+      ...(existing.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
     };
     delete updated.revokedAt;
     this.store.upsertAgent(updated);
@@ -2170,6 +2171,29 @@ export class RossyService {
     token: string;
   } {
     return this.rotateAgentToken(agentId);
+  }
+
+  /**
+   * Records a genuine authenticated MCP/REST call from an Agent token.
+   * Throttles redundant SQLite writes within 15s and emits a single SSE update
+   * when an agent transitions from unconfigured/standby into active.
+   */
+  recordAgentHeartbeat(agent: StoredAgentIdentity): void {
+    if (agent.revokedAt) return;
+    const nowMs = Date.now();
+    const lastMemo = this.agentHeartbeatTouchMs.get(agent.id) ?? 0;
+    const prevMs = agent.lastHeartbeatAt ? Date.parse(agent.lastHeartbeatAt) : NaN;
+    const wasInactive = !Number.isFinite(prevMs) || nowMs - prevMs >= 15 * 60_000;
+    if (!wasInactive && nowMs - lastMemo < 15_000) return;
+
+    this.agentHeartbeatTouchMs.set(agent.id, nowMs);
+    this.store.touchAgentHeartbeat(agent.id, new Date(nowMs).toISOString());
+    if (wasInactive) {
+      this.realtime.broadcast({
+        event: "snapshot.changed",
+        data: { reason: "agent.heartbeat", agentId: agent.id },
+      });
+    }
   }
 
   listAuditLogs(options: { agentId?: string; status?: McpAuditStatus; limit?: number } = {}) {

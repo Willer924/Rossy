@@ -316,7 +316,7 @@ export function AuthScreen({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleStartLocalServer()}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
                     启动本机服务器
                   </button>
@@ -447,7 +447,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={busy || !status}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               {busy ? "正在登录…" : "登录"}
             </button>
@@ -519,7 +519,7 @@ export function AuthScreen({
                     type="button"
                     disabled={busy}
                     onClick={handleConfirmInviteServer}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
                     切换到这台服务器
                   </button>
@@ -580,7 +580,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={busy}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               {busy ? "正在加入…" : "加入"}
             </button>
@@ -671,7 +671,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={busy}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               {busy ? "正在创建…" : "创建工作空间"}
             </button>
@@ -683,7 +683,7 @@ export function AuthScreen({
 
   if (mode === "modal") {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4">
         {card}
       </div>
     );

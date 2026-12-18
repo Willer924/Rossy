@@ -223,7 +223,7 @@ export function NodeContextMenu({
               onClick={() => void handleSetPriority(p)}
               className={`rounded-tag border px-1.5 py-0.5 font-mono text-caption font-medium transition-colors ${
                 currentPriority === p
-                  ? "border-ink bg-ink text-white"
+                  ? "border-ink bg-ink text-ink-fg"
                   : "border-rule bg-paper text-ink-2 hover:border-rule-strong hover:text-ink"
               }`}
             >

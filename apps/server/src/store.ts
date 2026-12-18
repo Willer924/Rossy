@@ -1098,6 +1098,17 @@ export class RossyStore {
       );
   }
 
+  touchAgentHeartbeat(agentId: string, nowIso: string): void {
+    this.db
+      .prepare(
+        `UPDATE agents
+         SET last_heartbeat_at = ?,
+             presence = CASE WHEN revoked_at IS NULL THEN 'online' ELSE presence END
+         WHERE id = ?`,
+      )
+      .run(nowIso, agentId);
+  }
+
   // ---- WorkNodes ----
 
   private mapNode(r: Record<string, unknown>): StoredWorkNode {
