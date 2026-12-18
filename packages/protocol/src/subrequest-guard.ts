@@ -365,14 +365,49 @@ export function validateSubNodeCreation(input: {
  * - Keeps single-owner internal non-blocking micro steps as an always-visible Micro-Track Strip
  *   inside the parent card (and expands them when `expandAll` or `promotedToCanvas` is true).
  */
+export function hasCrossParentDependency(
+  node: Pick<WorkNode, "id" | "parentId" | "linkedParentIds" | "dependsOn">,
+  allNodes: Array<Pick<WorkNode, "id" | "parentId" | "linkedParentIds" | "dependsOn">>,
+): boolean {
+  const parentIds = new Set(getAllParentIds(node));
+  if (parentIds.size === 0) return false;
+  const primaryParentId = node.parentId ?? Array.from(parentIds)[0];
+  if (!primaryParentId) return false;
+
+  // Build subtree of primaryParentId (primaryParent + all its descendants).
+  const subtree = new Set<string>([primaryParentId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const candidate of allNodes) {
+      if (subtree.has(candidate.id)) continue;
+      if (getAllParentIds(candidate).some((pid) => subtree.has(pid))) {
+        subtree.add(candidate.id);
+        changed = true;
+      }
+    }
+  }
+
+  // Upstream dependency outside parent's subtree?
+  if (node.dependsOn.some((depId) => !subtree.has(depId))) {
+    return true;
+  }
+  // Downstream node outside parent's subtree depending on this sub-node?
+  if (allNodes.some((other) => !subtree.has(other.id) && other.dependsOn.includes(node.id))) {
+    return true;
+  }
+  return false;
+}
+
 export function classifySubNodeVisibility(input: {
   node: WorkNode;
   derivedStatus: InferredNodeStatus;
   parentNodes: WorkNode[];
+  allNodes?: WorkNode[];
   viewerMemberId: string;
   expandAll?: boolean;
 }): SubNodeVisibilityDecision {
-  const { node, derivedStatus, parentNodes, viewerMemberId, expandAll } = input;
+  const { node, derivedStatus, parentNodes, allNodes, viewerMemberId, expandAll } = input;
   const reasons: string[] = [];
 
   if (expandAll) {
@@ -387,6 +422,9 @@ export function classifySubNodeVisibility(input: {
   }
   if ((node.priority ?? "P2") === "P0") {
     reasons.push("P0 最高优先级");
+  }
+  if (allNodes && hasCrossParentDependency(node, allNodes)) {
+    reasons.push("跨节点依赖");
   }
   if (
     derivedStatus === "blocked" ||

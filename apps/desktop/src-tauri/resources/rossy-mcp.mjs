@@ -431,6 +431,128 @@ var ROSSY_MCP_TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "rossy_get_graph_context",
+    description: "Read a compact workflow graph digest (nodes, track, status, owners, dependsOn, relatedTo, groups, member manifests) before proposing graph changes. Strictly respects group_only visibility and truncates above 120 nodes.",
+    annotations: {
+      title: "Get Compact Graph Context",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        groupId: { type: "string" },
+        includeCompleted: { type: "boolean", default: false },
+        focusNodeId: {
+          type: "string",
+          description: "Optional node ID to return only the 2-hop neighborhood around it."
+        }
+      },
+      required: ["projectId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_propose_graph_changes",
+    description: "Propose a GraphChangeSet (new deliverable-level nodes, blocks/related edges, parent links, or edge removals) for human preview & per-op approval. Never mutates the live graph directly. Always call rossy_get_graph_context first to reuse existing nodes; include quote or grounding IDs for blocks edges or they will auto-downgrade to related.",
+    annotations: {
+      title: "Propose Workflow Graph Changes",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        summary: { type: "string", maxLength: 120 },
+        baseGraphVersion: { type: "integer" },
+        ops: {
+          type: "array",
+          minItems: 1,
+          maxItems: 24,
+          items: {
+            oneOf: [
+              {
+                type: "object",
+                properties: {
+                  op: { const: "add_node" },
+                  tempId: { type: "string" },
+                  title: { type: "string" },
+                  description: { type: "string" },
+                  track: { type: "string", enum: ["engineering", "general"] },
+                  priority: { type: "string", enum: ["P0", "P1", "P2", "P3"] },
+                  parentRef: { type: "string" },
+                  suggestedOwnerMemberIds: { type: "array", items: { type: "string" } },
+                  groupIds: { type: "array", items: { type: "string" } },
+                  reuseExistingNodeId: { type: "string" },
+                  rationale: { type: "string" },
+                  quote: { type: "string" }
+                },
+                required: ["op", "tempId", "title", "track"],
+                additionalProperties: false
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "add_edge" },
+                  fromRef: { type: "string" },
+                  toRef: { type: "string" },
+                  kind: { type: "string", enum: ["blocks", "related"] },
+                  reason: { type: "string" },
+                  quote: { type: "string" }
+                },
+                required: ["op", "fromRef", "toRef", "kind", "reason"],
+                additionalProperties: false
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "link_parent" },
+                  childRef: { type: "string" },
+                  parentRef: { type: "string" },
+                  reason: { type: "string" }
+                },
+                required: ["op", "childRef", "parentRef"],
+                additionalProperties: false
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "remove_edge" },
+                  fromNodeId: { type: "string" },
+                  toNodeId: { type: "string" },
+                  kind: { type: "string", enum: ["blocks", "related"] },
+                  reason: { type: "string" }
+                },
+                required: ["op", "fromNodeId", "toNodeId", "kind", "reason"],
+                additionalProperties: false
+              }
+            ]
+          }
+        },
+        perOpConfidence: {
+          type: "array",
+          items: { type: "number", minimum: 0, maximum: 1 }
+        },
+        groundedInEventIds: { type: "array", items: { type: "string" } },
+        groundedInArtifactIds: { type: "array", items: { type: "string" } },
+        planFromDocument: {
+          type: "boolean",
+          default: false,
+          description: "Set true when invoked via rossy_plan_from_document workflow."
+        },
+        idempotencyKey: { type: "string" }
+      },
+      required: ["projectId", "summary", "ops", "perOpConfidence"],
+      additionalProperties: false
+    }
   }
 ];
 var ROSSY_MCP_RESOURCES = [
@@ -494,6 +616,22 @@ var ROSSY_MCP_PROMPTS = [
         required: false
       }
     ]
+  },
+  {
+    name: "rossy_plan_from_document",
+    description: "Read an existing project graph plus a PRD/meeting note and submit a dual-track GraphChangeSet proposal for human confirmation.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Target Rossy project ID.",
+        required: true
+      },
+      {
+        name: "documentHint",
+        description: "Optional document path, title, or feature topic.",
+        required: false
+      }
+    ]
   }
 ];
 
@@ -551,6 +689,27 @@ function buildPromptMessages(name, args) {
 1. \u8BFB\u53D6 rossy://projects/overview \u4E0E rossy://engineering/worktrees\u3002
 2. \u8C03\u7528 rossy_search_workspace \u5206\u522B\u7B5B\u51FA priority=P0_P1 \u4E0E timeRange=stale_48h \u7684\u8282\u70B9\u3002
 3. \u8F93\u51FA\u6781\u7B80\u4E09\u6BB5\u7B80\u62A5\uFF1A\u2460 P0/P1 \u4E0E GitHub CI \u963B\u585E\u9879\uFF1B\u2461 \u5361\u6EDE >48h \u98CE\u9669\u9879\uFF1B\u2462 \u9700\u4EBA\u5DE5\u786E\u8BA4\u7684\u7EDF\u4E00\u6F84\u6E05\u5361\u4E0E\u70ED\u70B9\u51B2\u7A81\u3002`
+          }
+        }
+      ]
+    };
+  }
+  if (name === "rossy_plan_from_document") {
+    const projectId = typeof args.projectId === "string" ? args.projectId : "<projectId>";
+    const docHint = typeof args.documentHint === "string" && args.documentHint.trim() ? `\uFF08\u6587\u6863\uFF1A${args.documentHint.trim()}\uFF09` : "";
+    return {
+      description: "\u4ECE PRD / \u4F1A\u8BAE\u7EAA\u8981 / \u9700\u6C42\u6587\u6863\u751F\u6210\u7814\u53D1\u4E0E\u975E\u7814\u53D1\u53CC\u8F68\u5DE5\u4F5C\u6D41\u5EFA\u56FE\u63D0\u6848",
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `\u8BF7\u4E3A Rossy \u9879\u76EE ${projectId} \u6267\u884C\u6587\u6863\u5EFA\u56FE${docHint}\uFF1A
+1. \u5148\u8C03\u7528 rossy_get_graph_context(projectId="${projectId}") \u8BFB\u53D6\u73B0\u6709\u8282\u70B9\u4E0E\u6210\u5458\u804C\u8D23\u753B\u50CF\u3002
+2. \u9605\u8BFB\u6587\u6863\uFF0C\u63D0\u53D6 2\u20136 \u4E2A\u4EA4\u4ED8\u7269\u7EA7\u8282\u70B9\uFF08\u8986\u76D6\u7814\u53D1\u4E0E\u975E\u7814\u53D1\u53CC\u8F68\uFF09\uFF0C\u5DF2\u6709\u76F8\u8FD1\u8282\u70B9\u4F18\u5148\u590D\u7528\u5176 nodeId\uFF0C\u4E0D\u8981\u91CD\u590D\u65B0\u5EFA\u3002
+3. \u6BCF\u4E2A\u8282\u70B9\u586B\u5199 quote\uFF08\u539F\u6587\u4F9D\u636E\uFF09\u4E0E\u5EFA\u8BAE\u8D1F\u8D23\u4EBA\uFF08\u6309\u6210\u5458\u753B\u50CF\u5339\u914D\uFF0C\u62FF\u4E0D\u51C6\u7559\u7A7A\uFF09\u3002
+4. \u53EA\u6709\u539F\u6587\u660E\u786E\u5B58\u5728\u5148\u540E\u56E0\u679C\u65F6\u624D\u7528 kind="blocks" \u5E76\u9644 quote\uFF0C\u4E0D\u786E\u5B9A\u987A\u5E8F\u4E00\u5F8B\u7528 kind="related"\u3002
+5. \u8C03\u7528 rossy_propose_graph_changes\uFF08\u8BBE\u7F6E planFromDocument=true\uFF09\uFF0C\u63D0\u4EA4\u540E\u544A\u77E5\u7528\u6237\u524D\u5F80 Rossy \u753B\u5E03\u786E\u8BA4\u3002`
           }
         }
       ]

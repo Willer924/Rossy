@@ -30,6 +30,7 @@ export function requiredScopeForMcpTool(
     case "rossy_get_my_inbox":
     case "rossy_search_workspace":
     case "rossy_check_file_conflicts":
+    case "rossy_get_graph_context":
       return "read";
     case "rossy_get_owner_drafts":
       return "owner_private";
@@ -39,6 +40,8 @@ export function requiredScopeForMcpTool(
       return args.mode === "recommend" ? "read" : "write_collab";
     case "rossy_report_progress":
       return "write_progress";
+    case "rossy_propose_graph_changes":
+      return "write_graph";
     case "rossy_create_or_link_subrequest":
     case "rossy_submit_reply":
     case "rossy_submit_request":
@@ -102,6 +105,10 @@ export function requiredScopeForRestRoute(
     (m === "DELETE" && /^\/api\/v1\/nodes\/[^/]+$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/restore$/.test(path)) ||
     (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/deleted-nodes$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/graph-changesets\/[^/]+\/(apply|reject|revert)$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/dependencies\/[^/]+\/flag$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/pending-owner\/decline$/.test(path)) ||
+    (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/graph-metrics$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {
     return "human_only";
@@ -110,6 +117,9 @@ export function requiredScopeForRestRoute(
   if (m === "GET" || m === "HEAD") return "read";
   if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/check-duplicate$/.test(path)) return "read";
   if (m === "POST" && path === "/api/v1/auth/logout") return "read";
+  if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/graph-changesets$/.test(path)) {
+    return "write_graph";
+  }
 
   if (/^\/api\/v1\/requests\/[^/]+\/(votes|finalize-triage)$/.test(path)) return "triage";
   if (/^\/api\/v1\/demo\/requests\/[^/]+\/simulate-triage$/.test(path)) return "triage";

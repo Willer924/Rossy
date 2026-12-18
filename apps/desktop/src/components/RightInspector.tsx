@@ -143,6 +143,7 @@ export function RightInspector({
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [linkCandidateId, setLinkCandidateId] = useState("");
   const [depCandidateId, setDepCandidateId] = useState("");
+  const [relatedCandidateId, setRelatedCandidateId] = useState("");
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -226,6 +227,74 @@ export function RightInspector({
           },
         },
       );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeclinePendingOwner(targetNode: EnrichedWorkNode) {
+    setBusy(true);
+    try {
+      await rossyApi.declinePendingOwner(targetNode.id);
+      onToast(`已婉拒认领 ${targetNode.title}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAddRelatedNode(targetNode: EnrichedWorkNode, relatedNodeId: string) {
+    if (!relatedNodeId || busy) return;
+    setBusy(true);
+    try {
+      await rossyApi.addNodeRelated(targetNode.id, relatedNodeId);
+      setRelatedCandidateId("");
+      onToast(`已添加软关联参考 ${nodeOf(relatedNodeId)?.title ?? relatedNodeId}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.removeNodeRelated(targetNode.id, relatedNodeId);
+          onRefresh();
+        },
+      });
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveRelatedNode(targetNode: EnrichedWorkNode, relatedNodeId: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await rossyApi.removeNodeRelated(targetNode.id, relatedNodeId);
+      onToast(`已移除软关联 ${nodeOf(relatedNodeId)?.title ?? relatedNodeId}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.addNodeRelated(targetNode.id, relatedNodeId);
+          onRefresh();
+        },
+      });
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFlagUpstreamWrongEdge(targetNode: EnrichedWorkNode, depNodeId: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await rossyApi.flagWrongEdge(targetNode.id, depNodeId, "在右侧检查器标记连线不准确");
+      onToast(`已将 ${nodeOf(depNodeId)?.title ?? depNodeId} 降级为软关联参考`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -957,6 +1026,23 @@ export function RightInspector({
   const upstreamNodes = node.dependsOn
     .map(nodeOf)
     .filter((n): n is EnrichedWorkNode => Boolean(n));
+  const relatedNodes = (node.relatedTo ?? [])
+    .map(nodeOf)
+    .filter((n): n is EnrichedWorkNode => Boolean(n));
+  const addableRelatedCandidates = snapshot.nodes.filter(
+    (n) =>
+      n.id !== node.id &&
+      !node.dependsOn.includes(n.id) &&
+      !(node.relatedTo ?? []).includes(n.id),
+  );
+  const edgeOriginForDep = (depId: string) =>
+    (snapshot.edgeOrigins ?? []).find(
+      (o) => o.kind === "blocks" && o.depNodeId === depId && o.nodeId === node.id,
+    );
+  const isInvitedToClaim =
+    !node.ownerMemberIds.includes(currentMemberId) &&
+    (node.pendingOwnerMemberIds ?? []).includes(currentMemberId);
+  const pendingOwnerNames = (node.pendingOwnerMemberIds ?? []).map(memberName);
   const downstreamNodes = snapshot.nodes.filter((n) => n.dependsOn.includes(node.id));
   const parentNodes = getAllParentIds(node)
     .map(nodeOf)
@@ -1093,7 +1179,7 @@ export function RightInspector({
     { id: "stream", label: `讨论（${nodeItems.length}）` },
     {
       id: "structure",
-      label: `子项和依赖（${childSubNodes.length + upstreamNodes.length + downstreamNodes.length}）`,
+      label: `子项和依赖（${childSubNodes.length + upstreamNodes.length + downstreamNodes.length + relatedNodes.length}）`,
     },
     {
       id: "context",
@@ -1283,6 +1369,8 @@ export function RightInspector({
                   {memberName(id)}
                 </span>
               ))
+            ) : pendingOwnerNames.length > 0 ? (
+              <span className="text-wait">待 {pendingOwnerNames.join("、")} 认领</span>
             ) : (
               <>
                 <UserPlus className="h-3 w-3 shrink-0" />
@@ -1473,6 +1561,29 @@ export function RightInspector({
         {/* ==================== TAB 1: DISCUSSION ==================== */}
         {focusTab === "stream" && (
           <div className="space-y-3 py-4">
+            {isInvitedToClaim && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-wait/40 bg-wait-soft px-3 py-2 text-caption">
+                <span className="font-medium text-wait">已邀请你认领该节点</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleClaimCurrentNode(node)}
+                    className="rounded-btn bg-ink px-2.5 py-0.5 font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                  >
+                    认领
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeclinePendingOwner(node)}
+                    className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                  >
+                    不是我
+                  </button>
+                </div>
+              </div>
+            )}
             {node.track === "general" && node.artifactRefs.length > 0 && (
               <div className="flex items-center justify-between gap-2 rounded-card border border-rule bg-surface px-3 py-2 text-caption">
                 <span className="min-w-0 truncate text-ink-2">
@@ -1796,35 +1907,60 @@ export function RightInspector({
                   <p className="text-body text-ink-2">无前置</p>
                 ) : (
                   <div className="-mx-2 space-y-0.5">
-                    {upstreamNodes.map((u) => (
-                      <div
-                        key={u.id}
-                        className="flex items-center justify-between gap-1.5 rounded-btn px-2 py-1.5 hover:bg-sunken"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onSelectNode(u.id)}
-                          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                    {upstreamNodes.map((u) => {
+                      const depOrigin = edgeOriginForDep(u.id);
+                      const originTag =
+                        depOrigin?.originType === "request_rule"
+                          ? "来自请求"
+                          : depOrigin?.originType === "changeset"
+                            ? "来自提案"
+                            : null;
+                      return (
+                        <div
+                          key={u.id}
+                          className="flex items-center justify-between gap-1.5 rounded-btn px-2 py-1.5 hover:bg-sunken"
                         >
-                          <span className="truncate text-body text-ink">{u.title}</span>
-                          <InferredStatusBadge
-                            status={u.derivedState.status}
-                            isManualOverride={u.derivedState.isManualOverride}
-                            waitingOnPredecessor={isWaitingOnPredecessorsOnly(u)}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleRemoveUpstreamDep(node, u.id)}
-                          title="移除这项前置依赖"
-                          aria-label={`移除前置 ${u.title}`}
-                          className="shrink-0 rounded-tag p-1 text-ink-3 hover:bg-surface hover:text-collide disabled:opacity-50"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                          <button
+                            type="button"
+                            onClick={() => onSelectNode(u.id)}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-body text-ink">{u.title}</span>
+                              {originTag && (
+                                <span className="shrink-0 rounded-tag bg-sunken px-1 py-0.5 text-caption text-ink-3">
+                                  {originTag}
+                                </span>
+                              )}
+                            </span>
+                            <InferredStatusBadge
+                              status={u.derivedState.status}
+                              isManualOverride={u.derivedState.isManualOverride}
+                              waitingOnPredecessor={isWaitingOnPredecessorsOnly(u)}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleFlagUpstreamWrongEdge(node, u.id)}
+                            title="这条依赖不准确：降级为软关联参考"
+                            className="shrink-0 rounded-tag px-1 py-0.5 text-caption text-ink-3 hover:bg-wait-soft hover:text-wait disabled:opacity-50"
+                          >
+                            改软关联
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRemoveUpstreamDep(node, u.id)}
+                            title="移除这项前置依赖"
+                            aria-label={`移除前置 ${u.title}`}
+                            className="shrink-0 rounded-tag p-1 text-ink-3 hover:bg-surface hover:text-collide disabled:opacity-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1891,6 +2027,76 @@ export function RightInspector({
                 )}
               </div>
             </section>
+
+            {/* Soft related reference links (non-blocking) */}
+            <section className="py-5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-section font-semibold text-ink">
+                  关联参考（{relatedNodes.length}）
+                </h3>
+                <span className="text-caption text-ink-3">不阻塞当前节点状态</span>
+              </div>
+              {relatedNodes.length === 0 ? (
+                <p className="text-body text-ink-2">暂无关联参考</p>
+              ) : (
+                <div className="-mx-2 space-y-0.5">
+                  {relatedNodes.map((rn) => (
+                    <div
+                      key={rn.id}
+                      className="flex items-center justify-between gap-1.5 rounded-btn px-2 py-1.5 hover:bg-sunken"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectNode(rn.id)}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                      >
+                        <span className="truncate text-body text-ink">{rn.title}</span>
+                        <InferredStatusBadge
+                          status={rn.derivedState.status}
+                          isManualOverride={rn.derivedState.isManualOverride}
+                          waitingOnPredecessor={isWaitingOnPredecessorsOnly(rn)}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRemoveRelatedNode(node, rn.id)}
+                        title="移除软关联"
+                        aria-label={`移除关联 ${rn.title}`}
+                        className="shrink-0 rounded-tag p-1 text-ink-3 hover:bg-surface hover:text-collide disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {addableRelatedCandidates.length > 0 && (
+                <div className="mt-2 flex gap-1.5">
+                  <select
+                    value={relatedCandidateId}
+                    onChange={(e) => setRelatedCandidateId(e.target.value)}
+                    aria-label="添加关联参考节点"
+                    className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2 py-1 text-body text-ink outline-none focus:border-ink"
+                  >
+                    <option value="">+ 添加一个关联参考…</option>
+                    {addableRelatedCandidates.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.priority ?? "P2"}　{c.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busy || !relatedCandidateId}
+                    onClick={() => void handleAddRelatedNode(node, relatedCandidateId)}
+                    className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken disabled:opacity-40"
+                  >
+                    添加
+                  </button>
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -1916,6 +2122,16 @@ export function RightInspector({
                   <li key={i}>{r}</li>
                 ))}
               </ul>
+              {(node.originRequestId || node.createdByChangeSetId) && (
+                <div className="mt-2.5 flex flex-wrap gap-2 border-t border-rule pt-2 text-caption text-ink-3">
+                  {node.originRequestId && (
+                    <span>来源：由跨人阻塞请求自动生成（{node.originRequestId}）</span>
+                  )}
+                  {node.createdByChangeSetId && (
+                    <span>来源：由建图提案确认落图（{node.createdByChangeSetId}）</span>
+                  )}
+                </div>
+              )}
             </section>
 
             {node.track === "engineering" && (

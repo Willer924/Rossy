@@ -348,12 +348,18 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     };
   }
 
-  // 6. Unassigned: open request exists but nobody owns or claimed it yet.
-  if (openRequests.length > 0) {
+  // 6. Unassigned: open request exists or pending suggested owners await claim.
+  if (
+    openRequests.length > 0 ||
+    (node.ownerMemberIds.length === 0 && (node.pendingOwnerMemberIds?.length ?? 0) > 0)
+  ) {
     return {
       status: "unassigned",
       isManualOverride: false,
-      reasons: [`${openRequests.length} 条请求待认领`],
+      reasons:
+        openRequests.length > 0
+          ? [`${openRequests.length} 条请求待认领`]
+          : ["待认领"],
       unmetDependencyIds: [],
       openRequestIds,
       openElicitationIds,

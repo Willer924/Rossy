@@ -18,6 +18,8 @@ use tauri_plugin_notification::NotificationExt;
 static WORKTREE_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static GH_CLI_CACHE: OnceLock<Mutex<Option<(Instant, GitHubCliStatus)>>> = OnceLock::new();
 static ACTIVE_EXECUTION_PIDS: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+static ACTIVE_LLM_ABORTS: OnceLock<Mutex<HashMap<String, Box<dyn FnOnce() + Send>>>> =
+    OnceLock::new();
 const GH_CACHE_TTL: Duration = Duration::from_secs(300);
 const KEYCHAIN_SERVICE: &str = "dev.rossy.desktop";
 
@@ -1072,7 +1074,86 @@ fn run_tier1_triage_heuristic(
     }
 }
 
-fn try_tier1_llm_triage(
+async fn post_chat_completion(
+    api_base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    messages: Value,
+    max_tokens: u32,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let base = api_base_url.trim().trim_end_matches('/');
+    let mdl = model.trim();
+    if mdl.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err("请先配置有效的模型接口地址与模型名称".into());
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{}/chat/completions", base)
+    };
+    let payload = json!({
+        "model": mdl,
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败：{}", e))?;
+
+    let mut req = client.post(&endpoint).json(&payload);
+    if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(k);
+    }
+
+    let resp = req.send().await.map_err(|e| {
+        if e.is_timeout() {
+            format!("模型响应超时（超过 {} 秒）", timeout_secs)
+        } else {
+            format!("请求模型服务失败：{}", e)
+        }
+    })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
+        if code == 401 || code == 403 {
+            return Err(format!("模型认证失败（HTTP {}），请检查本机配置的 API Key", code));
+        }
+        if code == 429 {
+            return Err("模型接口限流（HTTP 429），请稍后重试".into());
+        }
+        return Err(format!("模型接口返回错误（HTTP {}）", code));
+    }
+
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析模型响应失败：{}", e))?;
+    let content = body
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "模型返回内容为空".to_string())?;
+    Ok(content)
+}
+
+fn extract_json_object(raw: &str) -> Option<Value> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&raw[start..=end]).ok()
+}
+
+async fn try_tier1_llm_triage(
     request_text: &str,
     member_summary: &str,
     keywords: &[String],
@@ -1080,16 +1161,6 @@ fn try_tier1_llm_triage(
     model: &str,
     api_key: Option<&str>,
 ) -> Option<Tier1TriageResult> {
-    let base = api_base_url.trim().trim_end_matches('/');
-    let mdl = model.trim();
-    if mdl.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
-        return None;
-    }
-    let endpoint = if base.ends_with("/chat/completions") {
-        base.to_string()
-    } else {
-        format!("{}/chat/completions", base)
-    };
     let system_prompt = "你是 Rossy 静默归属研判器。根据成员职责与关键词判断一条未指派的协作请求是否归该成员负责。只输出严格 JSON：{\"verdict\":\"mine|not_mine|partial|unsure\",\"confidence\":0.0-1.0,\"reason\":\"30字以内中文理由\"}。";
     let user_prompt = format!(
         "成员职责：{}\n负责关键词：{}\n待研判请求：{}",
@@ -1097,52 +1168,20 @@ fn try_tier1_llm_triage(
         keywords.join("、"),
         request_text
     );
-    let payload = json!({
-        "model": mdl,
-        "temperature": 0.1,
-        "max_tokens": 160,
-        "messages": [
+    let raw_content = post_chat_completion(
+        api_base_url,
+        model,
+        api_key,
+        json!([
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
-        ]
-    });
-    let body_str = serde_json::to_string(&payload).ok()?;
-
-    let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args([
-        "-sS",
-        "--max-time",
-        "8",
-        "-X",
-        "POST",
-        &endpoint,
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {}", k));
-    }
-    cmd.arg("-d").arg(&body_str);
-
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let resp: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let raw_content = resp
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|v| v.as_str())?
-        .trim();
-
-    let start = raw_content.find('{')?;
-    let end = raw_content.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    let parsed: Value = serde_json::from_str(&raw_content[start..=end]).ok()?;
+        ]),
+        160,
+        8,
+    )
+    .await
+    .ok()?;
+    let parsed = extract_json_object(&raw_content)?;
     let verdict = match parsed.get("verdict").and_then(|v| v.as_str())? {
         "mine" => "mine",
         "not_mine" => "not_mine",
@@ -1168,7 +1207,7 @@ fn try_tier1_llm_triage(
         verdict: verdict.into(),
         confidence,
         reason,
-        engine: format!("llm:{}", mdl),
+        engine: format!("llm:{}", model.trim()),
     })
 }
 
@@ -1210,31 +1249,394 @@ async fn run_tier1_triage(
     model: Option<String>,
     api_key: Option<String>,
 ) -> Tier1TriageResult {
-    tauri::async_runtime::spawn_blocking(move || {
-        let effective_key = api_key
-            .filter(|k| !k.trim().is_empty())
-            .or_else(|| load_secret_token_sync("tier1_api_key").ok().flatten());
-        if let (Some(base), Some(mdl)) = (api_base_url.as_deref(), model.as_deref()) {
-            if let Some(llm_res) = try_tier1_llm_triage(
-                &request_text,
-                &member_summary,
-                &keywords,
-                base,
-                mdl,
+    let effective_key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| load_secret_token_sync("tier1_api_key").ok().flatten());
+    if let (Some(base), Some(mdl)) = (api_base_url.as_deref(), model.as_deref()) {
+        if let Some(llm_res) = try_tier1_llm_triage(
+            &request_text,
+            &member_summary,
+            &keywords,
+            base,
+            mdl,
+            effective_key.as_deref(),
+        )
+        .await
+        {
+            return llm_res;
+        }
+    }
+    run_tier1_triage_heuristic(&request_text, &member_summary, &keywords)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParsedGraphTier1Result {
+    summary: String,
+    ops: Vec<Value>,
+    per_op_confidence: Vec<f64>,
+    truncated: bool,
+    original_length: usize,
+    used_length: usize,
+    engine: String,
+}
+
+fn truncate_utf8_chars(text: &str, max_chars: usize) -> (String, bool, usize, usize) {
+    let original_len = text.chars().count();
+    if original_len <= max_chars {
+        return (text.to_string(), false, original_len, original_len);
+    }
+    let truncated_str: String = text.chars().take(max_chars).collect();
+    (truncated_str, true, original_len, max_chars)
+}
+
+fn build_graph_ops_from_llm_json(parsed: &Value) -> Result<(String, Vec<Value>, Vec<f64>), String> {
+    let summary = parsed
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("文档语义建图提案")
+        .chars()
+        .take(120)
+        .collect::<String>();
+
+    let raw_nodes = parsed
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "模型返回中缺少 nodes 数组".to_string())?;
+
+    let mut ops: Vec<Value> = Vec::new();
+    let mut confs: Vec<f64> = Vec::new();
+    let mut valid_temp_ids: Vec<String> = Vec::new();
+
+    for (idx, item) in raw_nodes.iter().take(10).enumerate() {
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if title.is_empty() {
+            continue;
+        }
+        let temp_id = item
+            .get("tempId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("tmp_{}", idx + 1));
+        if valid_temp_ids.contains(&temp_id) {
+            continue;
+        }
+        valid_temp_ids.push(temp_id.clone());
+
+        let track = match item.get("track").and_then(|v| v.as_str()) {
+            Some("engineering") => "engineering",
+            _ => "general",
+        };
+        let priority = match item.get("priority").and_then(|v| v.as_str()) {
+            Some("P0") => "P0",
+            Some("P1") => "P1",
+            Some("P3") => "P3",
+            _ => "P2",
+        };
+        let desc = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let quote = item
+            .get("quote")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let reuse = item
+            .get("reuseExistingNodeId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let owners: Vec<String> = item
+            .get("suggestedOwnerMemberIds")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let conf = item
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite())
+            .map(|n| n.clamp(0.1, 0.99))
+            .unwrap_or(0.85);
+
+        let mut obj = json!({
+            "op": "add_node",
+            "tempId": temp_id,
+            "title": title,
+            "description": desc,
+            "track": track,
+            "priority": priority,
+            "suggestedOwnerMemberIds": owners,
+        });
+        if let Some(q) = quote {
+            obj["quote"] = json!(q);
+        }
+        if let Some(r) = reuse {
+            obj["reuseExistingNodeId"] = json!(r);
+        }
+        ops.push(obj);
+        confs.push(conf);
+    }
+
+    if let Some(raw_edges) = parsed.get("edges").and_then(|v| v.as_array()) {
+        for edge in raw_edges.iter().take(14) {
+            if ops.len() >= 24 {
+                break;
+            }
+            let from_ref = edge.get("fromRef").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let to_ref = edge.get("toRef").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            if from_ref.is_empty() || to_ref.is_empty() || from_ref == to_ref {
+                continue;
+            }
+            let quote = edge
+                .get("quote")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let conf = edge
+                .get("confidence")
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.is_finite())
+                .map(|n| n.clamp(0.1, 0.99))
+                .unwrap_or(0.75);
+            let raw_kind = edge.get("kind").and_then(|v| v.as_str()).unwrap_or("related");
+            let kind = if raw_kind == "blocks" && quote.is_some() && conf >= 0.75 {
+                "blocks"
+            } else {
+                "related"
+            };
+            let reason = edge
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("语义依赖关系");
+            let mut obj = json!({
+                "op": "add_edge",
+                "fromRef": from_ref,
+                "toRef": to_ref,
+                "kind": kind,
+                "reason": reason,
+            });
+            if let Some(q) = quote {
+                obj["quote"] = json!(q);
+            }
+            ops.push(obj);
+            confs.push(conf);
+        }
+    }
+
+    if ops.is_empty() {
+        return Err("未能从文本中提取出有效交付物节点".into());
+    }
+    Ok((summary, ops, confs))
+}
+
+#[tauri::command]
+async fn parse_workflow_graph_tier1(
+    request_id: String,
+    source_text: String,
+    existing_nodes_json: String,
+    members_json: String,
+    api_base_url: String,
+    model: String,
+    api_key: Option<String>,
+) -> Result<ParsedGraphTier1Result, String> {
+    let effective_key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| load_secret_token_sync("tier1_api_key").ok().flatten());
+    let (clean_text, truncated, original_length, used_length) =
+        truncate_utf8_chars(source_text.trim(), 12_000);
+    if clean_text.is_empty() {
+        return Err("请输入需求或会议纪要文本".into());
+    }
+
+    let system_prompt = concat!(
+        "你是 Rossy 双轨项目工作流拆图器。按两步思考并只输出严格 JSON：\n",
+        "1) 提取 2–10 个交付物级节点（engineering=代码/接口/客户端，general=产品/设计/调研/运营/文案），已有相近节点优先填 reuseExistingNodeId；\n",
+        "2) 仅在原文存在明确先后依赖时输出 kind=\"blocks\" 且必须填原文片段 quote；不确定的关系一律输出 kind=\"related\"。\n",
+        "严格输出格式：{\"summary\":\"30字内摘要\",\"nodes\":[{\"tempId\":\"tmp_1\",\"title\":\"...\",\"description\":\"...\",\"track\":\"engineering|general\",\"priority\":\"P0|P1|P2|P3\",\"suggestedOwnerMemberIds\":[\"...\"],\"reuseExistingNodeId\":\"\",\"quote\":\"原文片段\",\"confidence\":0.88}],\"edges\":[{\"fromRef\":\"tmp_1或已有nodeId\",\"toRef\":\"tmp_2或已有nodeId\",\"kind\":\"blocks|related\",\"reason\":\"简短原因\",\"quote\":\"原文片段\",\"confidence\":0.88}]}"
+    );
+    let user_prompt = format!(
+        "团队成员（id/名字/职责）：\n{}\n\n已有节点（最多120个）：\n{}\n\n待拆解文本：\n{}",
+        members_json, existing_nodes_json, clean_text
+    );
+
+    let base_owned = api_base_url.clone();
+    let model_owned = model.clone();
+    let req_id_key = request_id.clone();
+
+    let handle = tauri::async_runtime::spawn(async move {
+        let messages = json!([
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]);
+        let mut last_err = String::from("JSON 解析失败");
+        for attempt in 0..2 {
+            let prompt_msgs = if attempt == 0 {
+                messages.clone()
+            } else {
+                json!([
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": format!("{}\n\n上次输出不是有效 JSON，请仅输出一个合法 JSON 对象，不要包含解释文字。", user_prompt) }
+                ])
+            };
+            let raw = post_chat_completion(
+                &base_owned,
+                &model_owned,
                 effective_key.as_deref(),
-            ) {
-                return llm_res;
+                prompt_msgs,
+                2400,
+                60,
+            )
+            .await?;
+            if let Some(parsed) = extract_json_object(&raw) {
+                match build_graph_ops_from_llm_json(&parsed) {
+                    Ok((summary, ops, per_op_confidence)) => {
+                        return Ok(ParsedGraphTier1Result {
+                            summary,
+                            ops,
+                            per_op_confidence,
+                            truncated,
+                            original_length,
+                            used_length,
+                            engine: format!("llm:{}", model_owned.trim()),
+                        });
+                    }
+                    Err(e) => last_err = e,
+                }
             }
         }
-        run_tier1_triage_heuristic(&request_text, &member_summary, &keywords)
-    })
+        Err(format!("模型返回格式解析失败（{}），建议改用离线切分或交给私人 Agent", last_err))
+    });
+
+    {
+        let abort_h = handle.inner().abort_handle();
+        let map = ACTIVE_LLM_ABORTS.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(req_id_key.clone(), Box::new(move || abort_h.abort()));
+        }
+    }
+
+    let joined = handle.await;
+    {
+        if let Some(map) = ACTIVE_LLM_ABORTS.get() {
+            if let Ok(mut guard) = map.lock() {
+                guard.remove(&req_id_key);
+            }
+        }
+    }
+
+    match joined {
+        Ok(res) => res,
+        Err(_) => Err("已取消本次语义拆图".into()),
+    }
+}
+
+#[tauri::command]
+fn cancel_workflow_graph_parse(request_id: String) -> bool {
+    if let Some(map) = ACTIVE_LLM_ABORTS.get() {
+        if let Ok(mut guard) = map.lock() {
+            if let Some(abort_fn) = guard.remove(&request_id) {
+                abort_fn();
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SemanticPredecessorItem {
+    node_id: String,
+    reason: String,
+    confidence: String,
+    score: f64,
+}
+
+#[tauri::command]
+async fn infer_semantic_predecessors_tier1(
+    draft_text: String,
+    candidate_nodes_json: String,
+    api_base_url: String,
+    model: String,
+    api_key: Option<String>,
+) -> Vec<SemanticPredecessorItem> {
+    let trimmed = draft_text.trim();
+    if trimmed.len() < 4 {
+        return Vec::new();
+    }
+    let effective_key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| load_secret_token_sync("tier1_api_key").ok().flatten());
+    let system_prompt = "你是 Rossy 工作流隐式前置依赖推断器。判断新节点在业务逻辑上是否必须等待候选节点中的某 1–2 个先完成。如果没有明确依赖请返回空数组。只输出严格 JSON：{\"suggestions\":[{\"nodeId\":\"...\",\"reason\":\"20字内中文原因\",\"score\":0.75}]}。";
+    let user_prompt = format!(
+        "候选节点（最多40个）：\n{}\n\n新建节点描述：\n{}",
+        candidate_nodes_json, trimmed
+    );
+    let Ok(raw) = post_chat_completion(
+        &api_base_url,
+        &model,
+        effective_key.as_deref(),
+        json!([
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]),
+        400,
+        10,
+    )
     .await
-    .unwrap_or_else(|_| Tier1TriageResult {
-        verdict: "unsure".into(),
-        confidence: 0.5,
-        reason: "初筛未完成，交由分工确认".into(),
-        engine: "local_fast_manifest".into(),
-    })
+    else {
+        return Vec::new();
+    };
+    let Some(parsed) = extract_json_object(&raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = parsed.get("suggestions").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .take(2)
+        .filter_map(|item| {
+            let node_id = item.get("nodeId").and_then(|v| v.as_str())?.trim().to_string();
+            if node_id.is_empty() {
+                return None;
+            }
+            let score = item
+                .get("score")
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.68)
+                .clamp(0.4, 0.95);
+            let reason = item
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("语义推断可能存在前置顺序")
+                .to_string();
+            Some(SemanticPredecessorItem {
+                node_id,
+                reason,
+                confidence: if score >= 0.8 { "high".into() } else { "medium".into() },
+                score,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1820,6 +2222,9 @@ pub fn run() {
             detect_github_cli,
             scan_local_github_prs,
             run_tier1_triage,
+            parse_workflow_graph_tier1,
+            cancel_workflow_graph_parse,
+            infer_semantic_predecessors_tier1,
             detect_execution_runners,
             start_agent_execution,
             cancel_agent_execution,

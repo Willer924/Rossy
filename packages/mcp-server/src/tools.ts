@@ -476,6 +476,130 @@ export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "rossy_get_graph_context",
+    description:
+      "Read a compact workflow graph digest (nodes, track, status, owners, dependsOn, relatedTo, groups, member manifests) before proposing graph changes. Strictly respects group_only visibility and truncates above 120 nodes.",
+    annotations: {
+      title: "Get Compact Graph Context",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        groupId: { type: "string" },
+        includeCompleted: { type: "boolean", default: false },
+        focusNodeId: {
+          type: "string",
+          description: "Optional node ID to return only the 2-hop neighborhood around it.",
+        },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_propose_graph_changes",
+    description:
+      "Propose a GraphChangeSet (new deliverable-level nodes, blocks/related edges, parent links, or edge removals) for human preview & per-op approval. Never mutates the live graph directly. Always call rossy_get_graph_context first to reuse existing nodes; include quote or grounding IDs for blocks edges or they will auto-downgrade to related.",
+    annotations: {
+      title: "Propose Workflow Graph Changes",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        summary: { type: "string", maxLength: 120 },
+        baseGraphVersion: { type: "integer" },
+        ops: {
+          type: "array",
+          minItems: 1,
+          maxItems: 24,
+          items: {
+            oneOf: [
+              {
+                type: "object",
+                properties: {
+                  op: { const: "add_node" },
+                  tempId: { type: "string" },
+                  title: { type: "string" },
+                  description: { type: "string" },
+                  track: { type: "string", enum: ["engineering", "general"] },
+                  priority: { type: "string", enum: ["P0", "P1", "P2", "P3"] },
+                  parentRef: { type: "string" },
+                  suggestedOwnerMemberIds: { type: "array", items: { type: "string" } },
+                  groupIds: { type: "array", items: { type: "string" } },
+                  reuseExistingNodeId: { type: "string" },
+                  rationale: { type: "string" },
+                  quote: { type: "string" },
+                },
+                required: ["op", "tempId", "title", "track"],
+                additionalProperties: false,
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "add_edge" },
+                  fromRef: { type: "string" },
+                  toRef: { type: "string" },
+                  kind: { type: "string", enum: ["blocks", "related"] },
+                  reason: { type: "string" },
+                  quote: { type: "string" },
+                },
+                required: ["op", "fromRef", "toRef", "kind", "reason"],
+                additionalProperties: false,
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "link_parent" },
+                  childRef: { type: "string" },
+                  parentRef: { type: "string" },
+                  reason: { type: "string" },
+                },
+                required: ["op", "childRef", "parentRef"],
+                additionalProperties: false,
+              },
+              {
+                type: "object",
+                properties: {
+                  op: { const: "remove_edge" },
+                  fromNodeId: { type: "string" },
+                  toNodeId: { type: "string" },
+                  kind: { type: "string", enum: ["blocks", "related"] },
+                  reason: { type: "string" },
+                },
+                required: ["op", "fromNodeId", "toNodeId", "kind", "reason"],
+                additionalProperties: false,
+              },
+            ],
+          },
+        },
+        perOpConfidence: {
+          type: "array",
+          items: { type: "number", minimum: 0, maximum: 1 },
+        },
+        groundedInEventIds: { type: "array", items: { type: "string" } },
+        groundedInArtifactIds: { type: "array", items: { type: "string" } },
+        planFromDocument: {
+          type: "boolean",
+          default: false,
+          description: "Set true when invoked via rossy_plan_from_document workflow.",
+        },
+        idempotencyKey: { type: "string" },
+      },
+      required: ["projectId", "summary", "ops", "perOpConfidence"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export const ROSSY_MCP_RESOURCES: McpResourceDefinition[] = [
@@ -545,6 +669,23 @@ export const ROSSY_MCP_PROMPTS: McpPromptDefinition[] = [
       {
         name: "projectId",
         description: "Optional target project ID.",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "rossy_plan_from_document",
+    description:
+      "Read an existing project graph plus a PRD/meeting note and submit a dual-track GraphChangeSet proposal for human confirmation.",
+    arguments: [
+      {
+        name: "projectId",
+        description: "Target Rossy project ID.",
+        required: true,
+      },
+      {
+        name: "documentHint",
+        description: "Optional document path, title, or feature topic.",
         required: false,
       },
     ],

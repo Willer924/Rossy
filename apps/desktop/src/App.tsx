@@ -33,6 +33,7 @@ import {
   setActiveProfileId,
 } from "./authStorage";
 import { AuthScreen } from "./components/AuthScreen";
+import { GraphChangeSetReviewPanel } from "./components/GraphChangeSetReviewPanel";
 import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
@@ -48,6 +49,8 @@ import { setIdentityOrder } from "./tokens";
 import type {
   DeviceSettingsV2,
   EnrichedWorkNode,
+  GraphChangeSet,
+  GraphOpOverride,
   GroupColor,
   PriorityLevel,
   Project,
@@ -180,6 +183,13 @@ export function App() {
   const [pendingDeleteNode, setPendingDeleteNode] = useState<EnrichedWorkNode | null>(null);
   const [deletingNode, setDeletingNode] = useState(false);
   const [focusComposerNonce, setFocusComposerNonce] = useState(0);
+
+  // GraphChangeSet ghost preview & review panel state
+  const [reviewingChangeSetId, setReviewingChangeSetId] = useState<string | null>(null);
+  const reviewingChangeSetIdRef = useRef<string | null>(null);
+  reviewingChangeSetIdRef.current = reviewingChangeSetId;
+  const [fetchedReviewChangeSet, setFetchedReviewChangeSet] = useState<GraphChangeSet | null>(null);
+  const [reviewOverrides, setReviewOverrides] = useState<Record<number, GraphOpOverride>>({});
 
   // In-app Navigation History Stack (supports ⌘←/⌘→, ⌘[/⌘], mouse side buttons, and macOS non-canvas swipe)
   const [navHistory, setNavHistory] = useState<NavHistoryState>(() =>
@@ -403,6 +413,9 @@ export function App() {
     setActiveProjectId("");
     setSnapshot(null);
     setSelectedNodeId(null);
+    setReviewingChangeSetId(null);
+    setFetchedReviewChangeSet(null);
+    setReviewOverrides({});
     setFilter(INITIAL_FILTER);
     setPendingDeleteNode(null);
     setShowNewNodeModal(false);
@@ -555,6 +568,42 @@ export function App() {
     setShowNewNodeModal(true);
   }, []);
 
+  const handleOpenChangeSetReview = useCallback(
+    (changeSetId: string) => {
+      setActiveTab("workflow");
+      setWorkflowViewMode("map");
+      setSelectedNodeId(null);
+      setReviewOverrides({});
+      setReviewingChangeSetId(changeSetId);
+      setInspectorCollapsed(false);
+      const local = snapshotRef.current?.pendingGraphChangeSets?.find((c) => c.id === changeSetId);
+      if (local) {
+        setFetchedReviewChangeSet(local);
+      } else {
+        void rossyApi
+          .getGraphChangeSet(changeSetId)
+          .then((res) => setFetchedReviewChangeSet(res.changeSet))
+          .catch(() => {});
+      }
+    },
+    [],
+  );
+
+  const handleCloseChangeSetReview = useCallback(() => {
+    setReviewingChangeSetId(null);
+    setFetchedReviewChangeSet(null);
+    setReviewOverrides({});
+  }, []);
+
+  const handleFlagWrongEdge = useCallback(
+    async (nodeId: string, depNodeId: string) => {
+      await rossyApi.flagWrongEdge(nodeId, depNodeId, "画布中标记该依赖不准确");
+      showToast("已将该连线降级为软关联参考，并记录反馈");
+      void loadProjectsAndSnapshot();
+    },
+    [loadProjectsAndSnapshot, showToast],
+  );
+
   useEffect(() => {
     if (!activeProfile || activeProfile.expired) return;
     void loadProjectsAndSnapshot(undefined, activeProfile.memberId);
@@ -659,6 +708,11 @@ export function App() {
       }
       if (hasOpenModal) return;
       if (inEditable) return;
+      if (e.key === "Escape" && reviewingChangeSetId) {
+        e.preventDefault();
+        handleCloseChangeSetReview();
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const k = e.key.toLowerCase();
@@ -690,7 +744,15 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasBlockingDialog, hasOpenModal, activeGroupId, handleNavBack, handleNavForward]);
+  }, [
+    hasBlockingDialog,
+    hasOpenModal,
+    activeGroupId,
+    reviewingChangeSetId,
+    handleCloseChangeSetReview,
+    handleNavBack,
+    handleNavForward,
+  ]);
 
   // Realtime SSE + Zero-Touch Silent Tier-1 Triage Daemon + Notification Preferences
   const [sseEpoch, setSseEpoch] = useState(0);
@@ -853,6 +915,21 @@ export function App() {
           const branch = typeof data.branch === "string" ? data.branch : "";
           pendingConflictNotify = true;
           if (!pendingConflictBranch && branch) pendingConflictBranch = branch;
+        } else if (
+          eventType === "graph_changeset.created" ||
+          eventType === "graph_changeset.awaiting_you"
+        ) {
+          const proposerId =
+            typeof data.proposedBy === "string"
+              ? data.proposedBy
+              : typeof data.proposedByMemberId === "string"
+                ? data.proposedByMemberId
+                : "";
+          const csId = typeof data.changeSetId === "string" ? data.changeSetId : "";
+          const isAlreadyOpen = Boolean(csId && reviewingChangeSetIdRef.current === csId);
+          if (!isAlreadyOpen && (proposerId !== memberId || eventType === "graph_changeset.awaiting_you")) {
+            showToast("收到建图提案待确认，可在画布预览落图");
+          }
         }
       },
       {
@@ -964,6 +1041,9 @@ export function App() {
   const handleSelectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
     if (nodeId !== null) {
+      setReviewingChangeSetId(null);
+      setFetchedReviewChangeSet(null);
+      setReviewOverrides({});
       setInspectorCollapsed(false);
     }
   }, []);
@@ -1136,6 +1216,17 @@ export function App() {
   );
 
   const selectedNode = snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
+  const activeReviewChangeSet: GraphChangeSet | null = useMemo(() => {
+    if (!reviewingChangeSetId) return null;
+    const fromSnap = snapshot?.pendingGraphChangeSets?.find(
+      (cs) => cs.id === reviewingChangeSetId,
+    );
+    if (fromSnap) return fromSnap;
+    if (fetchedReviewChangeSet?.id === reviewingChangeSetId) {
+      return fetchedReviewChangeSet;
+    }
+    return null;
+  }, [reviewingChangeSetId, snapshot?.pendingGraphChangeSets, fetchedReviewChangeSet]);
   const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
   const avatarChar = (currentMember?.displayName ?? activeProfile?.displayName ?? "R").slice(-1);
 
@@ -1205,12 +1296,11 @@ export function App() {
   const inputCls =
     "w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink";
 
-  // Should Right Inspector be visible right now?
-  // Always available across all 3 views: on Inbox/Worktrees, shows when a node is selected!
+  // Should Right Inspector (or GraphChangeSet Review Panel) be visible right now?
   const showRightInspectorPanel =
     Boolean(snapshot) &&
     !inspectorCollapsed &&
-    (activeTab === "workflow" || Boolean(selectedNode));
+    (activeTab === "workflow" || Boolean(selectedNode) || Boolean(activeReviewChangeSet));
 
   // Visible active filter chips (zero hidden filter state!)
   const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
@@ -1307,6 +1397,7 @@ export function App() {
               value={activeProjectId}
               onChange={(e) => {
                 setSelectedNodeId(null);
+                handleCloseChangeSetReview();
                 setFilter(INITIAL_FILTER);
                 const freshNav = createNavHistory({
                   tab: activeTab,
@@ -1981,6 +2072,10 @@ export function App() {
                     onFocusNodeComposer={handleFocusNodeComposer}
                     isVisible={activeTab === "workflow" && workflowViewMode === "map"}
                     hasOpenModal={hasOpenModal}
+                    reviewingChangeSet={activeReviewChangeSet}
+                    reviewOverrides={reviewOverrides}
+                    onOpenChangeSetReview={handleOpenChangeSetReview}
+                    onFlagWrongEdge={handleFlagWrongEdge}
                   />
                 ) : (
                   <MultiFacetSearchView
@@ -2007,6 +2102,7 @@ export function App() {
                     onMarkItemRead={handleMarkItemRead}
                     onToggleItemRead={handleToggleItemRead}
                     onSelectNode={handleSelectNode}
+                    onOpenChangeSetReview={handleOpenChangeSetReview}
                     onRefresh={refreshWorkspace}
                     onToast={showToast}
                   />
@@ -2049,38 +2145,86 @@ export function App() {
                 className={
                   isDrawerInspector
                     ? "fixed bottom-0 right-0 top-0 z-40 w-[392px] max-w-[92vw] overflow-hidden shadow-modal"
-                    : "w-[392px] shrink-0 overflow-hidden"
+                    : activeReviewChangeSet
+                      ? "w-[360px] shrink-0 overflow-hidden"
+                      : "w-[392px] shrink-0 overflow-hidden"
                 }
               >
-                <RightInspector
-                  key={`${snapshot.project.id}:${selectedNodeId ?? (activeGroupId ? `group:${activeGroupId}` : "overview")}`}
-                  snapshot={snapshot}
-                  node={selectedNode}
-                  activeGroupId={activeTab === "workflow" ? activeGroupId : null}
-                  currentMemberId={currentMemberId}
-                  isExplicitDemoTools={initialQuery.demoTools}
-                  expandAllSubNodes={expandAllSubNodes}
-                  deviceSettings={deviceSettings}
-                  onUpdateDeviceSettings={handleUpdateDeviceSettings}
-                  onSelectNode={handleSelectNode}
-                  onSelectGroup={handleSelectGroup}
-                  onLocateOnCanvas={
-                    activeTab !== "workflow" || workflowViewMode !== "map"
-                      ? (nid) => {
-                          setActiveTab("workflow");
-                          setWorkflowViewMode("map");
-                          handleSelectNode(nid);
-                        }
-                      : undefined
-                  }
-                  onOpenSettingsGroups={() => setSettingsSection("groups")}
-                  onCollapse={() => setInspectorCollapsed(true)}
-                  onRefresh={refreshWorkspace}
-                  onOpenFollowUpModal={handleOpenFollowUpModal}
-                  onRequestDeleteNode={setPendingDeleteNode}
-                  focusComposerNonce={focusComposerNonce}
-                  onToast={showToast}
-                />
+                {activeReviewChangeSet ? (
+                  <GraphChangeSetReviewPanel
+                    changeSet={activeReviewChangeSet}
+                    snapshot={snapshot}
+                    currentMemberId={currentMemberId}
+                    overrides={reviewOverrides}
+                    onOverridesChange={setReviewOverrides}
+                    onClose={handleCloseChangeSetReview}
+                    onApplied={(result) => {
+                      handleCloseChangeSetReview();
+                      refreshWorkspace();
+                      const summaryMsg =
+                        result.awaitingCount > 0
+                          ? `已落图 ${result.createdCount} 项，另有 ${result.awaitingCount} 项等待其他负责人确认`
+                          : result.createdCount > 0
+                            ? `已落图（新增 ${result.createdCount} 个节点）`
+                            : "已应用建图变更";
+                      if (result.batchId) {
+                        const batchId = result.batchId;
+                        showToast(summaryMsg, {
+                          label: "撤销",
+                          onUndo: async () => {
+                            try {
+                              await rossyApi.revertGraphChangeSet(result.changeSetId, {
+                                batchId,
+                                mode: "full",
+                              });
+                              showToast("已撤回本次建图落图");
+                              refreshWorkspace();
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : "撤回失败");
+                            }
+                          },
+                        });
+                      } else {
+                        showToast(summaryMsg);
+                      }
+                    }}
+                    onRejected={() => {
+                      handleCloseChangeSetReview();
+                      refreshWorkspace();
+                    }}
+                    onToast={showToast}
+                  />
+                ) : (
+                  <RightInspector
+                    key={`${snapshot.project.id}:${selectedNodeId ?? (activeGroupId ? `group:${activeGroupId}` : "overview")}`}
+                    snapshot={snapshot}
+                    node={selectedNode}
+                    activeGroupId={activeTab === "workflow" ? activeGroupId : null}
+                    currentMemberId={currentMemberId}
+                    isExplicitDemoTools={initialQuery.demoTools}
+                    expandAllSubNodes={expandAllSubNodes}
+                    deviceSettings={deviceSettings}
+                    onUpdateDeviceSettings={handleUpdateDeviceSettings}
+                    onSelectNode={handleSelectNode}
+                    onSelectGroup={handleSelectGroup}
+                    onLocateOnCanvas={
+                      activeTab !== "workflow" || workflowViewMode !== "map"
+                        ? (nid) => {
+                            setActiveTab("workflow");
+                            setWorkflowViewMode("map");
+                            handleSelectNode(nid);
+                          }
+                        : undefined
+                    }
+                    onOpenSettingsGroups={() => setSettingsSection("groups")}
+                    onCollapse={() => setInspectorCollapsed(true)}
+                    onRefresh={refreshWorkspace}
+                    onOpenFollowUpModal={handleOpenFollowUpModal}
+                    onRequestDeleteNode={setPendingDeleteNode}
+                    focusComposerNonce={focusComposerNonce}
+                    onToast={showToast}
+                  />
+                )}
               </div>
             </>
           )}
@@ -2133,10 +2277,15 @@ export function App() {
           snapshot={snapshot}
           currentMemberId={currentMemberId}
           activeGroupId={activeGroupId}
+          deviceSettings={deviceSettings}
           onClose={handleCloseNewNodeModal}
           onCreated={(nid) => {
             refreshWorkspace();
             if (nid) handleSelectNode(nid);
+          }}
+          onGraphChangeSetProposed={(csId) => {
+            refreshWorkspace();
+            handleOpenChangeSetReview(csId);
           }}
           onToast={showToast}
         />
@@ -2326,7 +2475,11 @@ export function App() {
       )}
 
       {/* Bottom-right Toast Stack with Undo support */}
-      <ToastStack items={toasts} onDismiss={dismissToast} />
+      <ToastStack
+        items={toasts}
+        onDismiss={dismissToast}
+        liftForFooter={Boolean(activeReviewChangeSet)}
+      />
     </div>
   );
 }

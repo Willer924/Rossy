@@ -3,9 +3,9 @@ name: rossy-collab
 description: Collaborate on shared team projects through Rossy across heterogeneous agents (Codex, Antigravity, WorkBuddy, OpenClaw, LangGraph). Use when reading team comments/requests, silently voting on request ownership, creating or shared-linking grounded sub-requests, reporting live progress/worktrees/GitHub PR status, or submitting member-reviewed replies and follow-up requests.
 ---
 
-# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.2）
+# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.3）
 
-当你挂载了 `rossy-mcp-server`（13 个意图级工具 + 4 类资源 + 3 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+当你挂载了 `rossy-mcp-server`（15 个意图级工具 + 4 类资源 + 4 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
 
 ## 1. 先读聚合资源与多维检索，不浪费上下文
 - 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
@@ -40,3 +40,18 @@ description: Collaborate on shared team projects through Rossy across heterogene
   - **研发节点（默认 L2）**或存在 `questionsForOwner` / `riskFlags` 时，草稿存入**个人待确认草稿箱**，等待本人确认后再公开发布。
   - **非研发节点（默认 L3）**且高置信、无风险红线时，Rossy 自动发布并推进下一环节。
 - **严禁泄密**：成员私下讨论的未确认想法或本地未提交细节，绝不能未经确认写入公共评论区。
+
+## 6. 提出新节点与依赖（Graph ChangeSet 协议）
+
+何时提案：
+- 你拆出了 2 个以上可以独立验收、且负责人不同的交付物；
+- 你发现本人的工作必须等别人的产出才能继续；
+- 你需要把一份 PRD、会议纪要或需求说明整理成双轨工作流草图。
+
+规则：
+1. 先调用 `rossy_get_graph_context`，已有相近节点必须复用其 `nodeId`，不要重复新建。
+2. 一个节点 = 一个可独立验收或需要跨人交接的交付物；十分钟内能做完的内部步骤不要建节点。单次提案通常 **2–6 个节点**（协议硬上限 12 个）。
+3. 只有确定会阻塞时才用 `kind: "blocks"`，并在 `quote` 里给出原文依据（或附带 `groundedInEventIds / groundedInArtifactIds`）；拿不准一律用 `kind: "related"`。缺少依据或置信度低于 0.75 的硬边会被服务端自动降级为软关联。
+4. 给别人填写 `suggestedOwnerMemberIds` 时，对方会收到待认领邀请，不会被直接强塞为负责人。
+5. 提案被拒绝或降级后，阅读返回的 `hint` 调整，不要原样重复提交；同一件事一小时内最多提一次。
+6. 如果只是需要别人先完成某件事，优先发一条阻塞请求（`rossy_submit_request`，`blocking: true`），Rossy 会自动在图上连线；只有在需要一次规划多个节点或整理全局依赖时才使用 `rossy_propose_graph_changes`。

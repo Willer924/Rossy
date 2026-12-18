@@ -840,6 +840,9 @@ export function createRossyHttpServer(
             ? { defaultTrack: body.defaultTrack as ProjectTrack }
             : {}),
           ...(typeof body.maxAutoHops === "number" ? { maxAutoHops: body.maxAutoHops } : {}),
+          ...(typeof body.autoGraphFromBlockingRequest === "boolean"
+            ? { autoGraphFromBlockingRequest: body.autoGraphFromBlockingRequest }
+            : {}),
         });
         reply(200, { project });
         return;
@@ -910,6 +913,127 @@ export function createRossyHttpServer(
           service.shouldEnforceVisibility(auth) ? auth.memberId : undefined,
         );
         reply(200, { matches });
+        return;
+      }
+
+      const projGraphCsMatch = /^\/api\/v1\/projects\/([^/]+)\/graph-changesets$/.exec(path);
+      if (projGraphCsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(projGraphCsMatch[1]!);
+        if (method === "GET") {
+          const statusParam = url.searchParams.get("status");
+          const statuses = statusParam
+            ? (statusParam
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean) as Array<
+                "pending" | "partially_applied" | "applied" | "rejected" | "stale" | "reverted"
+              >)
+            : undefined;
+          const mineOnly = url.searchParams.get("mine") === "1" || url.searchParams.get("mine") === "true";
+          const changeSets = service.listGraphChangeSetsForViewer(auth, projectId, {
+            ...(statuses ? { statuses } : {}),
+            mineOnly,
+          });
+          reply(200, { changeSets });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const result = service.proposeGraphChangeSet(auth, {
+            projectId,
+            source:
+              body.source === "agent_proposal" ||
+              body.source === "request_rule" ||
+              body.source === "doc_plan_agent" ||
+              body.source === "doc_plan_local"
+                ? body.source
+                : "doc_plan_local",
+            summary: String(body.summary ?? ""),
+            ops: Array.isArray(body.ops) ? (body.ops as never[]) : [],
+            perOpConfidence: Array.isArray(body.perOpConfidence)
+              ? body.perOpConfidence.map(Number)
+              : [],
+            ...(Array.isArray(body.groundedInEventIds)
+              ? { groundedInEventIds: body.groundedInEventIds.map(String) }
+              : {}),
+            ...(Array.isArray(body.groundedInArtifactIds)
+              ? { groundedInArtifactIds: body.groundedInArtifactIds.map(String) }
+              : {}),
+            ...(typeof body.baseGraphVersion === "number"
+              ? { baseGraphVersion: body.baseGraphVersion }
+              : {}),
+            ...(typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+              ? { idempotencyKey: body.idempotencyKey.trim() }
+              : {}),
+          });
+          reply(201, result);
+          return;
+        }
+      }
+
+      const graphMetricsMatch = /^\/api\/v1\/projects\/([^/]+)\/graph-metrics$/.exec(path);
+      if (method === "GET" && graphMetricsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(graphMetricsMatch[1]!);
+        const days = Number(url.searchParams.get("days") ?? 28);
+        const metrics = service.getGraphMetrics(auth, projectId, Number.isFinite(days) ? days : 28);
+        reply(200, metrics);
+        return;
+      }
+
+      const getGraphCsMatch = /^\/api\/v1\/graph-changesets\/([^/]+)$/.exec(path);
+      if (method === "GET" && getGraphCsMatch) {
+        const auth = resolveAuth(req, service);
+        const csId = decodeURIComponent(getGraphCsMatch[1]!);
+        const changeSet = service.getGraphChangeSetForViewer(auth, csId);
+        reply(200, { changeSet });
+        return;
+      }
+
+      const applyGraphCsMatch = /^\/api\/v1\/graph-changesets\/([^/]+)\/apply$/.exec(path);
+      if (method === "POST" && applyGraphCsMatch) {
+        const auth = resolveAuth(req, service);
+        const csId = decodeURIComponent(applyGraphCsMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = service.applyGraphChangeSet(auth, csId, {
+          ...(Array.isArray(body.acceptedOpIndexes)
+            ? { acceptedOpIndexes: body.acceptedOpIndexes.map(Number) }
+            : {}),
+          ...(body.opOverrides && typeof body.opOverrides === "object"
+            ? { opOverrides: body.opOverrides as Record<number, Record<string, unknown>> }
+            : {}),
+          ...(typeof body.acknowledgeNewWarnings === "boolean"
+            ? { acknowledgeNewWarnings: body.acknowledgeNewWarnings }
+            : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const rejectGraphCsMatch = /^\/api\/v1\/graph-changesets\/([^/]+)\/reject$/.exec(path);
+      if (method === "POST" && rejectGraphCsMatch) {
+        const auth = resolveAuth(req, service);
+        const csId = decodeURIComponent(rejectGraphCsMatch[1]!);
+        const body = await readJsonBody(req);
+        const changeSet = service.rejectGraphChangeSet(auth, csId, {
+          ...(Array.isArray(body.opIndexes) ? { opIndexes: body.opIndexes.map(Number) } : {}),
+          ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+        });
+        reply(200, { changeSet });
+        return;
+      }
+
+      const revertGraphCsMatch = /^\/api\/v1\/graph-changesets\/([^/]+)\/revert$/.exec(path);
+      if (method === "POST" && revertGraphCsMatch) {
+        const auth = resolveAuth(req, service);
+        const csId = decodeURIComponent(revertGraphCsMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = service.revertGraphChangeSet(auth, csId, {
+          ...(typeof body.batchId === "string" && body.batchId ? { batchId: body.batchId } : {}),
+          ...(body.mode === "partial" || body.mode === "full" ? { mode: body.mode } : {}),
+        });
+        reply(200, result);
         return;
       }
 
@@ -1248,7 +1372,23 @@ export function createRossyHttpServer(
           return;
         }
         service.assertCanAccessNode(auth, depNodeId);
-        const node = service.addNodeDependency(nodeId, depNodeId);
+        const node = service.addNodeDependency(nodeId, depNodeId, auth.memberId);
+        reply(200, { node });
+        return;
+      }
+
+      const flagDepMatch = /^\/api\/v1\/nodes\/([^/]+)\/dependencies\/([^/]+)\/flag$/.exec(path);
+      if (method === "POST" && flagDepMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(flagDepMatch[1]!);
+        const depNodeId = decodeURIComponent(flagDepMatch[2]!);
+        const body = await readJsonBody(req);
+        const node = service.flagWrongEdge(
+          auth,
+          nodeId,
+          depNodeId,
+          typeof body.reason === "string" ? body.reason : undefined,
+        );
         reply(200, { node });
         return;
       }
@@ -1259,7 +1399,41 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(delDepMatch[1]!);
         const depNodeId = decodeURIComponent(delDepMatch[2]!);
         service.assertCanAccessNode(auth, nodeId);
-        const node = service.removeNodeDependency(nodeId, depNodeId);
+        const node = service.removeNodeDependency(nodeId, depNodeId, auth.memberId);
+        reply(200, { node });
+        return;
+      }
+
+      const addRelatedMatch = /^\/api\/v1\/nodes\/([^/]+)\/related$/.exec(path);
+      if (method === "POST" && addRelatedMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(addRelatedMatch[1]!);
+        const body = await readJsonBody(req);
+        const relatedNodeId = String(body.relatedNodeId ?? "");
+        if (!relatedNodeId) {
+          reply(400, { error: "relatedNodeId is required" });
+          return;
+        }
+        const node = service.addNodeRelated(auth, nodeId, relatedNodeId);
+        reply(200, { node });
+        return;
+      }
+
+      const delRelatedMatch = /^\/api\/v1\/nodes\/([^/]+)\/related\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && delRelatedMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(delRelatedMatch[1]!);
+        const relatedNodeId = decodeURIComponent(delRelatedMatch[2]!);
+        const node = service.removeNodeRelated(auth, nodeId, relatedNodeId);
+        reply(200, { node });
+        return;
+      }
+
+      const declinePendingMatch = /^\/api\/v1\/nodes\/([^/]+)\/pending-owner\/decline$/.exec(path);
+      if (method === "POST" && declinePendingMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(declinePendingMatch[1]!);
+        const node = service.declinePendingOwner(auth, nodeId);
         reply(200, { node });
         return;
       }
@@ -1905,6 +2079,8 @@ export function createRossyHttpServer(
           ? (err as { statusCode: number }).statusCode
           : 400;
       const similarMatches = (err as { similarMatches?: unknown }).similarMatches;
+      const errCode = (err as { code?: string }).code;
+      const errDetails = (err as { details?: unknown }).details;
       if (res.headersSent) {
         // e.g. an SSE stream already started; nothing sensible can be sent anymore.
         res.end();
@@ -1921,6 +2097,8 @@ export function createRossyHttpServer(
       }
       reply(status, {
         error: err instanceof Error ? err.message : String(err),
+        ...(errCode ? { code: errCode } : {}),
+        ...(errDetails !== undefined ? { details: errDetails } : {}),
         ...(similarMatches ? { similarMatches } : {}),
       });
     }

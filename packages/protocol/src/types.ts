@@ -77,6 +77,7 @@ export type AgentScope =
   | "triage"
   | "write_progress"
   | "write_collab"
+  | "write_graph"
   | "owner_private";
 
 export const DEFAULT_AGENT_SCOPES: AgentScope[] = [
@@ -84,8 +85,11 @@ export const DEFAULT_AGENT_SCOPES: AgentScope[] = [
   "triage",
   "write_progress",
   "write_collab",
+  "write_graph",
   "owner_private",
 ];
+
+export const ALL_AGENT_SCOPES: AgentScope[] = [...DEFAULT_AGENT_SCOPES];
 
 export type InferredNodeStatus =
   | "blocked"
@@ -140,6 +144,10 @@ export interface Project {
   adminMemberIds?: string[];
   /** When non-empty, restricts project access to these members (+ workspace admins). */
   memberIds?: string[];
+  /** Structural graph version, incremented automatically by store on topology changes. */
+  graphVersion?: number;
+  /** Whether human-approved cross-member blocking requests auto-link or materialize upstream nodes (default true). */
+  autoGraphFromBlockingRequest?: boolean;
   createdAt: string;
 }
 
@@ -165,7 +173,15 @@ export interface WorkNode {
   /** Source thread item / event IDs justifying agent-created sub-nodes (anti-hallucination grounding). */
   groundedInEventIds?: string[];
   dependsOn: string[];
+  /** Soft non-blocking related node IDs (visual hint only, NEVER affects derived blocked status). */
+  relatedTo?: string[];
   ownerMemberIds: string[];
+  /** Suggested owners awaiting individual claim; moved into ownerMemberIds once claimed. */
+  pendingOwnerMemberIds?: string[];
+  /** Optional origin request ID when materialized by Scheme B (blocking request rule). */
+  originRequestId?: string;
+  /** Optional changeset ID that created this node (for revert conflict inspection & metrics). */
+  createdByChangeSetId?: string;
   /** Collaborative peer groups this node belongs to (Group belongs to Node, not stamped onto all cards of a person). */
   groupIds?: string[];
   /** Optional light visibility restriction: project-wide (default) or only group peers + admins. */
@@ -464,7 +480,233 @@ export type RossyWebhookEventType =
   | "worktree.conflict_detected"
   | "github.pr_synced"
   | "run.started"
-  | "run.finished";
+  | "run.finished"
+  | "graph_changeset.created"
+  | "graph_changeset.applied";
+
+export type GraphEdgeKind = "blocks" | "related";
+
+export type EdgeOriginType = "manual" | "changeset" | "request_rule";
+
+export interface EdgeOriginRecord {
+  id?: string;
+  projectId: string;
+  /** Downstream node ID (holds dependsOn / relatedTo). */
+  nodeId: string;
+  /** Upstream / related target node ID. */
+  depNodeId: string;
+  kind: GraphEdgeKind;
+  originType: EdgeOriginType;
+  changeSetId?: string;
+  originRequestId?: string;
+  createdByMemberId: string;
+  createdAt: string;
+}
+
+export type GraphOp =
+  | {
+      op: "add_node";
+      tempId: string;
+      title: string;
+      description?: string;
+      track: ProjectTrack;
+      priority?: PriorityLevel;
+      parentRef?: string;
+      suggestedOwnerMemberIds?: string[];
+      groupIds?: string[];
+      reuseExistingNodeId?: string;
+      rationale?: string;
+      quote?: string;
+    }
+  | {
+      op: "add_edge";
+      /** Upstream predecessor ref (existing nodeId or same-changeset tempId). */
+      fromRef: string;
+      /** Downstream dependent ref (toRef.dependsOn includes fromRef). */
+      toRef: string;
+      kind: GraphEdgeKind;
+      reason: string;
+      quote?: string;
+    }
+  | {
+      op: "link_parent";
+      childRef: string;
+      parentRef: string;
+      reason?: string;
+    }
+  | {
+      op: "remove_edge";
+      fromNodeId: string;
+      toNodeId: string;
+      kind: GraphEdgeKind;
+      reason: string;
+    };
+
+export interface GraphOpOverride {
+  title?: string;
+  description?: string;
+  track?: ProjectTrack;
+  priority?: PriorityLevel;
+  reuseExistingNodeId?: string | null;
+  suggestedOwnerMemberIds?: string[];
+  /** Strictly one-way downgrade only: blocks -> related. */
+  kind?: "related";
+}
+
+export type GraphChangeSetSource =
+  | "agent_proposal"
+  | "request_rule"
+  | "doc_plan_agent"
+  | "doc_plan_local";
+
+export type GraphChangeSetStatus =
+  | "pending"
+  | "partially_applied"
+  | "applied"
+  | "rejected"
+  | "stale"
+  | "reverted";
+
+export type GraphOpState =
+  | "pending"
+  | "awaiting_others"
+  | "applied"
+  | "rejected"
+  | "invalid"
+  | "reverted";
+
+export interface GraphOpValidationIssue {
+  opIndex: number;
+  severity: "error" | "warn";
+  code:
+    | "duplicate_node"
+    | "cycle_detected"
+    | "missing_ref"
+    | "depth_exceeded"
+    | "fanout_exceeded"
+    | "missing_grounding"
+    | "self_edge"
+    | "edge_exists"
+    | "downgraded_to_related"
+    | "new_since_proposal";
+  message: string;
+  suggestedExistingNodeId?: string;
+  suggestedExistingTitle?: string;
+}
+
+export interface GraphOpApproval {
+  opIndex: number;
+  /** Every group must be satisfied; any member in a group (or project/workspace admin) satisfies that group. */
+  requiredApproverGroups: string[][];
+  satisfiedGroupIndexes: number[];
+}
+
+export interface GraphChangeSetUndoRecord {
+  createdNodeIds: string[];
+  addedBlocksEdges: Array<{ nodeId: string; depNodeId: string }>;
+  addedRelatedEdges: Array<{ nodeId: string; relatedNodeId: string }>;
+  removedBlocksEdges: Array<{ nodeId: string; depNodeId: string }>;
+  removedRelatedEdges: Array<{ nodeId: string; relatedNodeId: string }>;
+  addedParentLinks: Array<{ childId: string; parentId: string; wasPrimary: boolean }>;
+  removedEdgeOrigins: EdgeOriginRecord[];
+}
+
+export interface GraphApplyBatch {
+  batchId: string;
+  actorMemberId: string;
+  opIndexes: number[];
+  editedOpIndexes: number[];
+  idMap: Record<string, string>;
+  undoRecord: GraphChangeSetUndoRecord;
+  appliedAt: string;
+  revertedAt?: string;
+  revertedByMemberId?: string;
+}
+
+export interface GraphChangeSet {
+  id: string;
+  projectId: string;
+  source: GraphChangeSetSource;
+  summary: string;
+  proposedByMemberId: string;
+  proposedByAgentId?: string;
+  originRequestId?: string;
+  idempotencyKey?: string;
+  ops: GraphOp[];
+  perOpConfidence: number[];
+  opStates: GraphOpState[];
+  approvals: GraphOpApproval[];
+  groundedInEventIds: string[];
+  groundedInArtifactIds: string[];
+  reviewerMemberIds: string[];
+  validationIssues: GraphOpValidationIssue[];
+  status: GraphChangeSetStatus;
+  baseGraphVersion: number;
+  batches: GraphApplyBatch[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type GraphMetricEventType =
+  | "proposed"
+  | "applied"
+  | "partially_applied"
+  | "rejected"
+  | "reverted"
+  | "request_rule_auto_applied"
+  | "request_rule_downgraded"
+  | "edge_flagged_wrong"
+  | "pending_owner_claimed"
+  | "pending_owner_declined"
+  | "stale";
+
+export interface GraphMetricEvent {
+  id: string;
+  projectId: string;
+  changeSetId?: string;
+  source?: string;
+  event: GraphMetricEventType;
+  opCount: number;
+  editedOpCount: number;
+  actorMemberId?: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface GraphMetricsSummary {
+  days: number;
+  bySource: Record<
+    string,
+    {
+      proposedOps: number;
+      appliedOps: number;
+      appliedUnedited: number;
+      rejectedOps: number;
+      revertedOps: number;
+      autoApplied?: number;
+      downgraded?: number;
+      flaggedWrong?: number;
+    }
+  >;
+  autoShareOfNewNodes: number;
+  autoShareOfNewEdges: number;
+  autoCreatedNodesPerWeek: number;
+  crossTrackEdges: { blocks: number; related: number };
+  pendingOwner: {
+    claimed: number;
+    declined: number;
+    medianHoursToClaim: number | null;
+  };
+  recentFlaggedWrong: Array<{
+    id: string;
+    nodeId?: string;
+    depNodeId?: string;
+    originType?: string;
+    reason?: string;
+    actorMemberId?: string;
+    createdAt: string;
+  }>;
+}
 
 export interface RossyWebhookEvent<TPayload = Record<string, unknown>> {
   eventId: string;

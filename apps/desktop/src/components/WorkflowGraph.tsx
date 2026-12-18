@@ -18,11 +18,13 @@ import {
 import {
   AlertTriangle,
   Clock,
+  Flag,
   GitFork,
   HelpCircle,
   Lock,
   Minus,
   Plus,
+  Sparkles,
   UserPlus,
 } from "lucide-react";
 import {
@@ -37,17 +39,24 @@ import { rossyApi } from "../api";
 import type {
   AgentInfo,
   CanvasInputMode,
+  EdgeOriginRecord,
   EnrichedWorkNode,
   FileConflictAdvisory,
+  GraphChangeSet,
+  GraphOp,
+  GraphOpOverride,
   Member,
+  PriorityLevel,
   ProjectGroup,
   ProjectSnapshot,
+  ProjectTrack,
   WorktreeSnapshot,
 } from "../types";
 import {
   GROUP_COLOR_TOKENS,
   canMemberDeleteNode,
   classifySubNodeVisibility,
+  computeGhostPreviewLayout,
   getAllParentIds,
   getContextNeighborhoodIds,
   getGroupLensSets,
@@ -85,8 +94,10 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   nodeGroups: ProjectGroup[];
   lodMode: "bird" | "standard" | "closeup";
   owners: Member[];
+  pendingOwners: Member[];
   agents: AgentInfo[];
   currentMemberId: string;
+  reusedInPreview?: boolean;
   worktree?: WorktreeSnapshot;
   conflictFile?: string;
   microChildren: EnrichedWorkNode[];
@@ -94,6 +105,35 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   onSelectSubNode: (id: string) => void;
   onSelectGroup: (groupId: string | null) => void;
   onToggleAssigneePicker: (id: string, rect: DOMRect) => void;
+}
+
+interface GhostFlowNodeData extends Record<string, unknown> {
+  isGhost: true;
+  title: string;
+  track: ProjectTrack;
+  priority: PriorityLevel;
+  suggestedOwnerNames: string[];
+  quote?: string;
+}
+
+type RossyAnyNodeData = RossyFlowNodeData | GhostFlowNodeData;
+
+function isGhostNodeData(data: unknown): data is GhostFlowNodeData {
+  return Boolean(data && typeof data === "object" && (data as { isGhost?: unknown }).isGhost === true);
+}
+
+function edgeOriginLabel(origin?: EdgeOriginRecord): string | null {
+  if (!origin) return null;
+  switch (origin.originType) {
+    case "request_rule":
+      return "来自阻塞请求";
+    case "changeset":
+      return "来自建图提案";
+    case "manual":
+      return "手动连线";
+    default:
+      return null;
+  }
 }
 
 function statusDotColor(status: EnrichedWorkNode["derivedState"]["status"]): string {
@@ -146,9 +186,10 @@ function lensStyle(
     : {};
 }
 
-/** Clickable owner avatars (people filled, agents dashed) or a recessed unassigned capsule. */
+/** Clickable owner avatars (people filled, agents dashed) or a recessed unassigned / pending-claim capsule. */
 function OwnerCluster({
   owners,
+  pendingOwners = [],
   agents,
   currentMemberId,
   pickerOpen,
@@ -157,6 +198,7 @@ function OwnerCluster({
   showAgents,
 }: {
   owners: Member[];
+  pendingOwners?: Member[];
   agents: AgentInfo[];
   currentMemberId: string;
   pickerOpen: boolean;
@@ -168,6 +210,31 @@ function OwnerCluster({
   const bots = showAgents ? agents.slice(0, 2) : [];
 
   if (people.length === 0 && bots.length === 0) {
+    const firstPending = pendingOwners[0];
+    if (firstPending) {
+      return (
+        <button
+          type="button"
+          data-assignee-trigger="true"
+          aria-haspopup="dialog"
+          aria-expanded={pickerOpen}
+          title={`已邀请 ${pendingOwners.map((m) => m.displayName).join("、")} 认领，点击可调整负责人`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePicker(e.currentTarget.getBoundingClientRect());
+          }}
+          className={`nodrag nopan inline-flex h-[22px] max-w-[126px] shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+            pickerOpen
+              ? "border-ink bg-hover text-ink"
+              : "border-wait/50 bg-wait-soft text-wait hover:border-ink hover:text-ink"
+          }`}
+        >
+          <span className="truncate">
+            {compact ? "待认领" : `待 ${firstPending.displayName} 认领`}
+          </span>
+        </button>
+      );
+    }
     return (
       <button
         type="button"
@@ -305,8 +372,10 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     nodeGroups,
     lodMode,
     owners,
+    pendingOwners,
     agents,
     currentMemberId,
+    reusedInPreview,
     worktree,
     conflictFile,
     microChildren,
@@ -346,13 +415,21 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
 
       {/* Top row: state (left) + owners (right) */}
       <div className="mb-1 flex items-center justify-between gap-2">
-        <InferredStatusBadge
-          status={derivedState.status}
-          isManualOverride={derivedState.isManualOverride}
-          waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
-        />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <InferredStatusBadge
+            status={derivedState.status}
+            isManualOverride={derivedState.isManualOverride}
+            waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
+          />
+          {reusedInPreview && (
+            <span className="shrink-0 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
+              拟复用
+            </span>
+          )}
+        </div>
         <OwnerCluster
           owners={owners}
+          pendingOwners={pendingOwners}
           agents={agents}
           currentMemberId={currentMemberId}
           pickerOpen={assigneePickerOpen}
@@ -534,6 +611,7 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     activeLensHalo,
     nodeGroups,
     owners,
+    pendingOwners,
     agents,
     currentMemberId,
     assigneePickerOpen,
@@ -575,6 +653,7 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         </span>
         <OwnerCluster
           owners={owners}
+          pendingOwners={pendingOwners}
           agents={agents}
           currentMemberId={currentMemberId}
           pickerOpen={assigneePickerOpen}
@@ -617,9 +696,52 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
   );
 }
 
+function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
+  return (
+    <div
+      data-testid="rossy-ghost-node"
+      className="w-[278px] rounded-card border border-dashed border-ink/60 bg-surface/90 px-3.5 py-3 shadow-xs"
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        isConnectable={false}
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-wait"
+      />
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
+        <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-1.5 py-0.5 font-medium text-wait">
+          <Sparkles className="h-3 w-3" />
+          拟新增
+        </span>
+        {data.suggestedOwnerNames.length > 0 && (
+          <span className="truncate text-ink-2">
+            待 {data.suggestedOwnerNames[0]} 认领
+          </span>
+        )}
+      </div>
+      <div className="line-clamp-2 text-body font-semibold text-ink">{data.title}</div>
+      {data.quote && (
+        <div className="mt-1 line-clamp-2 text-caption text-ink-3">依据：{data.quote}</div>
+      )}
+      <div className="mt-2 flex items-center gap-2 text-caption text-ink-2">
+        <PriorityBadge priority={data.priority} />
+        <TrackBadge track={data.track} />
+        <span className="ml-auto text-ink-3">待确认</span>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        isConnectable={false}
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-wait"
+      />
+    </div>
+  );
+}
+
 const nodeTypes = {
   rossyNode: RossyMainNodeCard,
   rossySatellite: RossySatelliteNodeCard,
+  rossyGhost: RossyGhostNodeCard,
 };
 
 function SpatialWorkflowCanvas({
@@ -643,6 +765,10 @@ function SpatialWorkflowCanvas({
   onToggleUnmatchedDisplay,
   isVisible = true,
   hasOpenModal = false,
+  reviewingChangeSet = null,
+  reviewOverrides = {},
+  onOpenChangeSetReview,
+  onFlagWrongEdge,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -667,12 +793,16 @@ function SpatialWorkflowCanvas({
   onToggleUnmatchedDisplay?: () => void;
   isVisible?: boolean;
   hasOpenModal?: boolean;
+  reviewingChangeSet?: GraphChangeSet | null;
+  reviewOverrides?: Record<number, GraphOpOverride>;
+  onOpenChangeSetReview?: (changeSetId: string) => void;
+  onFlagWrongEdge?: (nodeId: string, depNodeId: string) => void | Promise<void>;
 }) {
   const reactFlow = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const lastPaneClickAtRef = useRef(0);
   const [canvasWidth, setCanvasWidth] = useState(1000);
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node<RossyFlowNodeData>>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<RossyAnyNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [zoom, setZoom] = useState(0.85);
   const lastZoomRef = useRef(0.85);
@@ -730,6 +860,14 @@ function SpatialWorkflowCanvas({
     return () => ro.disconnect();
   }, []);
 
+  const edgeOriginMap = useMemo(() => {
+    const map = new Map<string, EdgeOriginRecord>();
+    for (const rec of snapshot.edgeOrigins ?? []) {
+      map.set(`${rec.kind}:${rec.depNodeId}->${rec.nodeId}`, rec);
+    }
+    return map;
+  }, [snapshot.edgeOrigins]);
+
   const selectedDepEdge = useMemo(() => {
     if (!selectedEdgeId || !selectedEdgeId.startsWith("dep_")) return null;
     const raw = selectedEdgeId.slice(4);
@@ -740,8 +878,23 @@ function SpatialWorkflowCanvas({
     const sourceNode = snapshot.nodes.find((n) => n.id === sourceId);
     const targetNode = snapshot.nodes.find((n) => n.id === targetId);
     if (!sourceNode || !targetNode || !targetNode.dependsOn.includes(sourceId)) return null;
-    return { sourceNode, targetNode };
-  }, [selectedEdgeId, snapshot.nodes]);
+    const origin = edgeOriginMap.get(`blocks:${sourceId}->${targetId}`);
+    return { sourceNode, targetNode, origin };
+  }, [selectedEdgeId, snapshot.nodes, edgeOriginMap]);
+
+  const selectedRelEdge = useMemo(() => {
+    if (!selectedEdgeId || !selectedEdgeId.startsWith("rel_")) return null;
+    const raw = selectedEdgeId.slice(4);
+    const arrowIdx = raw.indexOf("->");
+    if (arrowIdx <= 0) return null;
+    const sourceId = raw.slice(0, arrowIdx);
+    const targetId = raw.slice(arrowIdx + 2);
+    const sourceNode = snapshot.nodes.find((n) => n.id === sourceId);
+    const targetNode = snapshot.nodes.find((n) => n.id === targetId);
+    if (!sourceNode || !targetNode || !(targetNode.relatedTo ?? []).includes(sourceId)) return null;
+    const origin = edgeOriginMap.get(`related:${sourceId}->${targetId}`);
+    return { sourceNode, targetNode, origin };
+  }, [selectedEdgeId, snapshot.nodes, edgeOriginMap]);
 
   const handleConnectDependency = useCallback(
     async (connection: Connection) => {
@@ -808,9 +961,52 @@ function SpatialWorkflowCanvas({
     }
   }
 
+  async function handleFlagSelectedEdge() {
+    if (!selectedDepEdge || edgeBusy) return;
+    setEdgeBusy(true);
+    try {
+      const { sourceNode, targetNode } = selectedDepEdge;
+      if (onFlagWrongEdge) {
+        await onFlagWrongEdge(targetNode.id, sourceNode.id);
+      } else {
+        await rossyApi.flagWrongEdge(targetNode.id, sourceNode.id, "用户在画布标记连线不准确");
+        onToast(`已降级为软关联：${sourceNode.title} — ${targetNode.title}`);
+        onRefresh();
+      }
+      setSelectedEdgeId(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEdgeBusy(false);
+    }
+  }
+
+  async function handleDisconnectSelectedRelEdge() {
+    if (!selectedRelEdge || edgeBusy) return;
+    setEdgeBusy(true);
+    try {
+      const { sourceNode, targetNode } = selectedRelEdge;
+      await rossyApi.removeNodeRelated(targetNode.id, sourceNode.id);
+      setSelectedEdgeId(null);
+      onToast(`已移除软关联：${sourceNode.title} — ${targetNode.title}`, {
+        label: "撤销",
+        onUndo: async () => {
+          await rossyApi.addNodeRelated(targetNode.id, sourceNode.id);
+          onRefresh();
+        },
+      });
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEdgeBusy(false);
+    }
+  }
+
   const prevFocusedRef = useRef<string | null>(null);
   const prevGroupRef = useRef<string | null>(null);
   const prevProjectRef = useRef<string>(snapshot.project.id);
+  const prevReviewIdRef = useRef<string | null>(null);
   // F9: positions the user dragged locally that the snapshot hasn't caught up with yet,
   // plus the pre-drag position so a failed save can be reverted.
   const localPositionsRef = useRef<
@@ -885,8 +1081,26 @@ function SpatialWorkflowCanvas({
     });
     const visibleIdSet = new Set(visibleCanvasNodes.map((n) => n.id));
 
-    const flowNodes: Node<RossyFlowNodeData>[] = visibleCanvasNodes.map((wn) => {
+    const reusedExistingIds = new Set<string>();
+    if (reviewingChangeSet) {
+      reviewingChangeSet.ops.forEach((op, idx) => {
+        if (op.op !== "add_node") return;
+        const st = reviewingChangeSet.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        const ovr = reviewOverrides[idx];
+        const reuseId =
+          ovr?.reuseExistingNodeId !== undefined
+            ? ovr.reuseExistingNodeId ?? undefined
+            : op.reuseExistingNodeId;
+        if (reuseId) reusedExistingIds.add(reuseId);
+      });
+    }
+
+    const flowNodes: Node<RossyAnyNodeData>[] = visibleCanvasNodes.map((wn) => {
       const owners = snapshot.members.filter((m) => wn.ownerMemberIds.includes(m.id));
+      const pendingOwners = snapshot.members.filter((m) =>
+        (wn.pendingOwnerMemberIds ?? []).includes(m.id),
+      );
       const agents = snapshot.agents.filter((a) => wn.ownerMemberIds.includes(a.ownerMemberId));
       const worktree = snapshot.worktrees.find((wt) => wt.nodeId === wn.id);
       const conflict = snapshot.conflicts.find((c: FileConflictAdvisory) =>
@@ -961,8 +1175,10 @@ function SpatialWorkflowCanvas({
           nodeGroups,
           lodMode,
           owners,
+          pendingOwners,
           agents,
           currentMemberId,
+          reusedInPreview: reusedExistingIds.has(wn.id),
           worktree,
           ...(conflict ? { conflictFile: conflict.filePath } : {}),
           microChildren,
@@ -1006,6 +1222,12 @@ function SpatialWorkflowCanvas({
         const edgeId = `dep_${depId}->${wn.id}`;
         const isEdgeSelected = selectedEdgeId === edgeId;
         const effectiveStroke = isEdgeSelected ? COLOR.ink : stroke;
+        const origin = edgeOriginMap.get(`blocks:${depId}->${wn.id}`);
+        const autoOriginLabel =
+          origin && origin.originType !== "manual" ? edgeOriginLabel(origin) : null;
+        const showOriginLabel =
+          Boolean(autoOriginLabel) &&
+          (isEdgeSelected || selectedNodeId === wn.id || selectedNodeId === depId);
         flowEdges.push({
           id: edgeId,
           source: depId,
@@ -1033,6 +1255,40 @@ function SpatialWorkflowCanvas({
           markerEnd: {
             type: MarkerType.ArrowClosed,
             color: effectiveStroke,
+          },
+          ...(showOriginLabel && autoOriginLabel
+            ? {
+                label: autoOriginLabel,
+                labelStyle: { fill: COLOR.ink3, fontSize: 12, fontFamily: "var(--font-sans)" },
+                labelBgStyle: { fill: COLOR.surface, fillOpacity: 0.94 },
+              }
+            : {}),
+        });
+      }
+
+      // 1b. Soft related reference edges (non-blocking dashed line, clickable to remove)
+      for (const relId of wn.relatedTo ?? []) {
+        if (!visibleIdSet.has(relId) || wn.dependsOn.includes(relId)) continue;
+        const touchesGroup =
+          Boolean(activeGroupId) &&
+          (groupLens.primaryIds.has(relId) || groupLens.primaryIds.has(wn.id));
+        const inCtxEdge = selectedNodeId
+          ? contextIds.has(relId) && contextIds.has(wn.id)
+          : activeGroupId
+            ? touchesGroup
+            : true;
+        const relEdgeId = `rel_${relId}->${wn.id}`;
+        const isRelSelected = selectedEdgeId === relEdgeId;
+        flowEdges.push({
+          id: relEdgeId,
+          source: relId,
+          target: wn.id,
+          interactionWidth: 18,
+          style: {
+            stroke: isRelSelected ? COLOR.ink : COLOR.ruleStrong,
+            strokeWidth: isRelSelected ? 2.2 : 1.35,
+            strokeDasharray: "3 4",
+            opacity: isRelSelected ? 1 : inCtxEdge ? 0.85 : 0.12,
           },
         });
       }
@@ -1074,6 +1330,86 @@ function SpatialWorkflowCanvas({
           });
         }
       }
+    }
+
+    // 3. Ghost preview nodes & edges for active GraphChangeSet review
+    if (reviewingChangeSet) {
+      const ghostPositions = computeGhostPreviewLayout(
+        snapshot.nodes,
+        reviewingChangeSet,
+        reviewOverrides,
+      );
+      const refToCanvasId = new Map<string, string>();
+      for (const b of reviewingChangeSet.batches) {
+        if (!b.revertedAt) {
+          for (const [tmp, realId] of Object.entries(b.idMap)) {
+            refToCanvasId.set(tmp, realId);
+          }
+        }
+      }
+      const memberName = (id: string) =>
+        snapshot.members.find((m) => m.id === id)?.displayName ?? id;
+
+      reviewingChangeSet.ops.forEach((op, idx) => {
+        if (op.op !== "add_node") return;
+        const st = reviewingChangeSet.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        const ovr = reviewOverrides[idx];
+        const reuseId =
+          ovr?.reuseExistingNodeId !== undefined
+            ? ovr.reuseExistingNodeId ?? undefined
+            : op.reuseExistingNodeId;
+        if (reuseId) {
+          refToCanvasId.set(op.tempId, reuseId);
+          return;
+        }
+        const ghostId = `ghost_${op.tempId}`;
+        refToCanvasId.set(op.tempId, ghostId);
+        const pos = ghostPositions[op.tempId] ?? { posX: 48, posY: 48 + idx * 240 };
+        const ownerIds = ovr?.suggestedOwnerMemberIds ?? op.suggestedOwnerMemberIds ?? [];
+        flowNodes.push({
+          id: ghostId,
+          type: "rossyGhost",
+          draggable: false,
+          selectable: false,
+          position: { x: pos.posX, y: pos.posY },
+          data: {
+            isGhost: true,
+            title: ovr?.title ?? op.title,
+            track: ovr?.track ?? op.track,
+            priority: ovr?.priority ?? op.priority ?? "P2",
+            suggestedOwnerNames: ownerIds.map(memberName),
+            ...(op.quote ? { quote: op.quote } : {}),
+          },
+        });
+      });
+
+      const canvasNodeIds = new Set(flowNodes.map((n) => n.id));
+      reviewingChangeSet.ops.forEach((op: GraphOp, idx: number) => {
+        if (op.op !== "add_edge") return;
+        const st = reviewingChangeSet.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        const ovr = reviewOverrides[idx];
+        const effectiveKind = ovr?.kind ?? op.kind;
+        const src = refToCanvasId.get(op.fromRef) ?? op.fromRef;
+        const dst = refToCanvasId.get(op.toRef) ?? op.toRef;
+        if (!canvasNodeIds.has(src) || !canvasNodeIds.has(dst) || src === dst) return;
+        flowEdges.push({
+          id: `ghost_edge_${idx}`,
+          source: src,
+          target: dst,
+          animated: effectiveKind === "blocks",
+          style: {
+            stroke: effectiveKind === "blocks" ? COLOR.wait : COLOR.ink3,
+            strokeWidth: effectiveKind === "blocks" ? 2 : 1.5,
+            strokeDasharray: effectiveKind === "blocks" ? "6 4" : "3 4",
+            opacity: 0.92,
+          },
+          ...(effectiveKind === "blocks"
+            ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.wait } }
+            : {}),
+        });
+      });
     }
 
     setNodes((prevNodes) => {
@@ -1126,12 +1462,70 @@ function SpatialWorkflowCanvas({
     myAssignedCount,
     assigneeAnchor?.nodeId,
     selectedEdgeId,
+    edgeOriginMap,
+    reviewingChangeSet,
+    reviewOverrides,
     handleToggleAssigneePicker,
     onSelectNode,
     onSelectGroup,
     setNodes,
     setEdges,
   ]);
+
+  // Smooth Camera Auto-Focus when a GraphChangeSet ghost preview opens (wait until ghost nodes mount & measure)
+  const ghostNodeCount = useMemo(
+    () => nodes.filter((n) => n.id.startsWith("ghost_") && Boolean(n.measured?.width)).length,
+    [nodes],
+  );
+  useEffect(() => {
+    const revId = reviewingChangeSet?.id ?? null;
+    if (!revId) {
+      prevReviewIdRef.current = null;
+      return;
+    }
+    if (prevReviewIdRef.current === revId) return;
+    const expectedGhosts = reviewingChangeSet!.ops.filter((op, idx) => {
+      if (op.op !== "add_node") return false;
+      const st = reviewingChangeSet!.opStates[idx];
+      if (st !== "pending" && st !== "awaiting_others") return false;
+      const ovr = reviewOverrides[idx];
+      const reuseId =
+        ovr?.reuseExistingNodeId !== undefined
+          ? ovr.reuseExistingNodeId ?? undefined
+          : op.reuseExistingNodeId;
+      return !reuseId;
+    }).length;
+    if (expectedGhosts > 0 && ghostNodeCount < expectedGhosts) return;
+    prevReviewIdRef.current = revId;
+    const timer = setTimeout(() => {
+      const targetIds: Array<{ id: string }> = [];
+      reviewingChangeSet!.ops.forEach((op, idx) => {
+        const st = reviewingChangeSet!.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        if (op.op === "add_node") {
+          const ovr = reviewOverrides[idx];
+          const reuseId =
+            ovr?.reuseExistingNodeId !== undefined
+              ? ovr.reuseExistingNodeId ?? undefined
+              : op.reuseExistingNodeId;
+          targetIds.push({ id: reuseId ?? `ghost_${op.tempId}` });
+        } else if (op.op === "add_edge") {
+          if (!op.fromRef.startsWith("tmp_")) targetIds.push({ id: op.fromRef });
+          if (!op.toRef.startsWith("tmp_")) targetIds.push({ id: op.toRef });
+        }
+      });
+      if (targetIds.length > 0) {
+        void reactFlow.fitView({
+          nodes: targetIds,
+          padding: 0.24,
+          duration: 380,
+          minZoom: 0.5,
+          maxZoom: 0.92,
+        });
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [reviewingChangeSet, reviewOverrides, ghostNodeCount, reactFlow]);
 
   // Smooth Camera Auto-Focus when activeGroupId (Group Lens) changes!
   useEffect(() => {
@@ -1313,17 +1707,19 @@ function SpatialWorkflowCanvas({
         onConnect={(connection) => void handleConnectDependency(connection)}
         onEdgeClick={(_e, edge) => {
           setContextMenuAnchor(null);
-          if (edge.id.startsWith("dep_")) {
+          if (edge.id.startsWith("dep_") || edge.id.startsWith("rel_")) {
             setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
           }
         }}
         onNodeClick={(_e, node) => {
+          if (node.id.startsWith("ghost_")) return;
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
           setContextMenuAnchor(null);
           onSelectNode(node.id);
         }}
         onNodeDoubleClick={(_e, node) => {
+          if (node.id.startsWith("ghost_")) return;
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
           setContextMenuAnchor(null);
@@ -1331,6 +1727,7 @@ function SpatialWorkflowCanvas({
           onFocusNodeComposer?.(node.id);
         }}
         onNodeContextMenu={(e, node) => {
+          if (node.id.startsWith("ghost_")) return;
           e.preventDefault();
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
@@ -1366,8 +1763,12 @@ function SpatialWorkflowCanvas({
           }
         }}
         onNodeDragStop={(_e, node, draggedNodes) => {
+          if (node.id.startsWith("ghost_")) return;
           // B-7 fix: save ALL dragged nodes when multi-selecting on canvas
-          const moved = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+          const moved = (draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node]).filter(
+            (m) => !m.id.startsWith("ghost_"),
+          );
+          if (moved.length === 0) return;
           const entries = moved.map((m) => {
             const pos: { x: number; y: number; savedWithSnapshot?: ProjectSnapshot } = {
               x: m.position.x,
@@ -1444,8 +1845,9 @@ function SpatialWorkflowCanvas({
             pannable
             zoomable
             nodeColor={(n) => {
+              if (isGhostNodeData(n.data)) return COLOR.wait;
               const d = n.data as RossyFlowNodeData | undefined;
-              if (!d) return COLOR.ruleStrong;
+              if (!d || !d.workNode) return COLOR.ruleStrong;
               if (d.selected) return COLOR.ink;
               if (d.lensState === "primary" && d.activeLensColor) return d.activeLensColor;
               if (d.lensState === "dimmed") return COLOR.rule;
@@ -1495,15 +1897,51 @@ function SpatialWorkflowCanvas({
         )}
       </div>
 
-      {/* Selected dependency edge disconnect pill */}
+      {/* Top-center floating pill: pending GraphChangeSets awaiting review */}
+      {!selectedDepEdge &&
+        !selectedRelEdge &&
+        !reviewingChangeSet &&
+        (snapshot.pendingGraphChangeSets?.length ?? 0) > 0 &&
+        onOpenChangeSetReview && (
+          <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-rule-strong bg-surface px-3 py-1.5 text-caption shadow-pop">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-wait" />
+            <span className="text-ink">
+              有 {snapshot.pendingGraphChangeSets!.length} 份建图提案待确认
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenChangeSetReview(snapshot.pendingGraphChangeSets![0]!.id)}
+              className="rounded-btn bg-ink px-2 py-0.5 font-medium text-surface hover:bg-ink-hover"
+            >
+              预览落图
+            </button>
+          </div>
+        )}
+
+      {/* Selected dependency edge disconnect + flag-wrong-edge pill */}
       {selectedDepEdge && (
         <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-ink bg-surface px-3 py-1.5 text-caption shadow-pop">
-          <span className="max-w-[340px] truncate text-ink">
+          <span className="max-w-[300px] truncate text-ink">
             先后顺序：
             <span className="font-medium">{selectedDepEdge.sourceNode.title}</span>
             <span className="mx-1.5 text-ink-3">→</span>
             <span className="font-medium">{selectedDepEdge.targetNode.title}</span>
           </span>
+          {selectedDepEdge.origin && edgeOriginLabel(selectedDepEdge.origin) && (
+            <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-2">
+              {edgeOriginLabel(selectedDepEdge.origin)}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={edgeBusy}
+            onClick={() => void handleFlagSelectedEdge()}
+            title="标记这条硬依赖不准确，降级为软关联参考"
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-wait hover:bg-wait-soft disabled:opacity-50"
+          >
+            <Flag className="h-3 w-3" />
+            这条线不对
+          </button>
           <button
             type="button"
             disabled={edgeBusy}
@@ -1511,6 +1949,33 @@ function SpatialWorkflowCanvas({
             className="rounded-btn border border-collide/40 bg-surface px-2 py-0.5 font-medium text-collide hover:bg-sunken disabled:opacity-50"
           >
             {edgeBusy ? "正在断开…" : "断开连线"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedEdgeId(null)}
+            className="rounded-btn px-1.5 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
+      {/* Selected soft related edge remove pill */}
+      {selectedRelEdge && (
+        <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-ink bg-surface px-3 py-1.5 text-caption shadow-pop">
+          <span className="max-w-[320px] truncate text-ink">
+            软关联参考：
+            <span className="font-medium">{selectedRelEdge.sourceNode.title}</span>
+            <span className="mx-1.5 text-ink-3">—</span>
+            <span className="font-medium">{selectedRelEdge.targetNode.title}</span>
+          </span>
+          <button
+            type="button"
+            disabled={edgeBusy}
+            onClick={() => void handleDisconnectSelectedRelEdge()}
+            className="rounded-btn border border-collide/40 bg-surface px-2 py-0.5 font-medium text-collide hover:bg-sunken disabled:opacity-50"
+          >
+            {edgeBusy ? "移除中…" : "移除关联"}
           </button>
           <button
             type="button"

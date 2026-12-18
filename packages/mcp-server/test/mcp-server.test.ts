@@ -8,7 +8,7 @@ import {
   ROSSY_MCP_TOOLS,
 } from "../src/tools.ts";
 
-test("MCP v0.2 server exposes 13 annotated tools, 3 resources + 1 template, and 3 native prompts", async () => {
+test("MCP v0.3 server exposes 15 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
   const initRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
     id: 1,
@@ -23,11 +23,16 @@ test("MCP v0.2 server exposes 13 annotated tools, 3 resources + 1 template, and 
     method: "tools/list",
   });
   const toolsResult = toolsRes?.result as { tools: typeof ROSSY_MCP_TOOLS };
-  assert.equal(toolsResult.tools.length, 13);
+  assert.equal(toolsResult.tools.length, 15);
   assert.equal(
     toolsResult.tools.find((t) => t.name === "rossy_search_workspace")?.annotations?.readOnlyHint,
     true,
   );
+  assert.equal(
+    toolsResult.tools.find((t) => t.name === "rossy_get_graph_context")?.annotations?.readOnlyHint,
+    true,
+  );
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_propose_graph_changes"));
 
   const resourcesRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
@@ -54,7 +59,7 @@ test("MCP v0.2 server exposes 13 annotated tools, 3 resources + 1 template, and 
     method: "prompts/list",
   });
   const promptsResult = promptsRes?.result as { prompts: typeof ROSSY_MCP_PROMPTS };
-  assert.equal(promptsResult.prompts.length, 3);
+  assert.equal(promptsResult.prompts.length, 4);
 
   const promptGetRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
@@ -64,6 +69,15 @@ test("MCP v0.2 server exposes 13 annotated tools, 3 resources + 1 template, and 
   });
   const promptBuilt = promptGetRes?.result as { messages: Array<{ content: { text: string } }> };
   assert.ok(promptBuilt.messages[0]?.content.text.includes("rossy://nodes/n_api/context"));
+
+  const planPromptRes = await handleJsonRpcRequest({
+    jsonrpc: "2.0",
+    id: 7,
+    method: "prompts/get",
+    params: { name: "rossy_plan_from_document", arguments: { projectId: "proj_1", documentHint: "支付 PRD" } },
+  });
+  const planBuilt = planPromptRes?.result as { messages: Array<{ content: { text: string } }> };
+  assert.ok(planBuilt.messages[0]?.content.text.includes("rossy_propose_graph_changes"));
 });
 
 test("MCP server dispatches known tools & resources/read in mock mode and rejects unknown tools", async () => {

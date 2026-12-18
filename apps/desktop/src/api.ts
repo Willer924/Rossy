@@ -16,6 +16,12 @@ import type {
   ExecutionStartResponse,
   GitHubCliStatus,
   GitHubPrInfo,
+  GraphChangeSet,
+  GraphChangeSetSource,
+  GraphChangeSetStatus,
+  GraphMetricsSummary,
+  GraphOp,
+  GraphOpOverride,
   GroupColor,
   InferredNodeStatus,
   LocalGitHubPrEntry,
@@ -80,12 +86,20 @@ async function apiJson<T>(
       ...(init.headers ?? {}),
     },
   });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    code?: string;
+    details?: unknown;
+  };
   if (!res.ok) {
     const err = new Error(data.error || `服务器返回错误（${res.status}），请稍后重试`) as Error & {
       status?: number;
+      code?: string;
+      details?: unknown;
     };
     err.status = res.status;
+    if (data.code) err.code = data.code;
+    if (data.details !== undefined) err.details = data.details;
     throw err;
   }
   return data;
@@ -229,6 +243,7 @@ export const rossyApi = {
       description?: string;
       defaultTrack?: ProjectTrack;
       maxAutoHops?: number;
+      autoGraphFromBlockingRequest?: boolean;
     },
   ) =>
     apiJson<{ project: Project }>(
@@ -817,6 +832,119 @@ export const rossyApi = {
     apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/test-webhook`, {
       method: "POST",
     }),
+
+  // ---- Graph ChangeSets, Soft Edges, Pending Owner & Metrics ----
+  listGraphChangeSets: (
+    projectId: string,
+    options: { statuses?: GraphChangeSetStatus[]; mineOnly?: boolean } = {},
+  ) => {
+    const qs = new URLSearchParams();
+    if (options.statuses?.length) qs.set("status", options.statuses.join(","));
+    if (options.mineOnly) qs.set("mine", "1");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiJson<{ changeSets: GraphChangeSet[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/graph-changesets${suffix}`,
+    );
+  },
+
+  getGraphChangeSet: (changeSetId: string) =>
+    apiJson<{ changeSet: GraphChangeSet }>(
+      `/api/v1/graph-changesets/${encodeURIComponent(changeSetId)}`,
+    ),
+
+  proposeGraphChangeSet: (
+    projectId: string,
+    input: {
+      source: GraphChangeSetSource;
+      summary: string;
+      ops: GraphOp[];
+      perOpConfidence: number[];
+      groundedInEventIds?: string[];
+      groundedInArtifactIds?: string[];
+      baseGraphVersion?: number;
+      idempotencyKey?: string;
+    },
+  ) =>
+    apiJson<{
+      changeSet: GraphChangeSet;
+      changeSetId: string;
+      status: GraphChangeSetStatus;
+      reviewerMemberIds: string[];
+      hint: string;
+    }>(`/api/v1/projects/${encodeURIComponent(projectId)}/graph-changesets`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  applyGraphChangeSet: (
+    changeSetId: string,
+    input: {
+      acceptedOpIndexes?: number[];
+      opOverrides?: Record<number, GraphOpOverride>;
+      acknowledgeNewWarnings?: boolean;
+    } = {},
+  ) =>
+    apiJson<{
+      changeSet: GraphChangeSet;
+      batchId: string | null;
+      idMap: Record<string, string>;
+      createdNodes: Array<{ id: string; title: string }>;
+      awaitingOps: number[];
+    }>(`/api/v1/graph-changesets/${encodeURIComponent(changeSetId)}/apply`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  rejectGraphChangeSet: (
+    changeSetId: string,
+    input: { opIndexes?: number[]; reason?: string } = {},
+  ) =>
+    apiJson<{ changeSet: GraphChangeSet }>(
+      `/api/v1/graph-changesets/${encodeURIComponent(changeSetId)}/reject`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  revertGraphChangeSet: (
+    changeSetId: string,
+    input: { batchId?: string; mode?: "full" | "partial" } = {},
+  ) =>
+    apiJson<{
+      changeSet: GraphChangeSet;
+      revertedOpIndexes: number[];
+      conflicts?: Array<{ nodeId: string; title: string; reason: string }>;
+    }>(`/api/v1/graph-changesets/${encodeURIComponent(changeSetId)}/revert`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  addNodeRelated: (nodeId: string, relatedNodeId: string) =>
+    apiJson(`/api/v1/nodes/${encodeURIComponent(nodeId)}/related`, {
+      method: "POST",
+      body: JSON.stringify({ relatedNodeId }),
+    }),
+
+  removeNodeRelated: (nodeId: string, relatedNodeId: string) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/related/${encodeURIComponent(relatedNodeId)}`,
+      { method: "DELETE" },
+    ),
+
+  flagWrongEdge: (nodeId: string, depNodeId: string, reason?: string) =>
+    apiJson(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/dependencies/${encodeURIComponent(depNodeId)}/flag`,
+      { method: "POST", body: JSON.stringify({ ...(reason ? { reason } : {}) }) },
+    ),
+
+  declinePendingOwner: (nodeId: string) =>
+    apiJson(`/api/v1/nodes/${encodeURIComponent(nodeId)}/pending-owner/decline`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
+  getGraphMetrics: (projectId: string, days = 28) =>
+    apiJson<GraphMetricsSummary>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/graph-metrics?days=${days}`,
+    ),
 };
 
 export function subscribeRossyEvents(
@@ -842,6 +970,12 @@ export function subscribeRossyEvents(
     "elicitation.opened",
     "draft.created",
     "worktree.conflict_detected",
+    "graph_changeset.created",
+    "graph_changeset.awaiting_you",
+    "graph_changeset.applied",
+    "graph_changeset.rejected",
+    "graph_changeset.reverted",
+    "graph.edge_downgraded",
   ];
 
   const connect = async () => {
@@ -1007,6 +1141,44 @@ export const nativeBridge = {
 
   cancelAgentExecution: (runId: string) =>
     safeTauriInvoke<boolean>("cancel_agent_execution", { runId }),
+
+  parseWorkflowGraphTier1: (input: {
+    requestId: string;
+    sourceText: string;
+    existingNodesJson: string;
+    membersJson: string;
+    apiBaseUrl: string;
+    model: string;
+    apiKey?: string;
+  }) =>
+    safeTauriInvoke<{
+      summary: string;
+      ops: GraphOp[];
+      perOpConfidence: number[];
+      truncated: boolean;
+      originalLength: number;
+      usedLength: number;
+      engine: string;
+    }>("parse_workflow_graph_tier1", input),
+
+  cancelWorkflowGraphParse: (requestId: string) =>
+    safeTauriInvoke<boolean>("cancel_workflow_graph_parse", { requestId }),
+
+  inferSemanticPredecessorsTier1: (input: {
+    draftText: string;
+    candidateNodesJson: string;
+    apiBaseUrl: string;
+    model: string;
+    apiKey?: string;
+  }) =>
+    safeTauriInvoke<
+      Array<{
+        nodeId: string;
+        reason: string;
+        confidence: "high" | "medium";
+        score: number;
+      }>
+    >("infer_semantic_predecessors_tier1", input),
 
   listenRunLog: async (
     handler: (ev: { runId: string; chunk: string }) => void,

@@ -26,6 +26,7 @@ import type {
   DeviceSettingsV2,
   ExecutionRunnerInfo,
   GitHubCliStatus,
+  GraphMetricsSummary,
   GroupColor,
   McpAuditLogEntry,
   Member,
@@ -124,6 +125,7 @@ const SCOPE_LABELS: Array<{ id: AgentScope; label: string }> = [
   { id: "triage", label: "归属研判" },
   { id: "write_progress", label: "上报进度与分支" },
   { id: "write_collab", label: "发表回复与请求" },
+  { id: "write_graph", label: "提议建图" },
   { id: "owner_private", label: "私密草稿" },
 ];
 
@@ -295,9 +297,12 @@ export function SettingsCenter({
   const [projDesc, setProjDesc] = useState("");
   const [projTrack, setProjTrack] = useState<ProjectTrack>("engineering");
   const [projMaxHops, setProjMaxHops] = useState(2);
+  const [projAutoGraph, setProjAutoGraph] = useState(true);
   const [savingProject, setSavingProject] = useState(false);
   const [deletedNodes, setDeletedNodes] = useState<DeletedWorkNodeSummary[]>([]);
   const [restoringNodeId, setRestoringNodeId] = useState<string | null>(null);
+  const [graphMetrics, setGraphMetrics] = useState<GraphMetricsSummary | null>(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
 
   const loadDeletedNodes = useCallback(async () => {
     if (!snapshot) {
@@ -312,10 +317,29 @@ export function SettingsCenter({
     }
   }, [snapshot?.project.id]);
 
+  const loadGraphMetrics = useCallback(async () => {
+    if (!snapshot || !isProjectAdmin) {
+      setGraphMetrics(null);
+      return;
+    }
+    setLoadingMetrics(true);
+    try {
+      const res = await rossyApi.getGraphMetrics(snapshot.project.id, 28);
+      setGraphMetrics(res);
+    } catch {
+      setGraphMetrics(null);
+    } finally {
+      setLoadingMetrics(false);
+    }
+  }, [snapshot?.project.id, isProjectAdmin]);
+
   useEffect(() => {
     if (!open || section !== "project_governance" || !snapshot) return;
     void loadDeletedNodes();
-  }, [open, section, snapshot?.project.id, loadDeletedNodes]);
+    if (isProjectAdmin) {
+      void loadGraphMetrics();
+    }
+  }, [open, section, snapshot?.project.id, isProjectAdmin, loadDeletedNodes, loadGraphMetrics]);
 
   useEffect(() => {
     if (!open || !snapshot) return;
@@ -323,7 +347,16 @@ export function SettingsCenter({
     setProjDesc(snapshot.project.description);
     setProjTrack(snapshot.project.defaultTrack);
     setProjMaxHops(snapshot.project.maxAutoHops);
-  }, [open, snapshot?.project.id, snapshot?.project.name, snapshot?.project.description, snapshot?.project.defaultTrack, snapshot?.project.maxAutoHops]);
+    setProjAutoGraph(snapshot.project.autoGraphFromBlockingRequest ?? true);
+  }, [
+    open,
+    snapshot?.project.id,
+    snapshot?.project.name,
+    snapshot?.project.description,
+    snapshot?.project.defaultTrack,
+    snapshot?.project.maxAutoHops,
+    snapshot?.project.autoGraphFromBlockingRequest,
+  ]);
 
   const loadLocalEnv = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -677,6 +710,7 @@ export function SettingsCenter({
         description: projDesc.trim(),
         defaultTrack: projTrack,
         maxAutoHops: projMaxHops,
+        autoGraphFromBlockingRequest: projAutoGraph,
       });
       onToast("项目设置已保存");
       onRefresh();
@@ -1182,25 +1216,32 @@ export function SettingsCenter({
                             </div>
 
                             {!isRevoked && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {SCOPE_LABELS.map((sc) => {
-                                  const on = ag.scopes.includes(sc.id);
-                                  return (
-                                    <button
-                                      key={sc.id}
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => void handleToggleAgentScope(ag, sc.id)}
-                                      className={`rounded-tag border px-2 py-0.5 text-caption ${
-                                        on
-                                          ? "border-ink bg-paper font-medium text-ink"
-                                          : "border-rule bg-surface text-ink-3 hover:text-ink-2"
-                                      }`}
-                                    >
-                                      {sc.label}
-                                    </button>
-                                  );
-                                })}
+                              <div className="space-y-1.5">
+                                <div className="flex flex-wrap gap-1.5">
+                                  {SCOPE_LABELS.map((sc) => {
+                                    const on = ag.scopes.includes(sc.id);
+                                    return (
+                                      <button
+                                        key={sc.id}
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => void handleToggleAgentScope(ag, sc.id)}
+                                        className={`rounded-tag border px-2 py-0.5 text-caption ${
+                                          on
+                                            ? "border-ink bg-paper font-medium text-ink"
+                                            : "border-rule bg-surface text-ink-3 hover:text-ink-2"
+                                        }`}
+                                      >
+                                        {sc.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {!ag.scopes.includes("write_graph") && (
+                                  <div className="text-caption text-ink-3">
+                                    未开启提议建图；点击上方提议建图即可允许该 Agent 发起待确认建图提案。
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2069,6 +2110,23 @@ export function SettingsCenter({
                       className={inputCls}
                     />
                   </div>
+                  <div className="border-t border-rule pt-2.5 text-caption">
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-ink">跨人阻塞请求自动连线</div>
+                        <div className="text-ink-3">
+                          成员发起跨人阻塞请求时，自动把对方对应节点连成前置依赖（或为无节点方补齐待认领前置卡）
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={!isProjectAdmin}
+                        checked={projAutoGraph}
+                        onChange={(e) => setProjAutoGraph(e.target.checked)}
+                        className="h-4 w-4 shrink-0 accent-ink"
+                      />
+                    </label>
+                  </div>
                   <div className="flex items-center justify-between text-caption">
                     <label className="flex items-center gap-2 text-ink-2">
                       <span>Agent 自动接力上限（防无限互发）</span>
@@ -2094,6 +2152,142 @@ export function SettingsCenter({
                     )}
                   </div>
                 </section>
+
+                {/* Admin-only Graph Auto-Building Metrics (28 days) */}
+                {isProjectAdmin && (
+                  <section
+                    className="space-y-3 rounded-card border border-rule bg-surface p-5"
+                    data-testid="graph-metrics-card"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-section font-semibold text-ink">
+                          建图效果（近 28 天）
+                        </h4>
+                        <p className="text-caption text-ink-3">
+                          统计 Agent 建图提案采纳率、跨轨自动连线占比与误连线反馈
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={loadingMetrics}
+                        onClick={() => void loadGraphMetrics()}
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        {loadingMetrics ? "刷新中…" : "刷新"}
+                      </button>
+                    </div>
+
+                    {graphMetrics ? (() => {
+                      const totals = Object.values(graphMetrics.bySource).reduce(
+                        (acc, row) => ({
+                          proposed: acc.proposed + row.proposedOps,
+                          applied: acc.applied + row.appliedOps,
+                          unedited: acc.unedited + row.appliedUnedited,
+                          rejected: acc.rejected + row.rejectedOps,
+                          reverted: acc.reverted + row.revertedOps,
+                          flagged: acc.flagged + (row.flaggedWrong ?? 0),
+                        }),
+                        { proposed: 0, applied: 0, unedited: 0, rejected: 0, reverted: 0, flagged: 0 },
+                      );
+                      const acceptPct =
+                        totals.proposed > 0 ? Math.round((totals.applied / totals.proposed) * 100) : 0;
+                      const uneditedPct =
+                        totals.applied > 0 ? Math.round((totals.unedited / totals.applied) * 100) : 0;
+                      const crossTrackTotal =
+                        graphMetrics.crossTrackEdges.blocks + graphMetrics.crossTrackEdges.related;
+                      const flaggedCount = Math.max(
+                        totals.flagged,
+                        graphMetrics.recentFlaggedWrong.length,
+                      );
+                      return (
+                      <>
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          <div className="rounded-tag border border-rule bg-paper p-3">
+                            <div className="text-caption text-ink-3">提案采纳率</div>
+                            <div className="mt-1 font-mono text-title font-semibold text-ink">
+                              {acceptPct}%
+                            </div>
+                            <div className="mt-0.5 text-caption text-ink-3">
+                              共 {totals.proposed} 项 · 原样落图 {uneditedPct}%
+                            </div>
+                          </div>
+                          <div className="rounded-tag border border-rule bg-paper p-3">
+                            <div className="text-caption text-ink-3">自动建图占比</div>
+                            <div className="mt-1 font-mono text-title font-semibold text-ink">
+                              {Math.round(graphMetrics.autoShareOfNewEdges * 100)}%
+                            </div>
+                            <div className="mt-0.5 text-caption text-ink-3">
+                              节点 {Math.round(graphMetrics.autoShareOfNewNodes * 100)}% · 连线{" "}
+                              {Math.round(graphMetrics.autoShareOfNewEdges * 100)}%
+                            </div>
+                          </div>
+                          <div className="rounded-tag border border-rule bg-paper p-3">
+                            <div className="text-caption text-ink-3">跨轨连线 / 认领</div>
+                            <div className="mt-1 font-mono text-title font-semibold text-ink">
+                              {crossTrackTotal}
+                            </div>
+                            <div className="mt-0.5 text-caption text-ink-3">
+                              认领 {graphMetrics.pendingOwner.claimed} / 婉拒{" "}
+                              {graphMetrics.pendingOwner.declined}
+                            </div>
+                          </div>
+                          <div className="rounded-tag border border-rule bg-paper p-3">
+                            <div className="text-caption text-ink-3">误连线反馈</div>
+                            <div className="mt-1 font-mono text-title font-semibold text-ink">
+                              {flaggedCount}
+                            </div>
+                            <div className="mt-0.5 text-caption text-ink-3">
+                              已撤回 {totals.reverted} 项 · 拒绝 {totals.rejected} 项
+                            </div>
+                          </div>
+                        </div>
+
+                        {graphMetrics.recentFlaggedWrong.length > 0 && (
+                          <div className="space-y-1.5 border-t border-rule pt-3">
+                            <div className="text-caption font-medium text-ink-2">
+                              近期被标记为不准确的连线
+                            </div>
+                            <div className="divide-y divide-rule rounded-tag border border-rule bg-paper text-caption">
+                              {graphMetrics.recentFlaggedWrong.slice(0, 6).map((fe) => {
+                                const fromTitle =
+                                  (fe.depNodeId &&
+                                    snapshot.nodes.find((n) => n.id === fe.depNodeId)?.title) ||
+                                  fe.depNodeId ||
+                                  "前置节点";
+                                const toTitle =
+                                  (fe.nodeId &&
+                                    snapshot.nodes.find((n) => n.id === fe.nodeId)?.title) ||
+                                  fe.nodeId ||
+                                  "目标节点";
+                                return (
+                                  <div
+                                    key={fe.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
+                                  >
+                                    <span className="text-ink">
+                                      {fromTitle} → {toTitle}
+                                      {fe.reason ? `（${fe.reason}）` : ""}
+                                    </span>
+                                    <span className="text-ink-3">
+                                      {formatRelativeTime(fe.createdAt)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                      );
+                    })() : (
+                      <div className="text-caption text-ink-3">
+                        {loadingMetrics ? "正在读取指标…" : "暂无建图指标记录"}
+                      </div>
+                    )}
+                  </section>
+                )}
 
                 {/* Recently Deleted Nodes (soft-delete recovery) */}
                 <section className="space-y-2.5">

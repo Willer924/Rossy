@@ -19,6 +19,8 @@ export interface RealtimeMessage {
   projectId?: string;
   /** If set, ONLY clients belonging to this member receive the payload (strict private isolation). */
   onlyMemberId?: string;
+  /** If set, ONLY clients belonging to one of these member IDs receive the payload. */
+  onlyMemberIds?: string[];
   data: Record<string, unknown>;
 }
 
@@ -63,7 +65,11 @@ export class RealtimeHub {
     const mcpResourceUri =
       message.event === "worktree.conflict_detected" || message.event === "github.pr_synced"
         ? "rossy://engineering/worktrees"
-        : message.event === "draft.created" || message.event === "request.created" || message.event === "elicitation.opened"
+        : message.event === "draft.created" ||
+            message.event === "request.created" ||
+            message.event === "elicitation.opened" ||
+            message.event === "graph_changeset.created" ||
+            message.event === "graph_changeset.awaiting_you"
           ? "rossy://me/inbox"
           : nodeId
             ? `rossy://nodes/${nodeId}/context`
@@ -86,6 +92,12 @@ export class RealtimeHub {
         continue;
       }
       if (message.onlyMemberId && client.memberId !== message.onlyMemberId) {
+        continue;
+      }
+      if (
+        message.onlyMemberIds &&
+        (!client.memberId || !message.onlyMemberIds.includes(client.memberId))
+      ) {
         continue;
       }
       if (client.canReceive) {

@@ -1,14 +1,14 @@
-import { ArrowRight, CheckCircle2, MessageSquare } from "lucide-react";
+import { ArrowRight, CheckCircle2, MessageSquare, Sparkles, UserCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
-import type { ProjectSnapshot, ThreadItem } from "../types";
+import type { EnrichedWorkNode, GraphChangeSet, ProjectSnapshot, ThreadItem } from "../types";
 import { selectInboxSummary } from "../utils/inbox";
 import { formatRelativeTime } from "../utils/workflow";
 import { IdentityDot } from "./Identity";
 import { DraftCard } from "./shared/DraftCard";
 import { ElicitationCard } from "./shared/ElicitationCard";
 
-type InboxFilter = "all" | "requests" | "elicitations" | "drafts";
+type InboxFilter = "all" | "requests" | "elicitations" | "drafts" | "graph";
 
 /**
  * Dedicated "待处理" workbench using unified inbox selectors (B-11),
@@ -25,6 +25,7 @@ export function InboxView({
   onMarkItemRead,
   onToggleItemRead,
   onSelectNode,
+  onOpenChangeSetReview,
   onRefresh,
   onToast,
 }: {
@@ -37,6 +38,7 @@ export function InboxView({
   onMarkItemRead: (itemKey: string, itemTimestamp: string) => void;
   onToggleItemRead: (itemKey: string, itemTimestamp: string) => void;
   onSelectNode: (nodeId: string) => void;
+  onOpenChangeSetReview?: (changeSetId: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -76,11 +78,19 @@ export function InboxView({
   const visibleDrafts = onlyUnread
     ? summary.pendingDrafts.filter((d) => !isItemRead(`draft:${d.id}`, d.createdAt))
     : summary.pendingDrafts;
+  const visibleChangeSets = onlyUnread
+    ? summary.pendingGraphChangeSets.filter((cs) => !isItemRead(`cs:${cs.id}`, cs.updatedAt))
+    : summary.pendingGraphChangeSets;
+  const visibleClaimNodes = onlyUnread
+    ? summary.pendingClaimNodes.filter((n) => !isItemRead(`claim:${n.id}`, n.updatedAt))
+    : summary.pendingClaimNodes;
 
   const unreadCount =
     incomingRequests.filter((r) => !isItemRead(`req:${r.id}`, r.createdAt)).length +
     summary.relevantElicitations.filter((e) => !isItemRead(`el:${e.id}`, e.createdAt)).length +
-    summary.pendingDrafts.filter((d) => !isItemRead(`draft:${d.id}`, d.createdAt)).length;
+    summary.pendingDrafts.filter((d) => !isItemRead(`draft:${d.id}`, d.createdAt)).length +
+    summary.pendingGraphChangeSets.filter((cs) => !isItemRead(`cs:${cs.id}`, cs.updatedAt)).length +
+    summary.pendingClaimNodes.filter((n) => !isItemRead(`claim:${n.id}`, n.updatedAt)).length;
 
   // Flat list of navigable keys for J / K / E / R / Enter keyboard workflow
   const flatItems = useMemo(() => {
@@ -88,7 +98,17 @@ export function InboxView({
       | { kind: "request"; key: string; nodeId: string; req: ThreadItem }
       | { kind: "elicitation"; key: string; nodeId: string }
       | { kind: "draft"; key: string; nodeId: string }
+      | { kind: "changeset"; key: string; changeSetId: string; cs: GraphChangeSet }
+      | { kind: "claim"; key: string; nodeId: string; node: EnrichedWorkNode }
     > = [];
+    if (filterTab === "all" || filterTab === "graph") {
+      for (const cs of visibleChangeSets) {
+        out.push({ kind: "changeset", key: `cs:${cs.id}`, changeSetId: cs.id, cs });
+      }
+      for (const node of visibleClaimNodes) {
+        out.push({ kind: "claim", key: `claim:${node.id}`, nodeId: node.id, node });
+      }
+    }
     if (filterTab === "all" || filterTab === "requests") {
       for (const req of visibleRequests) {
         out.push({ kind: "request", key: `req:${req.id}`, nodeId: req.nodeId, req });
@@ -105,7 +125,14 @@ export function InboxView({
       }
     }
     return out;
-  }, [filterTab, visibleRequests, visibleElicitations, visibleDrafts]);
+  }, [
+    filterTab,
+    visibleChangeSets,
+    visibleClaimNodes,
+    visibleRequests,
+    visibleElicitations,
+    visibleDrafts,
+  ]);
 
   useEffect(() => {
     if (focusedIndex >= flatItems.length && flatItems.length > 0) {
@@ -155,7 +182,40 @@ export function InboxView({
     }
   }
 
-  // Keyboard-first triage: J / K navigate, Enter opens right inspector, R replies, E resolves request
+  async function handleClaimInvitedNode(node: EnrichedWorkNode) {
+    setBusyReqIds((prev) => ({ ...prev, [`claim:${node.id}`]: true }));
+    try {
+      await rossyApi.assignNode({
+        nodeId: node.id,
+        memberIds: [currentMemberId],
+        actorMemberId: currentMemberId,
+        mode: "claim",
+      });
+      onMarkItemRead(`claim:${node.id}`, node.updatedAt);
+      onToast(`已认领 ${node.title}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyReqIds((prev) => ({ ...prev, [`claim:${node.id}`]: false }));
+    }
+  }
+
+  async function handleDeclineInvitedNode(node: EnrichedWorkNode) {
+    setBusyReqIds((prev) => ({ ...prev, [`claim:${node.id}`]: true }));
+    try {
+      await rossyApi.declinePendingOwner(node.id);
+      onMarkItemRead(`claim:${node.id}`, node.updatedAt);
+      onToast(`已婉拒认领 ${node.title}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyReqIds((prev) => ({ ...prev, [`claim:${node.id}`]: false }));
+    }
+  }
+
+  // Keyboard-first triage: J / K navigate, Enter opens right inspector or preview, R replies, E resolves request
   useEffect(() => {
     if (!isVisible || hasOpenModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -175,7 +235,11 @@ export function InboxView({
         const curr = flatItems[focusedIndex];
         if (curr) {
           e.preventDefault();
-          onSelectNode(curr.nodeId);
+          if (curr.kind === "changeset") {
+            onOpenChangeSetReview?.(curr.changeSetId);
+          } else {
+            onSelectNode(curr.nodeId);
+          }
         }
       } else if (key === "r") {
         const curr = flatItems[focusedIndex];
@@ -194,16 +258,21 @@ export function InboxView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isVisible, hasOpenModal, flatItems, focusedIndex, onSelectNode]);
+  }, [isVisible, hasOpenModal, flatItems, focusedIndex, onSelectNode, onOpenChangeSetReview]);
 
+  const graphTotalCount = summary.pendingGraphChangeSets.length + summary.pendingClaimNodes.length;
   const tabs: Array<{ id: InboxFilter; label: string; count: number }> = [
     { id: "all", label: "全部", count: summary.inboxCount },
+    { id: "graph", label: "建图与认领", count: graphTotalCount },
     { id: "requests", label: "发给我的请求", count: incomingRequests.length },
     { id: "elicitations", label: "分工待确认", count: summary.relevantElicitations.length },
     { id: "drafts", label: "待确认草稿", count: summary.pendingDrafts.length },
   ];
 
   const visibleTotal =
+    (filterTab === "all" || filterTab === "graph"
+      ? visibleChangeSets.length + visibleClaimNodes.length
+      : 0) +
     (filterTab === "all" || filterTab === "requests" ? visibleRequests.length : 0) +
     (filterTab === "all" || filterTab === "elicitations" ? visibleElicitations.length : 0) +
     (filterTab === "all" || filterTab === "drafts" ? visibleDrafts.length : 0);
@@ -268,6 +337,202 @@ export function InboxView({
           </div>
         ) : (
           <div className="space-y-6">
+            {/* 0a. Pending GraphChangeSets */}
+            {(filterTab === "all" || filterTab === "graph") &&
+              visibleChangeSets.length > 0 && (
+                <section className="space-y-2.5" data-testid="inbox-graph-changesets">
+                  <h2 className="text-section font-semibold text-ink">
+                    图变更待确认（{visibleChangeSets.length}）
+                  </h2>
+                  <div className="space-y-2.5">
+                    {visibleChangeSets.map((cs) => {
+                      const unread = !isItemRead(`cs:${cs.id}`, cs.updatedAt);
+                      const isFocused = focusedKey === `cs:${cs.id}`;
+                      const nodeCount = cs.ops.filter((o) => o.op === "add_node").length;
+                      const edgeCount = cs.ops.length - nodeCount;
+                      const srcText =
+                        cs.source === "agent_proposal"
+                          ? "Agent 提案"
+                          : cs.source === "doc_plan_agent" || cs.source === "doc_plan_local"
+                            ? "文档建图"
+                            : "阻塞请求建图";
+                      return (
+                        <div
+                          key={cs.id}
+                          onClick={() => {
+                            const idx = flatItems.findIndex((x) => x.key === `cs:${cs.id}`);
+                            if (idx >= 0) setFocusedIndex(idx);
+                          }}
+                          className={`rounded-card border bg-surface p-4 transition-colors ${
+                            isFocused
+                              ? "border-ink"
+                              : unread
+                                ? "border-rule-strong"
+                                : "border-rule"
+                          }`}
+                        >
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-caption">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleItemRead(`cs:${cs.id}`, cs.updatedAt);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 font-medium ${
+                                  unread
+                                    ? "bg-wait-soft text-wait"
+                                    : "text-ink-3 hover:bg-sunken hover:text-ink-2"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    unread ? "bg-wait" : "bg-rule-strong"
+                                  }`}
+                                />
+                                {unread ? "未读" : "已读"}
+                              </button>
+                              <Sparkles className="h-3.5 w-3.5 text-wait" />
+                              <span className="font-medium text-ink">
+                                {memberName(cs.proposedByMemberId)}
+                              </span>
+                              <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-2">
+                                {srcText}
+                              </span>
+                              <span className="text-ink-3">
+                                {formatRelativeTime(cs.updatedAt)}
+                              </span>
+                            </div>
+                            <span className="font-mono text-ink-3">
+                              {nodeCount} 节点 · {edgeCount} 连线
+                            </span>
+                          </div>
+                          <p className="text-body font-medium text-ink">{cs.summary}</p>
+                          <div className="mt-3 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMarkItemRead(`cs:${cs.id}`, cs.updatedAt);
+                                onOpenChangeSetReview?.(cs.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover"
+                            >
+                              画布预览并确认
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+            {/* 0b. Pending Claim Invitations (from pendingOwnerMemberIds) */}
+            {(filterTab === "all" || filterTab === "graph") &&
+              visibleClaimNodes.length > 0 && (
+                <section className="space-y-2.5" data-testid="inbox-claim-invitations">
+                  <h2 className="text-section font-semibold text-ink">
+                    认领邀请（{visibleClaimNodes.length}）
+                  </h2>
+                  <div className="space-y-2.5">
+                    {visibleClaimNodes.map((cn) => {
+                      const unread = !isItemRead(`claim:${cn.id}`, cn.updatedAt);
+                      const isFocused = focusedKey === `claim:${cn.id}`;
+                      const busy = Boolean(busyReqIds[`claim:${cn.id}`]);
+                      return (
+                        <div
+                          key={cn.id}
+                          onClick={() => {
+                            const idx = flatItems.findIndex((x) => x.key === `claim:${cn.id}`);
+                            if (idx >= 0) setFocusedIndex(idx);
+                          }}
+                          className={`rounded-card border bg-surface p-4 transition-colors ${
+                            isFocused
+                              ? "border-ink"
+                              : unread
+                                ? "border-rule-strong"
+                                : "border-rule"
+                          }`}
+                        >
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-caption">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleItemRead(`claim:${cn.id}`, cn.updatedAt);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 font-medium ${
+                                  unread
+                                    ? "bg-wait-soft text-wait"
+                                    : "text-ink-3 hover:bg-sunken hover:text-ink-2"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    unread ? "bg-wait" : "bg-rule-strong"
+                                  }`}
+                                />
+                                {unread ? "未读" : "已读"}
+                              </button>
+                              <UserCheck className="h-3.5 w-3.5 text-wait" />
+                              <span className="font-medium text-ink">邀请你认领该节点</span>
+                              <span className="text-ink-3">
+                                {formatRelativeTime(cn.updatedAt)}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMarkItemRead(`claim:${cn.id}`, cn.updatedAt);
+                                onSelectNode(cn.id);
+                              }}
+                              className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-ink"
+                            >
+                              查看详情
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-body font-semibold text-ink">{cn.title}</div>
+                          {cn.description && cn.description !== cn.title && (
+                            <p className="mt-1 line-clamp-2 text-body text-ink-2">
+                              {cn.description}
+                            </p>
+                          )}
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleClaimInvitedNode(cn);
+                              }}
+                              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-white hover:bg-ink-hover disabled:opacity-50"
+                            >
+                              {busy ? "处理中…" : "认领"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeclineInvitedNode(cn);
+                              }}
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                            >
+                              不是我
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
             {/* 1. Incoming Requests */}
             {(filterTab === "all" || filterTab === "requests") &&
               visibleRequests.length > 0 && (

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { EnrichedWorkNode, ProjectSnapshot, WorkflowFilterState } from "../src/types.ts";
-import { isElicitationRelevantToMember, selectInboxSummary } from "../src/utils/inbox.ts";
+import type {
+  EnrichedWorkNode,
+  GraphChangeSet,
+  ProjectSnapshot,
+  WorkflowFilterState,
+} from "../src/types.ts";
+import {
+  isChangeSetActionableForMember,
+  isElicitationRelevantToMember,
+  selectInboxSummary,
+} from "../src/utils/inbox.ts";
 import {
   canNavBack,
   canNavForward,
@@ -13,12 +22,15 @@ import {
   type NavEntry,
 } from "../src/utils/navHistory.ts";
 import {
+  canMemberApproveChangeSetOp,
   canMemberDeleteNode,
   classifySubNodeVisibility,
+  computeGhostPreviewLayout,
   describeNodeDeleteImpact,
   extractMentionedMemberIds,
   filterSnapshotNodes,
   isWaitingOnPredecessorsOnly,
+  parseTextToGraphOpsOffline,
   suggestPredecessorNodes,
   wouldCreateDependencyCycleLocal,
 } from "../src/utils/workflow.ts";
@@ -307,4 +319,143 @@ test("Node delete permission and impact summary mirror backend rules", () => {
   const impact = describeNodeDeleteImpact(snap, nOwned);
   assert.ok(impact.includes("1 条下游依赖"));
   assert.ok(impact.includes("1 个子项"));
+});
+
+test("Offline paragraph-to-graph parser distinguishes explicit ordering (blocks) vs parallel (related)", () => {
+  const snap = makeSnapshot([
+    makeNode({ id: "n_existing", title: "已有鉴权基础", ownerMemberIds: ["m_bob"] }),
+  ]);
+  const seqRes = parseTextToGraphOpsOffline(
+    "1. 产品先确认支付价格方案\n2. 价格方案确认后，后端提供价格查询接口\n3. 接口完成后，前端设计支付弹窗界面",
+    snap,
+    { groupIds: ["grp_pay"] },
+  );
+  const addNodes = seqRes.ops.filter((o) => o.op === "add_node");
+  const addEdges = seqRes.ops.filter((o) => o.op === "add_edge");
+  assert.equal(addNodes.length, 3);
+  assert.equal(addNodes[1]?.title, "后端提供价格查询接口");
+  assert.equal(addNodes[2]?.title, "前端设计支付弹窗界面");
+  assert.equal(addEdges.length, 2);
+  assert.equal(addEdges[0]?.kind, "blocks");
+  assert.equal(addEdges[1]?.kind, "blocks");
+
+  const parRes = parseTextToGraphOpsOffline(
+    "- 整理活动 FAQ 文档\n- 准备上线邮件模板",
+    snap,
+    { defaultTrack: "general" },
+  );
+  const parEdges = parRes.ops.filter((o) => o.op === "add_edge");
+  assert.equal(parEdges.length, 1);
+  assert.equal(parEdges[0]?.kind, "related");
+});
+
+test("Ghost preview layout preserves negative x when inserting upstream of an existing node", () => {
+  const existing = makeNode({ id: "n_target", title: "最终发布", posX: 100, posY: 200 });
+  const cs: GraphChangeSet = {
+    id: "gcs_1",
+    projectId: "p1",
+    source: "doc_plan_local",
+    proposedByMemberId: "m_chen",
+    summary: "补齐前置步骤",
+    ops: [
+      { op: "add_node", tempId: "tmp_1", title: "灰度演练", description: "先做演练", track: "engineering", priority: "P1" },
+      { op: "add_edge", fromRef: "tmp_1", toRef: "n_target", kind: "blocks", reason: "演练后发布" },
+    ],
+    perOpConfidence: [0.9, 0.9],
+    groundedInEventIds: [],
+    groundedInArtifactIds: [],
+    baseGraphVersion: 1,
+    status: "pending",
+    opStates: ["pending", "pending"],
+    approvals: [],
+    reviewerMemberIds: ["m_chen"],
+    validationIssues: [],
+    batches: [],
+    createdAt: "2026-12-18T00:00:00.000Z",
+    updatedAt: "2026-12-18T00:00:00.000Z",
+  };
+  const layout = computeGhostPreviewLayout([existing], cs);
+  assert.ok(layout.tmp_1, "tmp_1 should receive coordinates");
+  assert.ok(layout.tmp_1.posX < existing.posX, "upstream ghost node should sit left of existing node (negative x preserved)");
+});
+
+test("Unified Inbox counts pending GraphChangeSets by per-op authorization and pendingOwnerMemberIds claim invites", () => {
+  const claimNode = makeNode({
+    id: "n_claim",
+    title: "待后端小王认领的前置接口",
+    ownerMemberIds: [],
+    pendingOwnerMemberIds: ["m_bob"],
+  });
+  const snap = makeSnapshot([claimNode]);
+  snap.pendingGraphChangeSets = [
+    {
+      id: "gcs_2",
+      projectId: "p1",
+      source: "agent_proposal",
+      proposedByMemberId: "m_alice",
+      summary: "跨人建图提案",
+      ops: [
+        { op: "add_node", tempId: "tmp_a", title: "新节点", description: "描述", track: "engineering" },
+      ],
+      perOpConfidence: [0.9],
+      groundedInEventIds: [],
+      groundedInArtifactIds: [],
+      baseGraphVersion: 1,
+      status: "pending",
+      opStates: ["pending"],
+      approvals: [
+        {
+          opIndex: 0,
+          requiredApproverGroups: [["m_bob"]],
+          satisfiedGroupIndexes: [],
+        },
+      ],
+      reviewerMemberIds: ["m_bob"],
+      validationIssues: [],
+      batches: [],
+      createdAt: "2026-12-18T00:00:00.000Z",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    },
+  ];
+
+  assert.equal(
+    canMemberApproveChangeSetOp("m_bob", snap.pendingGraphChangeSets[0]!.approvals[0], false),
+    true,
+  );
+  assert.equal(
+    canMemberApproveChangeSetOp("m_alice", snap.pendingGraphChangeSets[0]!.approvals[0], false),
+    false,
+  );
+  assert.equal(isChangeSetActionableForMember(snap.pendingGraphChangeSets[0]!, snap, "m_bob"), true);
+  assert.equal(isChangeSetActionableForMember(snap.pendingGraphChangeSets[0]!, snap, "m_alice"), false);
+
+  const bobSummary = selectInboxSummary(snap, "m_bob");
+  assert.equal(bobSummary.pendingGraphChangeSets.length, 1);
+  assert.equal(bobSummary.pendingClaimNodes.length, 1);
+  assert.equal(bobSummary.inboxCount, 2);
+
+  const aliceSummary = selectInboxSummary(snap, "m_alice");
+  assert.equal(aliceSummary.pendingGraphChangeSets.length, 0);
+  assert.equal(aliceSummary.pendingClaimNodes.length, 0);
+  assert.equal(aliceSummary.inboxCount, 0);
+});
+
+test("Sub-node with cross-parent blocks dependency promotes to satellite on canvas", () => {
+  const parentA = makeNode({ id: "pA", title: "父A", ownerMemberIds: ["m_bob"] });
+  const parentB = makeNode({ id: "pB", title: "父B", ownerMemberIds: ["m_bob"] });
+  const subA = makeNode({
+    id: "sA",
+    title: "子A",
+    parentId: "pA",
+    ownerMemberIds: ["m_bob"],
+    dependsOn: ["pB"],
+  });
+  const vis = classifySubNodeVisibility({
+    node: subA,
+    allNodes: [parentA, parentB, subA],
+    viewerMemberId: "m_bob",
+    expandAll: false,
+  });
+  assert.equal(vis.displayMode, "satellite");
+  assert.ok(vis.reasons.includes("跨节点依赖"));
 });

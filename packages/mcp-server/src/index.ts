@@ -85,6 +85,25 @@ function buildPromptMessages(
       ],
     };
   }
+  if (name === "rossy_plan_from_document") {
+    const projectId = typeof args.projectId === "string" ? args.projectId : "<projectId>";
+    const docHint =
+      typeof args.documentHint === "string" && args.documentHint.trim()
+        ? `（文档：${args.documentHint.trim()}）`
+        : "";
+    return {
+      description: "从 PRD / 会议纪要 / 需求文档生成研发与非研发双轨工作流建图提案",
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `请为 Rossy 项目 ${projectId} 执行文档建图${docHint}：\n1. 先调用 rossy_get_graph_context(projectId="${projectId}") 读取现有节点与成员职责画像。\n2. 阅读文档，提取 2–6 个交付物级节点（覆盖研发与非研发双轨），已有相近节点优先复用其 nodeId，不要重复新建。\n3. 每个节点填写 quote（原文依据）与建议负责人（按成员画像匹配，拿不准留空）。\n4. 只有原文明确存在先后因果时才用 kind="blocks" 并附 quote，不确定顺序一律用 kind="related"。\n5. 调用 rossy_propose_graph_changes（设置 planFromDocument=true），提交后告知用户前往 Rossy 画布确认。`,
+          },
+        },
+      ],
+    };
+  }
   return null;
 }
 

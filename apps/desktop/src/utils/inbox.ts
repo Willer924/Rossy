@@ -1,10 +1,36 @@
 import type {
+  EnrichedWorkNode,
   FileConflictAdvisory,
+  GraphChangeSet,
   PrivateDraft,
   ProjectSnapshot,
   ThreadItem,
   UnifiedElicitation,
 } from "../types";
+import { canMemberApproveChangeSetOp } from "./workflow.ts";
+
+/**
+ * Checks whether a pending/partially-applied GraphChangeSet has at least one op
+ * that the given member is authorized to review and apply.
+ */
+export function isChangeSetActionableForMember(
+  cs: GraphChangeSet,
+  snapshot: ProjectSnapshot,
+  memberId: string,
+): boolean {
+  if (cs.status !== "pending" && cs.status !== "partially_applied") return false;
+  const member = snapshot.members.find((m) => m.id === memberId);
+  const isAdmin = Boolean(
+    member?.workspaceRole === "admin" ||
+      snapshot.project.adminMemberIds?.includes(memberId),
+  );
+  return cs.ops.some((_, idx) => {
+    const st = cs.opStates[idx];
+    if (st !== "pending" && st !== "awaiting_others") return false;
+    const appr = cs.approvals.find((a) => a.opIndex === idx);
+    return canMemberApproveChangeSetOp(memberId, appr, isAdmin);
+  });
+}
 
 /**
  * B-11 fix: Determines whether an open elicitation card should appear in a member's
@@ -33,6 +59,8 @@ export interface InboxSummary {
   relevantElicitations: UnifiedElicitation[];
   allOpenElicitations: UnifiedElicitation[];
   pendingDrafts: PrivateDraft[];
+  pendingGraphChangeSets: GraphChangeSet[];
+  pendingClaimNodes: EnrichedWorkNode[];
   conflicts: FileConflictAdvisory[];
   myConflicts: FileConflictAdvisory[];
   /** Unified count for Left Sidebar "待处理", Inbox page, and Right Inspector summary (excludes conflicts). */
@@ -55,6 +83,8 @@ export function selectInboxSummary(
       relevantElicitations: [],
       allOpenElicitations: [],
       pendingDrafts: [],
+      pendingGraphChangeSets: [],
+      pendingClaimNodes: [],
       conflicts: [],
       myConflicts: [],
       inboxCount: 0,
@@ -79,13 +109,27 @@ export function selectInboxSummary(
     (d) => d.status === "pending_owner" && d.ownerMemberId === currentMemberId,
   );
 
+  const pendingGraphChangeSets = (snapshot.pendingGraphChangeSets ?? []).filter((cs) =>
+    isChangeSetActionableForMember(cs, snapshot, currentMemberId),
+  );
+
+  const pendingClaimNodes = snapshot.nodes.filter(
+    (n) =>
+      !n.ownerMemberIds.includes(currentMemberId) &&
+      (n.pendingOwnerMemberIds ?? []).includes(currentMemberId),
+  );
+
   const conflicts = snapshot.conflicts;
   const myConflicts = conflicts.filter((c) =>
     c.participants.some((p) => p.memberId === currentMemberId),
   );
 
   const inboxCount =
-    incomingRequests.length + relevantElicitations.length + pendingDrafts.length;
+    incomingRequests.length +
+    relevantElicitations.length +
+    pendingDrafts.length +
+    pendingGraphChangeSets.length +
+    pendingClaimNodes.length;
 
   return {
     incomingRequests,
@@ -93,6 +137,8 @@ export function selectInboxSummary(
     relevantElicitations,
     allOpenElicitations,
     pendingDrafts,
+    pendingGraphChangeSets,
+    pendingClaimNodes,
     conflicts,
     myConflicts,
     inboxCount,

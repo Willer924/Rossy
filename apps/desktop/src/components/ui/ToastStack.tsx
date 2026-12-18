@@ -14,15 +14,19 @@ export interface ToastNotice {
 export function ToastStack({
   items,
   onDismiss,
+  liftForFooter = false,
 }: {
   items: ToastNotice[];
   onDismiss: (id: string) => void;
+  liftForFooter?: boolean;
 }) {
   if (items.length === 0) return null;
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-4 right-4 z-[60] flex max-w-md flex-col items-end gap-2"
+      className={`pointer-events-none fixed right-4 z-[60] flex max-w-md flex-col items-end gap-2 ${
+        liftForFooter ? "bottom-16" : "bottom-4"
+      }`}
     >
       {items.slice(-3).map((item) => (
         <div

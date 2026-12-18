@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +12,20 @@ import {
   type AgentScope,
   type ArtifactRef,
   type AutonomyLevel,
+  type EdgeOriginRecord,
+  type EdgeOriginType,
   type GitHubPrInfo,
+  type GraphApplyBatch,
+  type GraphChangeSet,
+  type GraphChangeSetSource,
+  type GraphChangeSetStatus,
+  type GraphEdgeKind,
+  type GraphMetricEvent,
+  type GraphMetricEventType,
+  type GraphOp,
+  type GraphOpApproval,
+  type GraphOpState,
+  type GraphOpValidationIssue,
   type GroupColor,
   type ManualStatusOverride,
   type McpAuditLogEntry,
@@ -35,6 +49,7 @@ import {
 
 export interface NodeDeleteUndoMeta {
   downstreamDepNodeIds: string[];
+  downstreamRelatedNodeIds?: string[];
   detachedPrimaryChildIds: string[];
   detachedLinkedChildIds: string[];
   deletedByMemberId: string;
@@ -427,12 +442,82 @@ export class RossyStore {
         finished_at TEXT,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS graph_changesets (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        proposed_by_member_id TEXT NOT NULL,
+        proposed_by_agent_id TEXT,
+        origin_request_id TEXT,
+        idempotency_key TEXT,
+        ops_json TEXT NOT NULL,
+        per_op_confidence_json TEXT NOT NULL DEFAULT '[]',
+        op_states_json TEXT NOT NULL DEFAULT '[]',
+        approvals_json TEXT NOT NULL DEFAULT '[]',
+        grounded_in_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        grounded_in_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        reviewer_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        validation_issues_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending',
+        base_graph_version INTEGER NOT NULL DEFAULT 1,
+        batches_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_graph_changesets_project_status
+        ON graph_changesets (project_id, status, created_at DESC);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_graph_changesets_origin_request
+        ON graph_changesets (origin_request_id) WHERE origin_request_id IS NOT NULL;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_graph_changesets_idempotency
+        ON graph_changesets (project_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS graph_edge_origins (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        dep_node_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        origin_type TEXT NOT NULL,
+        changeset_id TEXT,
+        origin_request_id TEXT,
+        created_by_member_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_edge_origins_edge
+        ON graph_edge_origins (node_id, dep_node_id, kind);
+
+      CREATE INDEX IF NOT EXISTS idx_edge_origins_request
+        ON graph_edge_origins (origin_request_id) WHERE origin_request_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS graph_metric_events (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        changeset_id TEXT,
+        source TEXT,
+        event TEXT NOT NULL,
+        op_count INTEGER NOT NULL DEFAULT 0,
+        edited_op_count INTEGER NOT NULL DEFAULT 0,
+        actor_member_id TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_graph_metric_events_project
+        ON graph_metric_events (project_id, created_at DESC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
     this.ensureColumn("projects", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
     this.ensureColumn("projects", "admin_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("projects", "graph_version", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("members", "email", "TEXT");
     this.ensureColumn("members", "workspace_role", "TEXT NOT NULL DEFAULT 'member'");
     this.ensureColumn("members", "github_login", "TEXT");
@@ -441,6 +526,10 @@ export class RossyStore {
     this.ensureColumn("work_nodes", "linked_parent_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "promoted_to_canvas", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("work_nodes", "grounded_in_event_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "related_to_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "pending_owner_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "origin_request_id", "TEXT");
+    this.ensureColumn("work_nodes", "created_by_changeset_id", "TEXT");
     this.ensureColumn("work_nodes", "group_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "group_visibility", "TEXT NOT NULL DEFAULT 'project'");
     this.ensureColumn("work_nodes", "deleted_at", "TEXT");
@@ -525,6 +614,11 @@ export class RossyStore {
       memberIds: r.member_ids_json
         ? (JSON.parse(String(r.member_ids_json)) as string[])
         : [],
+      graphVersion: r.graph_version !== undefined && r.graph_version !== null ? Number(r.graph_version) : 1,
+      autoGraphFromBlockingRequest:
+        r.auto_graph_from_blocking_request === undefined || r.auto_graph_from_blocking_request === null
+          ? true
+          : Boolean(r.auto_graph_from_blocking_request),
       createdAt: String(r.created_at),
     };
   }
@@ -548,8 +642,9 @@ export class RossyStore {
       .prepare(
         `INSERT INTO projects (
            id, workspace_id, name, description, default_track, max_auto_hops,
-           repo_urls_json, admin_member_ids_json, member_ids_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           repo_urls_json, admin_member_ids_json, member_ids_json,
+           graph_version, auto_graph_from_blocking_request, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            workspace_id = excluded.workspace_id,
            name = excluded.name,
@@ -558,7 +653,8 @@ export class RossyStore {
            max_auto_hops = excluded.max_auto_hops,
            repo_urls_json = excluded.repo_urls_json,
            admin_member_ids_json = excluded.admin_member_ids_json,
-           member_ids_json = excluded.member_ids_json`,
+           member_ids_json = excluded.member_ids_json,
+           auto_graph_from_blocking_request = excluded.auto_graph_from_blocking_request`,
       )
       .run(
         project.id,
@@ -570,8 +666,20 @@ export class RossyStore {
         JSON.stringify(project.repoUrls),
         JSON.stringify(project.adminMemberIds ?? []),
         JSON.stringify(project.memberIds ?? []),
+        project.graphVersion ?? 1,
+        project.autoGraphFromBlockingRequest === false ? 0 : 1,
         project.createdAt,
       );
+  }
+
+  bumpProjectGraphVersion(projectId: string): number {
+    this.db
+      .prepare("UPDATE projects SET graph_version = COALESCE(graph_version, 1) + 1 WHERE id = ?")
+      .run(projectId);
+    const row = this.db
+      .prepare("SELECT graph_version FROM projects WHERE id = ?")
+      .get(projectId) as Record<string, unknown> | undefined;
+    return row ? Number(row.graph_version ?? 1) : 1;
   }
 
   // ---- Members ----
@@ -1012,7 +1120,15 @@ export class RossyStore {
         ? (JSON.parse(String(r.grounded_in_event_ids_json)) as string[])
         : [],
       dependsOn: JSON.parse(String(r.depends_on_json)) as string[],
+      relatedTo: r.related_to_json ? (JSON.parse(String(r.related_to_json)) as string[]) : [],
       ownerMemberIds: JSON.parse(String(r.owner_member_ids_json)) as string[],
+      pendingOwnerMemberIds: r.pending_owner_member_ids_json
+        ? (JSON.parse(String(r.pending_owner_member_ids_json)) as string[])
+        : [],
+      ...(r.origin_request_id ? { originRequestId: String(r.origin_request_id) } : {}),
+      ...(r.created_by_changeset_id
+        ? { createdByChangeSetId: String(r.created_by_changeset_id) }
+        : {}),
       groupIds: r.group_ids_json ? (JSON.parse(String(r.group_ids_json)) as string[]) : [],
       groupVisibility: (r.group_visibility ? String(r.group_visibility) : "project") as NodeGroupVisibility,
       ...(r.autonomy_override
@@ -1063,30 +1179,64 @@ export class RossyStore {
   }
 
   markNodeDeleted(nodeId: string, deletedAtIso: string, undo: NodeDeleteUndoMeta): void {
+    const existing = this.db
+      .prepare("SELECT project_id FROM work_nodes WHERE id = ?")
+      .get(nodeId) as Record<string, unknown> | undefined;
     this.db
       .prepare(
         "UPDATE work_nodes SET deleted_at = ?, delete_undo_json = ?, updated_at = ? WHERE id = ?",
       )
       .run(deletedAtIso, JSON.stringify(undo), deletedAtIso, nodeId);
+    if (existing?.project_id) {
+      this.bumpProjectGraphVersion(String(existing.project_id));
+    }
   }
 
   restoreDeletedNode(nodeId: string, nowIso: string): void {
+    const existing = this.db
+      .prepare("SELECT project_id FROM work_nodes WHERE id = ?")
+      .get(nodeId) as Record<string, unknown> | undefined;
     this.db
       .prepare(
         "UPDATE work_nodes SET deleted_at = NULL, delete_undo_json = NULL, updated_at = ? WHERE id = ?",
       )
       .run(nowIso, nodeId);
+    if (existing?.project_id) {
+      this.bumpProjectGraphVersion(String(existing.project_id));
+    }
   }
 
   upsertNode(node: StoredWorkNode): void {
+    const linkedJson = JSON.stringify(node.linkedParentIds ?? []);
+    const dependsJson = JSON.stringify(node.dependsOn);
+    const relatedJson = JSON.stringify(node.relatedTo ?? []);
+    const pendingOwnersJson = JSON.stringify(node.pendingOwnerMemberIds ?? []);
+    const nextParentId = node.parentId ?? null;
+
+    const prev = this.db
+      .prepare(
+        `SELECT parent_id, linked_parent_ids_json, depends_on_json, related_to_json, deleted_at
+         FROM work_nodes WHERE id = ?`,
+      )
+      .get(node.id) as Record<string, unknown> | undefined;
+
+    const structuralChanged =
+      !prev ||
+      (prev.parent_id ?? null) !== nextParentId ||
+      String(prev.linked_parent_ids_json ?? "[]") !== linkedJson ||
+      String(prev.depends_on_json ?? "[]") !== dependsJson ||
+      String(prev.related_to_json ?? "[]") !== relatedJson;
+
     this.db
       .prepare(
         `INSERT INTO work_nodes (
            id, project_id, title, description, track, priority, parent_id,
            linked_parent_ids_json, promoted_to_canvas, grounded_in_event_ids_json,
-           depends_on_json, owner_member_ids_json, group_ids_json, group_visibility, autonomy_override, artifact_refs_json,
+           depends_on_json, related_to_json, owner_member_ids_json, pending_owner_member_ids_json,
+           origin_request_id, created_by_changeset_id, group_ids_json, group_visibility,
+           autonomy_override, artifact_refs_json,
            manual_status_override_json, thread_version, pos_x, pos_y, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            description = excluded.description,
@@ -1097,7 +1247,11 @@ export class RossyStore {
            promoted_to_canvas = excluded.promoted_to_canvas,
            grounded_in_event_ids_json = excluded.grounded_in_event_ids_json,
            depends_on_json = excluded.depends_on_json,
+           related_to_json = excluded.related_to_json,
            owner_member_ids_json = excluded.owner_member_ids_json,
+           pending_owner_member_ids_json = excluded.pending_owner_member_ids_json,
+           origin_request_id = excluded.origin_request_id,
+           created_by_changeset_id = excluded.created_by_changeset_id,
            group_ids_json = excluded.group_ids_json,
            group_visibility = excluded.group_visibility,
            autonomy_override = excluded.autonomy_override,
@@ -1115,12 +1269,16 @@ export class RossyStore {
         node.description,
         node.track,
         node.priority ?? "P2",
-        node.parentId ?? null,
-        JSON.stringify(node.linkedParentIds ?? []),
+        nextParentId,
+        linkedJson,
         node.promotedToCanvas ? 1 : 0,
         JSON.stringify(node.groundedInEventIds ?? []),
-        JSON.stringify(node.dependsOn),
+        dependsJson,
+        relatedJson,
         JSON.stringify(node.ownerMemberIds),
+        pendingOwnersJson,
+        node.originRequestId ?? null,
+        node.createdByChangeSetId ?? null,
         JSON.stringify(node.groupIds ?? []),
         node.groupVisibility ?? "project",
         node.autonomyOverride ?? null,
@@ -1132,6 +1290,10 @@ export class RossyStore {
         node.createdAt,
         node.updatedAt,
       );
+
+    if (structuralChanged) {
+      this.bumpProjectGraphVersion(node.projectId);
+    }
   }
 
   bumpThreadVersion(nodeId: string, nowIso: string): number {
@@ -1838,5 +2000,339 @@ export class RossyStore {
       )
       .all(nodeId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapAgentRunRow(r));
+  }
+
+  // ---- Graph ChangeSets ----
+
+  private mapGraphChangeSet(r: Record<string, unknown>): GraphChangeSet {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      source: String(r.source) as GraphChangeSetSource,
+      summary: String(r.summary ?? ""),
+      proposedByMemberId: String(r.proposed_by_member_id),
+      ...(r.proposed_by_agent_id ? { proposedByAgentId: String(r.proposed_by_agent_id) } : {}),
+      ...(r.origin_request_id ? { originRequestId: String(r.origin_request_id) } : {}),
+      ...(r.idempotency_key ? { idempotencyKey: String(r.idempotency_key) } : {}),
+      ops: JSON.parse(String(r.ops_json)) as GraphOp[],
+      perOpConfidence: JSON.parse(String(r.per_op_confidence_json ?? "[]")) as number[],
+      opStates: JSON.parse(String(r.op_states_json ?? "[]")) as GraphOpState[],
+      approvals: JSON.parse(String(r.approvals_json ?? "[]")) as GraphOpApproval[],
+      groundedInEventIds: JSON.parse(String(r.grounded_in_event_ids_json ?? "[]")) as string[],
+      groundedInArtifactIds: JSON.parse(String(r.grounded_in_artifact_ids_json ?? "[]")) as string[],
+      reviewerMemberIds: JSON.parse(String(r.reviewer_member_ids_json ?? "[]")) as string[],
+      validationIssues: JSON.parse(String(r.validation_issues_json ?? "[]")) as GraphOpValidationIssue[],
+      status: String(r.status) as GraphChangeSetStatus,
+      baseGraphVersion: Number(r.base_graph_version ?? 1),
+      batches: JSON.parse(String(r.batches_json ?? "[]")) as GraphApplyBatch[],
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  insertGraphChangeSet(cs: GraphChangeSet): void {
+    this.db
+      .prepare(
+        `INSERT INTO graph_changesets (
+           id, project_id, source, summary, proposed_by_member_id, proposed_by_agent_id,
+           origin_request_id, idempotency_key, ops_json, per_op_confidence_json,
+           op_states_json, approvals_json, grounded_in_event_ids_json, grounded_in_artifact_ids_json,
+           reviewer_member_ids_json, validation_issues_json, status, base_graph_version,
+           batches_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        cs.id,
+        cs.projectId,
+        cs.source,
+        cs.summary,
+        cs.proposedByMemberId,
+        cs.proposedByAgentId ?? null,
+        cs.originRequestId ?? null,
+        cs.idempotencyKey ?? null,
+        JSON.stringify(cs.ops),
+        JSON.stringify(cs.perOpConfidence),
+        JSON.stringify(cs.opStates),
+        JSON.stringify(cs.approvals),
+        JSON.stringify(cs.groundedInEventIds),
+        JSON.stringify(cs.groundedInArtifactIds),
+        JSON.stringify(cs.reviewerMemberIds),
+        JSON.stringify(cs.validationIssues),
+        cs.status,
+        cs.baseGraphVersion,
+        JSON.stringify(cs.batches),
+        cs.createdAt,
+        cs.updatedAt,
+      );
+  }
+
+  updateGraphChangeSet(cs: GraphChangeSet): void {
+    this.db
+      .prepare(
+        `UPDATE graph_changesets SET
+           summary = ?,
+           ops_json = ?,
+           per_op_confidence_json = ?,
+           op_states_json = ?,
+           approvals_json = ?,
+           reviewer_member_ids_json = ?,
+           validation_issues_json = ?,
+           status = ?,
+           batches_json = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        cs.summary,
+        JSON.stringify(cs.ops),
+        JSON.stringify(cs.perOpConfidence),
+        JSON.stringify(cs.opStates),
+        JSON.stringify(cs.approvals),
+        JSON.stringify(cs.reviewerMemberIds),
+        JSON.stringify(cs.validationIssues),
+        cs.status,
+        JSON.stringify(cs.batches),
+        cs.updatedAt,
+        cs.id,
+      );
+  }
+
+  getGraphChangeSet(id: string): GraphChangeSet | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM graph_changesets WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapGraphChangeSet(r) : undefined;
+  }
+
+  getGraphChangeSetByOriginRequest(requestId: string): GraphChangeSet | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM graph_changesets WHERE origin_request_id = ?")
+      .get(requestId) as Record<string, unknown> | undefined;
+    return r ? this.mapGraphChangeSet(r) : undefined;
+  }
+
+  getGraphChangeSetByIdempotencyKey(projectId: string, key: string): GraphChangeSet | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM graph_changesets WHERE project_id = ? AND idempotency_key = ?")
+      .get(projectId, key) as Record<string, unknown> | undefined;
+    return r ? this.mapGraphChangeSet(r) : undefined;
+  }
+
+  listGraphChangeSets(
+    projectId: string,
+    options: { statuses?: GraphChangeSetStatus[]; limit?: number } = {},
+  ): GraphChangeSet[] {
+    const limit = options.limit ?? 100;
+    if (options.statuses && options.statuses.length > 0) {
+      const placeholders = options.statuses.map(() => "?").join(", ");
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM graph_changesets
+           WHERE project_id = ? AND status IN (${placeholders})
+           ORDER BY created_at DESC LIMIT ?`,
+        )
+        .all(projectId, ...options.statuses, limit) as Array<Record<string, unknown>>;
+      return rows.map((r) => this.mapGraphChangeSet(r));
+    }
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM graph_changesets WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapGraphChangeSet(r));
+  }
+
+  countRecentAgentChangeSets(agentId: string, sinceIso: string): number {
+    const r = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM graph_changesets WHERE proposed_by_agent_id = ? AND created_at >= ?",
+      )
+      .get(agentId, sinceIso) as Record<string, unknown> | undefined;
+    return r ? Number(r.cnt ?? 0) : 0;
+  }
+
+  countPendingChangeSets(projectId: string): number {
+    const r = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM graph_changesets WHERE project_id = ? AND status IN ('pending', 'partially_applied')",
+      )
+      .get(projectId) as Record<string, unknown> | undefined;
+    return r ? Number(r.cnt ?? 0) : 0;
+  }
+
+  markStaleChangeSets(olderThanIso: string, nowIso: string): GraphChangeSet[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM graph_changesets WHERE status = 'pending' AND created_at < ?",
+      )
+      .all(olderThanIso) as Array<Record<string, unknown>>;
+    const staleList = rows.map((r) => this.mapGraphChangeSet(r));
+    if (staleList.length > 0) {
+      this.db
+        .prepare(
+          "UPDATE graph_changesets SET status = 'stale', updated_at = ? WHERE status = 'pending' AND created_at < ?",
+        )
+        .run(nowIso, olderThanIso);
+    }
+    return staleList;
+  }
+
+  // ---- Graph Edge Origins ----
+
+  private mapEdgeOrigin(r: Record<string, unknown>): EdgeOriginRecord {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      nodeId: String(r.node_id),
+      depNodeId: String(r.dep_node_id),
+      kind: String(r.kind) as GraphEdgeKind,
+      originType: String(r.origin_type) as EdgeOriginType,
+      ...(r.changeset_id ? { changeSetId: String(r.changeset_id) } : {}),
+      ...(r.origin_request_id ? { originRequestId: String(r.origin_request_id) } : {}),
+      createdByMemberId: String(r.created_by_member_id),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  insertEdgeOrigin(record: EdgeOriginRecord): EdgeOriginRecord {
+    const id = record.id ?? `eo_${randomUUID().slice(0, 10)}`;
+    this.db
+      .prepare(
+        `INSERT INTO graph_edge_origins (
+           id, project_id, node_id, dep_node_id, kind, origin_type,
+           changeset_id, origin_request_id, created_by_member_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        record.projectId,
+        record.nodeId,
+        record.depNodeId,
+        record.kind,
+        record.originType,
+        record.changeSetId ?? null,
+        record.originRequestId ?? null,
+        record.createdByMemberId,
+        record.createdAt,
+      );
+    return { ...record, id };
+  }
+
+  listEdgeOrigins(filter: {
+    projectId?: string;
+    nodeId?: string;
+    depNodeId?: string;
+    kind?: GraphEdgeKind;
+    originRequestId?: string;
+    changeSetId?: string;
+    originTypes?: EdgeOriginType[];
+  }): EdgeOriginRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string> = [];
+    if (filter.projectId) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.nodeId) {
+      clauses.push("node_id = ?");
+      params.push(filter.nodeId);
+    }
+    if (filter.depNodeId) {
+      clauses.push("dep_node_id = ?");
+      params.push(filter.depNodeId);
+    }
+    if (filter.kind) {
+      clauses.push("kind = ?");
+      params.push(filter.kind);
+    }
+    if (filter.originRequestId) {
+      clauses.push("origin_request_id = ?");
+      params.push(filter.originRequestId);
+    }
+    if (filter.changeSetId) {
+      clauses.push("changeset_id = ?");
+      params.push(filter.changeSetId);
+    }
+    if (filter.originTypes && filter.originTypes.length > 0) {
+      clauses.push(`origin_type IN (${filter.originTypes.map(() => "?").join(", ")})`);
+      params.push(...filter.originTypes);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM graph_edge_origins ${where} ORDER BY created_at ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEdgeOrigin(r));
+  }
+
+  deleteEdgeOrigins(filter: {
+    id?: string;
+    nodeId?: string;
+    depNodeId?: string;
+    kind?: GraphEdgeKind;
+    originRequestId?: string;
+    changeSetId?: string;
+  }): EdgeOriginRecord[] {
+    const existing = this.listEdgeOrigins({
+      ...(filter.nodeId ? { nodeId: filter.nodeId } : {}),
+      ...(filter.depNodeId ? { depNodeId: filter.depNodeId } : {}),
+      ...(filter.kind ? { kind: filter.kind } : {}),
+      ...(filter.originRequestId ? { originRequestId: filter.originRequestId } : {}),
+      ...(filter.changeSetId ? { changeSetId: filter.changeSetId } : {}),
+    }).filter((r) => (!filter.id ? true : r.id === filter.id));
+
+    for (const row of existing) {
+      if (row.id) {
+        this.db.prepare("DELETE FROM graph_edge_origins WHERE id = ?").run(row.id);
+      }
+    }
+    return existing;
+  }
+
+  // ---- Graph Metric Events ----
+
+  insertGraphMetricEvent(event: Omit<GraphMetricEvent, "id"> & { id?: string }): GraphMetricEvent {
+    const id = event.id ?? `gme_${randomUUID().slice(0, 10)}`;
+    this.db
+      .prepare(
+        `INSERT INTO graph_metric_events (
+           id, project_id, changeset_id, source, event, op_count,
+           edited_op_count, actor_member_id, detail_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        event.projectId,
+        event.changeSetId ?? null,
+        event.source ?? null,
+        event.event,
+        event.opCount,
+        event.editedOpCount,
+        event.actorMemberId ?? null,
+        JSON.stringify(event.detail ?? {}),
+        event.createdAt,
+      );
+    return { ...event, id };
+  }
+
+  listGraphMetricEvents(projectId: string, sinceIso: string): GraphMetricEvent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM graph_metric_events
+         WHERE project_id = ? AND created_at >= ?
+         ORDER BY created_at DESC`,
+      )
+      .all(projectId, sinceIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      ...(r.changeset_id ? { changeSetId: String(r.changeset_id) } : {}),
+      ...(r.source ? { source: String(r.source) } : {}),
+      event: String(r.event) as GraphMetricEventType,
+      opCount: Number(r.op_count ?? 0),
+      editedOpCount: Number(r.edited_op_count ?? 0),
+      ...(r.actor_member_id ? { actorMemberId: String(r.actor_member_id) } : {}),
+      detail: JSON.parse(String(r.detail_json ?? "{}")) as Record<string, unknown>,
+      createdAt: String(r.created_at),
+    }));
   }
 }

@@ -105,6 +105,7 @@ export type AgentScope =
   | "triage"
   | "write_progress"
   | "write_collab"
+  | "write_graph"
   | "owner_private";
 
 export type McpAuditStatus =
@@ -156,6 +157,8 @@ export interface Project {
   repoUrls: string[];
   adminMemberIds?: string[];
   memberIds?: string[];
+  graphVersion?: number;
+  autoGraphFromBlockingRequest?: boolean;
   createdAt: string;
 }
 
@@ -231,7 +234,11 @@ export interface EnrichedWorkNode {
   promotedToCanvas: boolean;
   groundedInEventIds: string[];
   dependsOn: string[];
+  relatedTo?: string[];
   ownerMemberIds: string[];
+  pendingOwnerMemberIds?: string[];
+  originRequestId?: string;
+  createdByChangeSetId?: string;
   groupIds: string[];
   groupVisibility: NodeGroupVisibility;
   autonomyOverride?: AutonomyLevel;
@@ -457,6 +464,187 @@ export interface ExecutionFinishEvent {
   error?: string | null;
 }
 
+export type GraphEdgeKind = "blocks" | "related";
+
+export type EdgeOriginType = "manual" | "changeset" | "request_rule";
+
+export interface EdgeOriginRecord {
+  id?: string;
+  projectId: string;
+  nodeId: string;
+  depNodeId: string;
+  kind: GraphEdgeKind;
+  originType: EdgeOriginType;
+  changeSetId?: string;
+  originRequestId?: string;
+  createdByMemberId: string;
+  createdAt: string;
+}
+
+export type GraphOp =
+  | {
+      op: "add_node";
+      tempId: string;
+      title: string;
+      description?: string;
+      track: ProjectTrack;
+      priority?: PriorityLevel;
+      parentRef?: string;
+      suggestedOwnerMemberIds?: string[];
+      groupIds?: string[];
+      reuseExistingNodeId?: string;
+      rationale?: string;
+      quote?: string;
+    }
+  | {
+      op: "add_edge";
+      fromRef: string;
+      toRef: string;
+      kind: GraphEdgeKind;
+      reason: string;
+      quote?: string;
+    }
+  | {
+      op: "link_parent";
+      childRef: string;
+      parentRef: string;
+      reason?: string;
+    }
+  | {
+      op: "remove_edge";
+      fromNodeId: string;
+      toNodeId: string;
+      kind: GraphEdgeKind;
+      reason: string;
+    };
+
+export interface GraphOpOverride {
+  title?: string;
+  description?: string;
+  track?: ProjectTrack;
+  priority?: PriorityLevel;
+  reuseExistingNodeId?: string | null;
+  suggestedOwnerMemberIds?: string[];
+  kind?: "related";
+}
+
+export type GraphChangeSetSource =
+  | "agent_proposal"
+  | "request_rule"
+  | "doc_plan_agent"
+  | "doc_plan_local";
+
+export type GraphChangeSetStatus =
+  | "pending"
+  | "partially_applied"
+  | "applied"
+  | "rejected"
+  | "stale"
+  | "reverted";
+
+export type GraphOpState =
+  | "pending"
+  | "awaiting_others"
+  | "applied"
+  | "rejected"
+  | "invalid"
+  | "reverted";
+
+export interface GraphOpValidationIssue {
+  opIndex: number;
+  severity: "error" | "warn";
+  code:
+    | "duplicate_node"
+    | "cycle_detected"
+    | "missing_ref"
+    | "depth_exceeded"
+    | "fanout_exceeded"
+    | "missing_grounding"
+    | "self_edge"
+    | "edge_exists"
+    | "downgraded_to_related"
+    | "new_since_proposal";
+  message: string;
+  suggestedExistingNodeId?: string;
+  suggestedExistingTitle?: string;
+}
+
+export interface GraphOpApproval {
+  opIndex: number;
+  requiredApproverGroups: string[][];
+  satisfiedGroupIndexes: number[];
+}
+
+export interface GraphApplyBatch {
+  batchId: string;
+  actorMemberId: string;
+  opIndexes: number[];
+  editedOpIndexes: number[];
+  idMap: Record<string, string>;
+  appliedAt: string;
+  revertedAt?: string;
+  revertedByMemberId?: string;
+}
+
+export interface GraphChangeSet {
+  id: string;
+  projectId: string;
+  source: GraphChangeSetSource;
+  summary: string;
+  proposedByMemberId: string;
+  proposedByAgentId?: string;
+  originRequestId?: string;
+  idempotencyKey?: string;
+  ops: GraphOp[];
+  perOpConfidence: number[];
+  opStates: GraphOpState[];
+  approvals: GraphOpApproval[];
+  groundedInEventIds: string[];
+  groundedInArtifactIds: string[];
+  reviewerMemberIds: string[];
+  validationIssues: GraphOpValidationIssue[];
+  status: GraphChangeSetStatus;
+  baseGraphVersion: number;
+  batches: GraphApplyBatch[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GraphMetricsSummary {
+  days: number;
+  bySource: Record<
+    string,
+    {
+      proposedOps: number;
+      appliedOps: number;
+      appliedUnedited: number;
+      rejectedOps: number;
+      revertedOps: number;
+      autoApplied?: number;
+      downgraded?: number;
+      flaggedWrong?: number;
+    }
+  >;
+  autoShareOfNewNodes: number;
+  autoShareOfNewEdges: number;
+  autoCreatedNodesPerWeek: number;
+  crossTrackEdges: { blocks: number; related: number };
+  pendingOwner: {
+    claimed: number;
+    declined: number;
+    medianHoursToClaim: number | null;
+  };
+  recentFlaggedWrong: Array<{
+    id: string;
+    nodeId?: string;
+    depNodeId?: string;
+    originType?: string;
+    reason?: string;
+    actorMemberId?: string;
+    createdAt: string;
+  }>;
+}
+
 export interface ProjectSnapshot {
   workspace?: Workspace;
   project: Project;
@@ -472,6 +660,8 @@ export interface ProjectSnapshot {
   recentWebhooks: WebhookDeliveryLog[];
   recentAuditLogs: McpAuditLogEntry[];
   agentRuns?: AgentExecutionRun[];
+  pendingGraphChangeSets?: GraphChangeSet[];
+  edgeOrigins?: EdgeOriginRecord[];
 }
 
 export interface DetectedLocalAgent {

@@ -1,8 +1,13 @@
 import type {
   EnrichedWorkNode,
+  GraphChangeSet,
+  GraphOp,
+  GraphOpApproval,
+  GraphOpOverride,
   MemberAssignRecommendation,
   PriorityLevel,
   ProjectSnapshot,
+  ProjectTrack,
   SimilarItemMatch,
   WorkflowFilterState,
 } from "../types";
@@ -95,6 +100,28 @@ export function classifySubNodeVisibility(input: {
   if (node.promotedToCanvas) reasons.push("已固定显示");
   if (parentIds.length >= 2) reasons.push(`关联到 ${parentIds.length} 个父节点`);
   if ((node.priority ?? "P2") === "P0") reasons.push("P0 最高优先级");
+
+  const primaryParentId = node.parentId ?? parentIds[0];
+  if (primaryParentId) {
+    const subtree = new Set<string>([primaryParentId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const candidate of allNodes) {
+        if (subtree.has(candidate.id)) continue;
+        if (getAllParentIds(candidate).some((pid) => subtree.has(pid))) {
+          subtree.add(candidate.id);
+          changed = true;
+        }
+      }
+    }
+    const crossParentDep =
+      node.dependsOn.some((depId) => !subtree.has(depId)) ||
+      allNodes.some((other) => !subtree.has(other.id) && other.dependsOn.includes(node.id));
+    if (crossParentDep) {
+      reasons.push("跨节点依赖");
+    }
+  }
 
   const st = node.derivedState.status;
   if (st === "blocked" || st === "needs_clarification" || st === "unassigned") {
@@ -769,4 +796,318 @@ export function describeNodeDeleteImpact(
       ? `删除后将${impacts.join("、")}。`
       : "这是一个尚未产生讨论的节点。";
   return `${prefix}删除后 8 秒内可点击撤销恢复，也可在项目设置的最近删除中找回。`;
+}
+
+// ---- GraphChangeSet Client Helpers (Offline Parser, Ghost Preview Layout, Approval Check) ----
+
+const ENG_TEXT_RE =
+  /(backend|frontend|api|sdk|sql|db|redis|pr|ci|git|rust|tauri|react|后端|前端|接口|数据库|脚本|开发|联调|代码|迁移|客户端|性能|埋点|压测|部署)/i;
+
+const EXPLICIT_SEQ_SEGMENT_RE =
+  /(首先|第一|然后|接着|紧接着|随后|最后|确认后|完成后|通过后|定稿后|上线后|评审后|之后|再|先.*再|\b(?:first|then|next|after|finally|once)\b)/i;
+
+function inferPriorityLocal(text: string): PriorityLevel {
+  const lower = text.toLowerCase();
+  if (/(p0|紧急|线上故障|阻塞上线|critical|sev0|立刻|马上)/.test(lower)) return "P0";
+  if (/(p1|高优|重点|本周必须|urgent|high)/.test(lower)) return "P1";
+  if (/(p3|低优|后续|有空|nice to have|backlog)/.test(lower)) return "P3";
+  return "P2";
+}
+
+const LEADING_TEMPORAL_CLAUSE_RE =
+  /^(?:在?[^，,：:]{2,18}(?:之后|以后|完成后|确认后|通过后|定稿后|上线后|评审后|结束后|落地后|就绪后))[，,\s]+/;
+
+function extractCleanNodeTitle(seg: string): string {
+  const withoutLead = seg.replace(LEADING_TEMPORAL_CLAUSE_RE, "").trim();
+  const candidate = withoutLead.length >= 3 ? withoutLead : seg;
+  return candidate.split(/[，,：:\-—]/)[0]?.trim().slice(0, 36) || candidate.slice(0, 36);
+}
+
+/**
+ * Deterministic zero-key / Web Companion offline paragraph-to-GraphOp splitter (v1.2 §12.1.4).
+ * Splits numbered items, bullets, or paragraphs into deliverable nodes; only wires `blocks`
+ * edges when explicit ordering cues appear, otherwise emits soft `related` edges.
+ */
+export function parseTextToGraphOpsOffline(
+  rawText: string,
+  snapshot: ProjectSnapshot,
+  options: { defaultTrack?: ProjectTrack; groupIds?: string[] } = {},
+): { summary: string; ops: GraphOp[]; perOpConfidence: number[] } {
+  const cleaned = rawText.trim();
+  if (!cleaned) return { summary: "", ops: [], perOpConfidence: [] };
+
+  // Split by numbered items, bullets, blank lines, or Chinese sentence transitions
+  const rawLines = cleaned
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let segments: string[] = [];
+  if (rawLines.length >= 2) {
+    for (const line of rawLines) {
+      const stripped = line.replace(/^(?:\d+[.、)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[-*•])\s*/, "").trim();
+      if (stripped.length >= 2) segments.push(stripped);
+    }
+  } else {
+    // Single paragraph: split on Chinese/English sentence or clause transition markers
+    segments = cleaned
+      .split(/[。；;]+|(?=(?:然后|接着|随后|最后|确认后|完成后|上线后))/)
+      .map((s) => s.replace(/^(?:首先|第一|然后|接着|随后|最后)[，,：:\s]*/, "").trim())
+      .filter((s) => s.length >= 3);
+  }
+
+  segments = segments.slice(0, 10);
+  if (segments.length === 0) {
+    segments = [cleaned.slice(0, 80)];
+  }
+
+  const ops: GraphOp[] = [];
+  const perOpConfidence: number[] = [];
+  const tempIds: string[] = [];
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    const tempId = `tmp_${i + 1}`;
+    tempIds.push(tempId);
+    const title = extractCleanNodeTitle(seg);
+    const track: ProjectTrack = ENG_TEXT_RE.test(seg)
+      ? "engineering"
+      : (options.defaultTrack ?? snapshot.project.defaultTrack);
+    const priority = inferPriorityLocal(seg);
+
+    // Recommend best matching owner if score is clearly high (>= 62)
+    const fakeNode: EnrichedWorkNode = {
+      id: tempId,
+      projectId: snapshot.project.id,
+      title,
+      description: seg,
+      track,
+      priority,
+      linkedParentIds: [],
+      promotedToCanvas: false,
+      groundedInEventIds: [],
+      dependsOn: [],
+      ownerMemberIds: [],
+      groupIds: options.groupIds ?? [],
+      groupVisibility: "project",
+      artifactRefs: [],
+      threadVersion: 1,
+      posX: 0,
+      posY: 0,
+      derivedState: {
+        status: "idle",
+        isManualOverride: false,
+        reasons: [],
+        openRequestIds: [],
+        openElicitationIds: [],
+        pendingOwnerDraftCount: 0,
+        completionPercent: 0,
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const recs = recommendMembersForNodeLocal(snapshot, fakeNode);
+    const topRec = recs[0];
+    const suggestedOwners = topRec && topRec.score >= 62 ? [topRec.memberId] : [];
+
+    // Check if an existing node matches strongly (>= 0.84) to suggest reuse
+    const sim = findSimilarNodesLocal(snapshot.nodes, `${title} ${seg}`);
+    const strongReuse = sim[0] && sim[0].score >= 0.86 ? sim[0].nodeId : undefined;
+
+    ops.push({
+      op: "add_node",
+      tempId,
+      title,
+      description: seg,
+      track,
+      priority,
+      suggestedOwnerMemberIds: suggestedOwners,
+      ...(options.groupIds?.length ? { groupIds: options.groupIds } : {}),
+      ...(strongReuse ? { reuseExistingNodeId: strongReuse } : {}),
+      quote: seg.slice(0, 100),
+    });
+    perOpConfidence.push(0.84);
+  }
+
+  // Wire sequential edges between adjacent segments (blocks ONLY on explicit ordering cue, else related)
+  const hasGlobalSeqCue = EXPLICIT_SEQ_SEGMENT_RE.test(cleaned);
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i]!;
+    const prevSeg = segments[i - 1]!;
+    const explicitOrder =
+      EXPLICIT_SEQ_SEGMENT_RE.test(seg) || (i === 1 && hasGlobalSeqCue && /^(?:\d+[.、)）]|首先|第一)/.test(rawLines[0] ?? ""));
+    ops.push({
+      op: "add_edge",
+      fromRef: tempIds[i - 1]!,
+      toRef: tempIds[i]!,
+      kind: explicitOrder ? "blocks" : "related",
+      reason: explicitOrder
+        ? `按原文顺序，在“${prevSeg.slice(0, 16)}”之后推进`
+        : "同段需求中的关联交付物",
+      quote: seg.slice(0, 100),
+    });
+    perOpConfidence.push(explicitOrder ? 0.84 : 0.72);
+  }
+
+  const firstTitle = segments[0]?.slice(0, 22) ?? "工作流草图";
+  return {
+    summary: `离线拆图：${firstTitle}${segments.length > 1 ? ` 等 ${segments.length} 项` : ""}`,
+    ops,
+    perOpConfidence,
+  };
+}
+
+export function canMemberApproveChangeSetOp(
+  memberId: string,
+  approval: GraphOpApproval | undefined,
+  isAdmin: boolean,
+): boolean {
+  if (isAdmin) return true;
+  if (!approval) return true;
+  return approval.requiredApproverGroups.some(
+    (group, gIdx) =>
+      !approval.satisfiedGroupIndexes.includes(gIdx) && group.includes(memberId),
+  );
+}
+
+/**
+ * Mirrors server three-anchor incremental layout for real-time ghost node preview on WorkflowGraph.
+ */
+export function computeGhostPreviewLayout(
+  existingNodes: EnrichedWorkNode[],
+  changeSet: GraphChangeSet,
+  overrides: Record<number, GraphOpOverride> = {},
+): Record<string, { posX: number; posY: number }> {
+  const NODE_W = 280;
+  const NODE_H = 190;
+  const COL_GAP = 380;
+  const ROW_GAP = 250;
+  const PAD = 24;
+
+  const priorIdMap: Record<string, string> = {};
+  for (const b of changeSet.batches) {
+    if (!b.revertedAt) Object.assign(priorIdMap, b.idMap);
+  }
+
+  const effectiveOps = changeSet.ops.map((op, idx) => {
+    const ovr = overrides[idx];
+    if (!ovr) return op;
+    if (op.op === "add_node") {
+      const next = { ...op };
+      if (ovr.title !== undefined) next.title = ovr.title;
+      if (ovr.track !== undefined) next.track = ovr.track;
+      if (ovr.priority !== undefined) next.priority = ovr.priority;
+      if (ovr.reuseExistingNodeId !== undefined) {
+        if (ovr.reuseExistingNodeId) next.reuseExistingNodeId = ovr.reuseExistingNodeId;
+        else delete next.reuseExistingNodeId;
+      }
+      return next;
+    }
+    if (op.op === "add_edge" && ovr.kind === "related") {
+      return { ...op, kind: "related" as const };
+    }
+    return op;
+  });
+
+  const pendingNewNodes = effectiveOps
+    .map((op, idx) => ({ op, idx }))
+    .filter(
+      (e): e is { op: Extract<GraphOp, { op: "add_node" }>; idx: number } =>
+        e.op.op === "add_node" &&
+        !e.op.reuseExistingNodeId &&
+        (changeSet.opStates[e.idx] === "pending" || changeSet.opStates[e.idx] === "awaiting_others"),
+    );
+
+  const result: Record<string, { posX: number; posY: number }> = {};
+  if (pendingNewNodes.length === 0) return result;
+
+  const existingById = new Map(existingNodes.map((n) => [n.id, n]));
+  const occupied = existingNodes.map((n) => ({ x: n.posX, y: n.posY }));
+  const newIds = new Set(pendingNewNodes.map((e) => e.op.tempId));
+  const blocksEdges = effectiveOps
+    .filter((o): o is Extract<GraphOp, { op: "add_edge" }> => o.op === "add_edge" && o.kind === "blocks")
+    .map((o) => ({
+      fromRef: priorIdMap[o.fromRef] ?? o.fromRef,
+      toRef: priorIdMap[o.toRef] ?? o.toRef,
+    }));
+
+  const overlaps = (x: number, y: number) => {
+    for (const o of occupied) {
+      if (
+        x - PAD < o.x + NODE_W &&
+        x + NODE_W + PAD > o.x &&
+        y - PAD < o.y + NODE_H &&
+        y + NODE_H + PAD > o.y
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const placeY = (x: number, idealY: number) => {
+    if (!overlaps(x, idealY)) return Math.round(idealY);
+    for (let s = 1; s <= 25; s++) {
+      if (!overlaps(x, idealY + s * ROW_GAP)) return Math.round(idealY + s * ROW_GAP);
+      if (!overlaps(x, idealY - s * ROW_GAP)) return Math.round(idealY - s * ROW_GAP);
+    }
+    return Math.round(idealY);
+  };
+
+  const preds = new Map<string, string[]>();
+  const extPreds: EnrichedWorkNode[] = [];
+  const extSuccs: EnrichedWorkNode[] = [];
+  for (const id of newIds) preds.set(id, []);
+  for (const e of blocksEdges) {
+    if (newIds.has(e.fromRef) && newIds.has(e.toRef)) {
+      preds.get(e.toRef)!.push(e.fromRef);
+    } else if (!newIds.has(e.fromRef) && newIds.has(e.toRef) && existingById.has(e.fromRef)) {
+      extPreds.push(existingById.get(e.fromRef)!);
+    } else if (newIds.has(e.fromRef) && !newIds.has(e.toRef) && existingById.has(e.toRef)) {
+      extSuccs.push(existingById.get(e.toRef)!);
+    }
+  }
+
+  const layerMap = new Map<string, number>();
+  const getLayer = (id: string, trail: Set<string>): number => {
+    if (layerMap.has(id)) return layerMap.get(id)!;
+    if (trail.has(id)) return 0;
+    trail.add(id);
+    let maxL = 0;
+    for (const p of preds.get(id) ?? []) maxL = Math.max(maxL, getLayer(p, trail) + 1);
+    trail.delete(id);
+    layerMap.set(id, maxL);
+    return maxL;
+  };
+  let maxLayer = 0;
+  for (const id of newIds) maxLayer = Math.max(maxLayer, getLayer(id, new Set()));
+
+  let anchorX = 48;
+  let anchorY = occupied.length > 0 ? Math.max(...occupied.map((o) => o.y)) + ROW_GAP : 60;
+  if (extPreds.length > 0) {
+    anchorX = Math.max(...extPreds.map((n) => n.posX)) + COL_GAP;
+    anchorY = extPreds.reduce((s, n) => s + n.posY, 0) / extPreds.length;
+  } else if (extSuccs.length > 0) {
+    anchorX = Math.min(...extSuccs.map((n) => n.posX)) - (maxLayer + 1) * COL_GAP;
+    anchorY = extSuccs.reduce((s, n) => s + n.posY, 0) / extSuccs.length;
+  }
+
+  const byLayer = new Map<number, string[]>();
+  for (const e of pendingNewNodes) {
+    const l = layerMap.get(e.op.tempId) ?? 0;
+    const list = byLayer.get(l) ?? [];
+    list.push(e.op.tempId);
+    byLayer.set(l, list);
+  }
+  for (const [layer, ids] of Array.from(byLayer.entries()).sort((a, b) => a[0] - b[0])) {
+    const x = Math.round(anchorX + layer * COL_GAP);
+    const startY = anchorY - ((ids.length - 1) * ROW_GAP) / 2;
+    ids.forEach((id, idx) => {
+      const y = placeY(x, startY + idx * ROW_GAP);
+      result[id] = { posX: x, posY: y };
+      occupied.push({ x, y });
+    });
+  }
+
+  return result;
 }
