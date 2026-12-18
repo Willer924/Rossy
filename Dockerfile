@@ -30,6 +30,7 @@ ENV NODE_ENV=production \
 COPY package.json ./
 COPY packages/protocol ./packages/protocol
 COPY packages/mcp-server ./packages/mcp-server
+COPY packages/skill ./packages/skill
 COPY apps/server ./apps/server
 COPY deploy/docker-entrypoint.sh /usr/local/bin/rossy-entrypoint.sh
 COPY --from=web-builder /build/apps/desktop/dist ./web

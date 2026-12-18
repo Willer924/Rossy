@@ -422,6 +422,17 @@ test("Multi-tenant public signup strictly isolates workspaces, admins, agents, M
       body: JSON.stringify({ name: "Over Quota Project", defaultTrack: "engineering" }),
     });
     assert.equal(thirdProj.status, 429);
+
+    // 10. Public SKILL.md endpoint serves collaboration skill cleanly (inline & download)
+    const skillRes = await fetch(`${srv.baseUrl}/api/v1/skills/rossy-collab`);
+    assert.equal(skillRes.status, 200);
+    assert.match(skillRes.headers.get("content-type") ?? "", /text\/markdown/);
+    const skillText = await skillRes.text();
+    assert.match(skillText, /name:\s*rossy-collab/);
+
+    const skillDl = await fetch(`${srv.baseUrl}/api/v1/skills/rossy-collab?download=1`);
+    assert.equal(skillDl.status, 200);
+    assert.match(skillDl.headers.get("content-disposition") ?? "", /attachment/);
   } finally {
     await srv.close();
   }

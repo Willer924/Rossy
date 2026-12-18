@@ -1,6 +1,7 @@
 import {
   Check,
   Copy,
+  Download,
   KeyRound,
   Lock,
   Monitor,
@@ -18,6 +19,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { deleteSecretValue, saveSecretValue } from "../authStorage";
 import { GROUP_COLOR_TOKENS } from "../tokens";
+import { copyTextToClipboard } from "../utils/clipboard";
+import { buildRemoteMcpGuide, getAgentDisplayName } from "../utils/mcpSnippet";
+import { downloadRossySkillFile, ROSSY_COLLAB_SKILL_MD } from "../utils/rossySkill";
 import type {
   AgentInfo,
   AgentKind,
@@ -247,8 +251,12 @@ export function SettingsCenter({
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [freshTokenBanner, setFreshTokenBanner] = useState<{
     agentName: string;
+    agentId: string;
+    kind: AgentKind;
     token: string;
+    serverUrl: string;
   } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [privKind, setPrivKind] = useState<"openclaw" | "langgraph">("openclaw");
   const [privName, setPrivName] = useState("我的 OpenClaw 助理");
   const [privWebhook, setPrivWebhook] = useState("http://127.0.0.1:18789/hooks/agent");
@@ -409,6 +417,30 @@ export function SettingsCenter({
     );
   }, [searchQuery]);
 
+  const handleCopyValue = useCallback(
+    async (key: string, value: string, successToast: string) => {
+      const ok = await copyTextToClipboard(value);
+      if (ok) {
+        setCopiedKey(key);
+        onToast(successToast);
+        setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+      } else {
+        onToast("自动复制受限，请直接选中文本框内容手动复制");
+      }
+    },
+    [onToast],
+  );
+
+  const freshMcpGuide = useMemo(() => {
+    if (!freshTokenBanner) return null;
+    return buildRemoteMcpGuide({
+      kind: freshTokenBanner.kind,
+      serverUrl: freshTokenBanner.serverUrl,
+      agentId: freshTokenBanner.agentId,
+      token: freshTokenBanner.token,
+    });
+  }, [freshTokenBanner]);
+
   if (!open) return null;
 
   const activeMeta = SECTION_META.find((s) => s.id === section) ?? SECTION_META[0]!;
@@ -466,6 +498,7 @@ export function SettingsCenter({
     setInstallingKind(kind);
     const activeServerUrl = activeProfile.serverUrl || getServerUrl();
     const existingOwn = myAgents.find((a) => a.kind === kind && !a.revokedAt);
+    const isDesktop = isTauriRuntime();
 
     try {
       let agentId: string;
@@ -481,7 +514,10 @@ export function SettingsCenter({
           name: `${currentMember?.displayName ?? activeProfile.displayName} ${kind}`,
           ownerMemberId: currentMemberId,
           kind,
-          transport: kind === "openclaw" || kind === "langgraph" ? "mcp_http" : "mcp_stdio",
+          transport:
+            !isDesktop || kind === "openclaw" || kind === "langgraph"
+              ? "mcp_http"
+              : "mcp_stdio",
           autonomyCap: "L3_AUTONOMOUS",
           presence: "online",
         });
@@ -490,7 +526,7 @@ export function SettingsCenter({
         createdNew = true;
       }
 
-      if (isTauriRuntime()) {
+      if (isDesktop) {
         try {
           const msg = await nativeBridge.installAgentBridge({
             kind,
@@ -506,8 +542,14 @@ export function SettingsCenter({
           throw writeErr;
         }
       } else {
-        setFreshTokenBanner({ agentName: `${kind} (${agentId})`, token: freshToken });
-        onToast("已生成新令牌，请从上方完整复制");
+        setFreshTokenBanner({
+          agentName: getAgentDisplayName(kind),
+          agentId,
+          kind,
+          token: freshToken,
+          serverUrl: activeServerUrl,
+        });
+        onToast(`已生成 ${getAgentDisplayName(kind)} 远端 MCP 配置，复制到客户端即可直连`);
       }
 
       await loadLocalEnv();
@@ -570,7 +612,13 @@ export function SettingsCenter({
         webhookUrl: privWebhook.trim(),
         webhookSecret: privSecret.trim() || generateRandomWebhookSecret(),
       });
-      setFreshTokenBanner({ agentName: privName.trim(), token: reg.agent.token });
+      setFreshTokenBanner({
+        agentName: privName.trim(),
+        agentId: reg.agent.id,
+        kind: privKind,
+        token: reg.agent.token,
+        serverUrl: activeProfile.serverUrl || getServerUrl(),
+      });
       setPrivSecret(generateRandomWebhookSecret());
       onToast(`已登记 Webhook Agent（${reg.agent.id}）`);
       onRefresh();
@@ -1029,38 +1077,204 @@ export function SettingsCenter({
             {/* 3. My Agents */}
             {section === "my_agents" && (
               <div className="space-y-6">
-                {freshTokenBanner && (
-                  <div className="rounded-card border border-rule-strong bg-surface p-4">
-                    <div className="flex items-center justify-between gap-2 text-caption">
-                      <span className="font-medium text-ink">
-                        {freshTokenBanner.agentName} 新令牌（仅显示这一次）
-                      </span>
+                {freshTokenBanner && freshMcpGuide && (
+                  <div className="space-y-3 rounded-card border border-rule-strong bg-surface p-4 shadow-card">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-body font-semibold text-ink">
+                          {freshTokenBanner.agentName} · 远端 MCP 接入配置
+                        </div>
+                        <div className="mt-0.5 text-caption text-ink-3">
+                          令牌仅显示这一次，请直接复制下方配置粘贴到你的 Agent 客户端（Windows / macOS 均无需安装本机脚本）。
+                        </div>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setFreshTokenBanner(null)}
-                        className="text-ink-2 hover:text-ink"
+                        className="shrink-0 rounded-btn border border-rule bg-paper px-2.5 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
                       >
                         我已复制
                       </button>
                     </div>
-                    <div className="mt-2 select-all break-all rounded-tag bg-sunken px-3 py-1.5 font-mono text-caption text-ink">
-                      {freshTokenBanner.token}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-tag border border-rule bg-paper px-3 py-2 text-caption">
+                      <div className="min-w-0">
+                        <span className="text-ink-3">MCP 端点：</span>
+                        <span className="select-all break-all font-mono text-ink">
+                          {freshMcpGuide.endpointUrl}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyValue(
+                            "mcp-endpoint",
+                            freshMcpGuide.endpointUrl,
+                            "已复制远端 MCP 端点地址",
+                          )
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                      >
+                        {copiedKey === "mcp-endpoint" ? (
+                          <Check className="h-3 w-3 text-done" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        复制端点
+                      </button>
+                    </div>
+
+                    {freshMcpGuide.quickCommand && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-caption">
+                          <span className="font-medium text-ink">
+                            {freshMcpGuide.quickCommand.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyValue(
+                                "mcp-quick-cmd",
+                                freshMcpGuide.quickCommand!.command,
+                                "已复制终端接入命令",
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                          >
+                            {copiedKey === "mcp-quick-cmd" ? (
+                              <Check className="h-3 w-3 text-done" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            复制命令
+                          </button>
+                        </div>
+                        <pre className="select-all overflow-x-auto whitespace-pre-wrap break-all rounded-tag border border-rule bg-sunken px-3 py-2 font-mono text-caption text-ink">
+                          {freshMcpGuide.quickCommand.command}
+                        </pre>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                        <span className="font-medium text-ink">{freshMcpGuide.formatLabel}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyValue(
+                                "mcp-snippet",
+                                freshMcpGuide.snippet,
+                                "已复制完整 MCP 配置，直接粘贴保存即可",
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-paper hover:bg-ink/90"
+                          >
+                            {copiedKey === "mcp-snippet" ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            复制完整配置
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyValue(
+                                "mcp-token",
+                                freshTokenBanner.token,
+                                "已复制个人 Agent 令牌",
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                          >
+                            {copiedKey === "mcp-token" ? (
+                              <Check className="h-3 w-3 text-done" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            仅复制令牌
+                          </button>
+                        </div>
+                      </div>
+                      <pre className="select-all overflow-x-auto rounded-tag border border-rule bg-sunken px-3 py-2.5 font-mono text-caption leading-relaxed text-ink">
+                        {freshMcpGuide.snippet}
+                      </pre>
+                      <div className="space-y-0.5 text-caption text-ink-3">
+                        <div>{freshMcpGuide.note}</div>
+                        <div className="font-mono">
+                          macOS：{freshMcpGuide.configPathMac} · Windows：{freshMcpGuide.configPathWin}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3 text-caption">
+                      <div className="min-w-0 text-ink-2">
+                        <div className="font-medium text-ink">
+                          第 2 步（推荐）：安装协作规范 SKILL.md
+                        </div>
+                        <div className="mt-0.5 break-all font-mono text-ink-3">
+                          macOS：{freshMcpGuide.skillPathMac} · Windows：{freshMcpGuide.skillPathWin}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyValue(
+                              "skill-md-banner",
+                              ROSSY_COLLAB_SKILL_MD,
+                              "已复制 SKILL.md 内容",
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                        >
+                          {copiedKey === "skill-md-banner" ? (
+                            <Check className="h-3 w-3 text-done" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          复制 SKILL.md
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadRossySkillFile("SKILL.md");
+                            onToast("已开始下载 SKILL.md");
+                          }}
+                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                        >
+                          <Download className="h-3 w-3" />
+                          下载 SKILL.md
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
 
-                {/* Local MCP one-click connect / repair */}
+                {/* Local / Remote MCP one-click connect / repair */}
                 <section className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-section font-semibold text-ink">本机 Agent 一键接入</h4>
-                    <button
-                      type="button"
-                      onClick={() => void loadLocalEnv()}
-                      className="inline-flex items-center gap-1 text-caption text-ink-2 hover:text-ink"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      重新检测
-                    </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-section font-semibold text-ink">
+                        {isTauriRuntime() ? "本机 Agent 一键接入" : "接入我的 Agent（远端 Streamable HTTP MCP）"}
+                      </h4>
+                      {!isTauriRuntime() && (
+                        <p className="mt-0.5 text-caption text-ink-3">
+                          网页版与桌面端支持完全相同的 PR 汇报、Reply 草稿与自动建图能力；选择你正在使用的 Agent 生成配置后复制粘贴即可。
+                        </p>
+                      )}
+                    </div>
+                    {isTauriRuntime() && (
+                      <button
+                        type="button"
+                        onClick={() => void loadLocalEnv()}
+                        className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 hover:text-ink"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        重新检测
+                      </button>
+                    )}
                   </div>
                   <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
                     {detected.map((item) => {
@@ -1068,6 +1282,7 @@ export function SettingsCenter({
                         (a) => a.kind === item.kind && !a.revokedAt,
                       );
                       const busy = installingKind === item.kind;
+                      const isDesktop = isTauriRuntime();
                       return (
                         <div
                           key={item.kind}
@@ -1081,7 +1296,12 @@ export function SettingsCenter({
                                   已配置
                                 </span>
                               )}
-                              {item.installed && !item.rossyConfigured && (
+                              {!isDesktop && existingOwn && (
+                                <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
+                                  已签发令牌
+                                </span>
+                              )}
+                              {isDesktop && item.installed && !item.rossyConfigured && (
                                 <span className="text-caption text-ink-3">已检测到本机环境</span>
                               )}
                             </div>
@@ -1096,14 +1316,63 @@ export function SettingsCenter({
                             className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
                           >
                             {busy
-                              ? "写入中…"
-                              : existingOwn
-                                ? "修复配置并刷新令牌"
-                                : "一键接入"}
+                              ? isDesktop
+                                ? "写入中…"
+                                : "生成中…"
+                              : isDesktop
+                                ? existingOwn
+                                  ? "修复配置并刷新令牌"
+                                  : "一键接入"
+                                : existingOwn
+                                  ? "刷新令牌并生成配置"
+                                  : "生成接入配置"}
                           </button>
                         </div>
                       );
                     })}
+                  </div>
+
+                  {/* Always-accessible SKILL.md download/copy helper */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-rule bg-paper px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="text-body font-medium text-ink">
+                        通用协作规范（rossy-collab / SKILL.md）
+                      </div>
+                      <div className="mt-0.5 text-caption text-ink-3">
+                        让你的 Agent 自动掌握 PR 汇报、Reply 草稿边界与自动建图规则，可直接复制或下载放入各 Agent 的 skills 目录。
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyValue(
+                            "skill-md-card",
+                            ROSSY_COLLAB_SKILL_MD,
+                            "已复制 SKILL.md 内容",
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                      >
+                        {copiedKey === "skill-md-card" ? (
+                          <Check className="h-3 w-3 text-done" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        复制 SKILL.md
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadRossySkillFile("SKILL.md");
+                          onToast("已开始下载 SKILL.md");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                      >
+                        <Download className="h-3 w-3" />
+                        下载 SKILL.md
+                      </button>
+                    </div>
                   </div>
                 </section>
 
@@ -1168,8 +1437,14 @@ export function SettingsCenter({
                                         setBusyAgentId(ag.id);
                                         try {
                                           const r = await rossyApi.rotateAgentToken(ag.id);
-                                          setFreshTokenBanner({ agentName: ag.name, token: r.token });
-                                          onToast("已生成新令牌");
+                                          setFreshTokenBanner({
+                                            agentName: ag.name,
+                                            agentId: ag.id,
+                                            kind: ag.kind,
+                                            token: r.token,
+                                            serverUrl: activeProfile.serverUrl || getServerUrl(),
+                                          });
+                                          onToast("已生成新令牌与接入配置");
                                           onRefresh();
                                         } catch (err) {
                                           onToast(err instanceof Error ? err.message : String(err));
@@ -1198,7 +1473,13 @@ export function SettingsCenter({
                                       run: async () => {
                                         if (isRevoked) {
                                           const r = await rossyApi.restoreAgentToken(ag.id);
-                                          setFreshTokenBanner({ agentName: ag.name, token: r.token });
+                                          setFreshTokenBanner({
+                                            agentName: ag.name,
+                                            agentId: ag.id,
+                                            kind: ag.kind,
+                                            token: r.token,
+                                            serverUrl: activeProfile.serverUrl || getServerUrl(),
+                                          });
                                           onToast(`已恢复 ${ag.name}`);
                                         } else {
                                           await rossyApi.revokeAgentToken(ag.id);
@@ -1898,11 +2179,15 @@ export function SettingsCenter({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     const link = `${activeProfile.serverUrl.replace(/\/$/, "")}/?invite=${encodeURIComponent(inv.code)}`;
-                                    void navigator.clipboard?.writeText(link);
+                                    const ok = await copyTextToClipboard(link);
                                     setCopiedCode(`${inv.code}::link`);
-                                    onToast("已复制浏览器邀请链接，发给队友点开即可加入");
+                                    onToast(
+                                      ok
+                                        ? "已复制浏览器邀请链接，发给队友点开即可加入"
+                                        : "复制受限，请直接复制邀请码",
+                                    );
                                     setTimeout(() => setCopiedCode(null), 1500);
                                   }}
                                   className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
@@ -1916,9 +2201,10 @@ export function SettingsCenter({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    void navigator.clipboard?.writeText(inv.code);
+                                  onClick={async () => {
+                                    const ok = await copyTextToClipboard(inv.code);
                                     setCopiedCode(inv.code);
+                                    if (ok) onToast("已复制邀请码");
                                     setTimeout(() => setCopiedCode(null), 1500);
                                   }}
                                   className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"

@@ -9,6 +9,10 @@ import type {
 } from "../src/types.ts";
 import { selectPersonalAgentStatus } from "../src/utils/agentStatus.ts";
 import {
+  buildRemoteMcpGuide,
+  normalizeMcpEndpoint,
+} from "../src/utils/mcpSnippet.ts";
+import {
   isChangeSetActionableForMember,
   isElicitationRelevantToMember,
   selectInboxSummary,
@@ -605,4 +609,67 @@ test("Personal Agent status prioritizes current member and distinguishes active,
   assert.equal(multi.myAgentCount, 2);
   assert.equal(multi.myActiveCount, 1);
   assert.equal(multi.label, "我的 Agent · 1/2 活跃");
+});
+
+test("buildRemoteMcpGuide generates valid Streamable HTTP configs for all supported Agents", () => {
+  assert.equal(normalizeMcpEndpoint("http://39.107.191.223:4310/"), "http://39.107.191.223:4310/mcp");
+  assert.equal(normalizeMcpEndpoint("https://rossy.example.com/mcp"), "https://rossy.example.com/mcp");
+
+  // 1) Codex uses TOML with [mcp_servers.rossy.http_headers]
+  const codex = buildRemoteMcpGuide({
+    kind: "codex",
+    serverUrl: "http://39.107.191.223:4310/",
+    agentId: "ag_codex_1",
+    token: "rsy_tok_abc",
+  });
+  assert.equal(codex.endpointUrl, "http://39.107.191.223:4310/mcp");
+  assert.match(codex.snippet, /\[mcp_servers\.rossy\]/);
+  assert.match(codex.snippet, /url = "http:\/\/39\.107\.191\.223:4310\/mcp"/);
+  assert.match(codex.snippet, /\[mcp_servers\.rossy\.http_headers\]/);
+  assert.match(codex.snippet, /Authorization = "Bearer rsy_tok_abc"/);
+  assert.match(codex.configPathWin, /%USERPROFILE%\\\.codex\\config\.toml/);
+
+  // 2) Claude Code provides both CLI quickCommand and JSON config
+  const claude = buildRemoteMcpGuide({
+    kind: "claude_code",
+    serverUrl: "https://rossy.example.com",
+    agentId: "ag_claude_1",
+    token: "rsy_tok_xyz",
+  });
+  assert.ok(claude.quickCommand?.command.includes("claude mcp add --transport http rossy https://rossy.example.com/mcp"));
+  const parsedClaude = JSON.parse(claude.snippet);
+  assert.equal(parsedClaude.mcpServers.rossy.type, "http");
+  assert.equal(parsedClaude.mcpServers.rossy.url, "https://rossy.example.com/mcp");
+  assert.equal(parsedClaude.mcpServers.rossy.headers.Authorization, "Bearer rsy_tok_xyz");
+
+  // 3) Cursor / Antigravity / WorkBuddy produce valid JSON with url + headers
+  for (const kind of ["cursor", "antigravity", "workbuddy"] as const) {
+    const g = buildRemoteMcpGuide({
+      kind,
+      serverUrl: "http://39.107.191.223:4310",
+      agentId: `ag_${kind}`,
+      token: `tok_${kind}`,
+    });
+    const parsed = JSON.parse(g.snippet);
+    assert.equal(parsed.mcpServers.rossy.url, "http://39.107.191.223:4310/mcp");
+    assert.equal(parsed.mcpServers.rossy.headers.Authorization, `Bearer tok_${kind}`);
+    assert.equal(parsed.mcpServers.rossy.headers["X-Rossy-Agent-Id"], `ag_${kind}`);
+  }
+
+  // 4) OpenClaw & LangGraph
+  const oc = buildRemoteMcpGuide({
+    kind: "openclaw",
+    serverUrl: "http://39.107.191.223:4310",
+    agentId: "ag_oc",
+    token: "tok_oc",
+  });
+  assert.match(oc.snippet, /transport: "streamable-http"/);
+
+  const lg = buildRemoteMcpGuide({
+    kind: "langgraph",
+    serverUrl: "http://39.107.191.223:4310",
+    agentId: "ag_lg",
+    token: "tok_lg",
+  });
+  assert.match(lg.snippet, /ROSSY_MCP_URL=http:\/\/39\.107\.191\.223:4310\/mcp/);
 });

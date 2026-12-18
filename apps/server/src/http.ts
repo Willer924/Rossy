@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, resolve, sep } from "node:path";
+import { dirname, extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   canViewProject,
   evaluateAgentAccess,
@@ -30,6 +31,21 @@ import {
 import { SlidingWindowRateLimiter } from "./auth.ts";
 import type { AgentAuthContext, RossyService } from "./service.ts";
 import { dispatchAgentWebhooks } from "./webhooks.ts";
+
+const SERVER_SRC_DIR = dirname(fileURLToPath(import.meta.url));
+
+function resolveSkillFilePath(): string | null {
+  const candidates = [
+    resolve(SERVER_SRC_DIR, "../../../packages/skill/rossy-collab/SKILL.md"),
+    resolve(process.cwd(), "packages/skill/rossy-collab/SKILL.md"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -406,6 +422,26 @@ export function createRossyHttpServer(
           initialized: service.store.countUserAccounts() > 0,
           webEnabled: Boolean(webRoot),
         });
+        return;
+      }
+
+      // ---- Public Collaboration Skill Document (for Web / Windows / CLI Agent setup) ----
+      if (method === "GET" && path === "/api/v1/skills/rossy-collab") {
+        const skillPath = resolveSkillFilePath();
+        if (!skillPath) {
+          reply(404, { error: "SKILL.md 未找到" });
+          return;
+        }
+        const markdown = readFileSync(skillPath, "utf8");
+        const download = url.searchParams.get("download") === "1";
+        res.statusCode = 200;
+        res.setHeader("content-type", "text/markdown; charset=utf-8");
+        res.setHeader("cache-control", "public, max-age=300");
+        res.setHeader(
+          "content-disposition",
+          download ? 'attachment; filename="SKILL.md"' : 'inline; filename="SKILL.md"',
+        );
+        res.end(markdown);
         return;
       }
 

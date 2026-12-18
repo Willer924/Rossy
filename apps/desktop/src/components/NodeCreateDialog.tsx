@@ -2,6 +2,7 @@ import { AlertTriangle, Copy, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { GROUP_COLOR_TOKENS } from "../tokens";
+import { copyTextToClipboard } from "../utils/clipboard";
 import type {
   DeviceSettingsV2,
   GraphOp,
@@ -420,10 +421,10 @@ export function NodeCreateDialog({
       `需求原文：`,
       clean || "（请在此粘贴会议纪要或需求段落）",
     ].join("\n");
-    try {
-      await navigator.clipboard.writeText(prompt);
+    const ok = await copyTextToClipboard(prompt);
+    if (ok) {
       onToast("已复制给私人 Agent 的建图指令，直接粘贴到 Codex / Claude / Antigravity 即可");
-    } catch {
+    } else {
       onToast("复制失败，请手动复制文本内容");
     }
   }
