@@ -176,9 +176,9 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist-all/* --clobber
-            gh release edit "$TAG" --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-all/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
           else
-            gh release create "$TAG" dist-all/* --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
+            gh release create "$TAG" dist-all/* --repo "$GITHUB_REPOSITORY" --title "Rossy $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
           fi
