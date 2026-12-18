@@ -59,6 +59,7 @@ export interface AuthStatusResponse {
   authMode: "strict" | "demo";
   initialized: boolean;
   requiresBootstrapToken: boolean;
+  publicSignupEnabled?: boolean;
   workspace: Workspace | null;
   demoAccounts?: Array<{
     memberId: string;
@@ -164,6 +165,7 @@ export interface Project {
 
 export interface Member {
   id: string;
+  workspaceId?: string;
   displayName: string;
   email?: string;
   workspaceRole?: WorkspaceRole;

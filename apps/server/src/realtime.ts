@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 export interface SseClient {
   id: string;
   memberId?: string;
+  workspaceId?: string;
   projectId?: string;
   /** "rossy" for desktop UI SSE events; "mcp" for Streamable HTTP MCP JSON-RPC notifications. */
   protocol?: "rossy" | "mcp";
@@ -16,6 +17,7 @@ export interface SseClient {
 
 export interface RealtimeMessage {
   event: string;
+  workspaceId?: string;
   projectId?: string;
   /** If set, ONLY clients belonging to this member receive the payload (strict private isolation). */
   onlyMemberId?: string;
@@ -88,6 +90,9 @@ export class RealtimeHub {
     const mcpPayload = `event: message\ndata: ${mcpNotification}\n\n`;
 
     for (const client of this.clients.values()) {
+      if (message.workspaceId && client.workspaceId && client.workspaceId !== message.workspaceId) {
+        continue;
+      }
       if (message.projectId && client.projectId && client.projectId !== message.projectId) {
         continue;
       }

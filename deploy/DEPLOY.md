@@ -56,7 +56,7 @@ Rossy Sync Server 采用 **Node 24+ 原生 `node:sqlite`（WAL 模式）**，同
 适合拥有注册满 180 天 GitHub 账号、不想绑定信用卡的个人或小团队免费试跑（每月 5 美元免费额度，跑 Rossy 容器每月消耗不到 2 美元）。
 
 ### 1. 自动构建并推送镜像到 GHCR
-仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送代码到 `main` 分支后，GitHub Actions 会自动运行全部 41 项测试与 UI Token 校验，并将生产镜像推送至：
+仓库已内置 [`.github/workflows/publish-ghcr.yml`](../.github/workflows/publish-ghcr.yml)：每次推送代码到 `main` 分支后，GitHub Actions 会自动运行全部自动化测试与 UI Token 校验，并将生产镜像推送至：
 ```text
 ghcr.io/<你的GitHub小写用户名>/rossy:latest
 ```
@@ -74,13 +74,23 @@ ghcr.io/<你的GitHub小写用户名>/rossy:latest
 | **Deployment Mode / Replicas** | **固定 `1` 副本** | **重要！SQLite 为单文件数据库，切勿开多副本** |
 | **CPU / Memory** | `0.5 Core` / `512 MB`（或 `1024 MB`） | 足够 20+ 人流畅协作，且远低于每月 5 美元免费额度 |
 | **Network → Container Port** | `4310` | 开启 **Public Access**，协议选 `HTTP`（平台自动套 HTTPS） |
-| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_TRUST_PROXY=1`<br>`ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0`<br>`ROSSY_BOOTSTRAP_TOKEN=<随机32位密钥>` | 位于平台反代后务必设 `ROSSY_TRUST_PROXY=1` 以防限流共享同一出口 IP；如需接入 GitHub Webhook 必须同时配置 `ROSSY_GITHUB_WEBHOOK_SECRET`（严格模式未配时返回 503） |
+| **Environment Variables** | `ROSSY_AUTH_MODE=strict`<br>`ROSSY_PUBLIC_SIGNUP=true`（开放自助注册独立空间；若仅单团队私用设为 `false` 并配 `ROSSY_BOOTSTRAP_TOKEN`）<br>`ROSSY_SEED_DEMO=false`<br>`ROSSY_SERVE_WEB=true`<br>`ROSSY_DB_PATH=/data/rossy.sqlite`<br>`ROSSY_TRUST_PROXY=1`<br>`ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0` | 位于平台反代后务必设 `ROSSY_TRUST_PROXY=1` 以防限流共享同一出口 IP；开放公测时每个注册用户自动获得严格隔离的独立工作空间，并内置项目数/节点数/附件空间限额；如需接入 GitHub Webhook 请同时配置 `ROSSY_GITHUB_WEBHOOK_SECRET` |
 | **Local Storage（持久化卷，必配！）** | Mount Path: **`/data`**，Capacity: **`1 Gi`** | **必须挂载！** 否则容器重启会清空 SQLite 数据库 |
 
-### 3. 点击 Deploy 并初始化工作空间
+### 3. 点击 Deploy 并开始公测或团队协作
 1. 等待状态变为 **Running**，点击面板自动分配的 **`https://xxxx.ap-southeast-1.clawcloudrun.com`** 链接。
-2. 首次打开自动进入 Rossy **「初始化新空间」** 页，填入上面设置的 `ROSSY_BOOTSTRAP_TOKEN`，创建你的工作空间和首位管理员账号。
-3. 进入后点左上角成员图标生成邀请链接，把 `https://xxxx...` 网址或 `rossy://join?...` 链接发给同事，即可在浏览器或 macOS `Rossy.app` 中实时多人协作！
+2. 若已开启 `ROSSY_PUBLIC_SIGNUP=true`：任意访客打开网址即可在 **「免费注册」** 页 30 秒注册出自己严格隔离的独立工作空间（附带 3 个可随时删除的双轨入门节点），注册后点左栏 **「成员与权限」** 一键复制浏览器邀请链接拉队友加入；
+3. 若为单团队私有模式（`ROSSY_PUBLIC_SIGNUP=false`）：首次打开进入 **「创建工作空间」** 页，填入 `ROSSY_BOOTSTRAP_TOKEN` 初始化管理员账号后再发邀请链接。
+
+---
+
+## 开放公测多租户配额说明（`ROSSY_PUBLIC_SIGNUP=true`）
+
+开启公开自助注册后，服务端自动按 `workspace_id` 隔离工作空间、成员、项目、节点、私有草稿、Agent、MCP 审计日志与 SSE 实时通道，并启用以下默认防滥用保护（均可通过环境变量覆盖）：
+- IP 级注册频控：每 IP 每小时最多创建 10 个工作空间；
+- `ROSSY_MAX_PROJECTS_PER_WORKSPACE`：默认 `10` 个项目；
+- `ROSSY_MAX_NODES_PER_PROJECT`：默认 `200` 个活跃节点；
+- `ROSSY_MAX_UPLOAD_BYTES_PER_WORKSPACE`：默认 `52428800`（50 MiB 附件空间）。
 
 ---
 

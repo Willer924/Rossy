@@ -97,6 +97,7 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/members" ||
     path === "/api/v1/audit/mcp" ||
     path === "/api/v1/auth/bootstrap" ||
+    path === "/api/v1/auth/register" ||
     path === "/api/v1/auth/login" ||
     path === "/api/v1/auth/join" ||
     path === "/api/v1/auth/profile" ||
@@ -205,20 +206,33 @@ export function isWorkspaceAdmin(member?: Pick<Member, "workspaceRole">): boolea
   return member?.workspaceRole === "admin";
 }
 
+function sameWorkspaceIfKnown(
+  project: Pick<Project, "workspaceId">,
+  member?: Pick<Member, "workspaceId">,
+): boolean {
+  if (!member) return true;
+  if (project.workspaceId && member.workspaceId && project.workspaceId !== member.workspaceId) {
+    return false;
+  }
+  return true;
+}
+
 export function isProjectAdmin(
-  project: Pick<Project, "adminMemberIds">,
-  member?: Pick<Member, "id" | "workspaceRole">,
+  project: Pick<Project, "adminMemberIds" | "workspaceId">,
+  member?: Pick<Member, "id" | "workspaceRole" | "workspaceId">,
 ): boolean {
   if (!member) return false;
+  if (!sameWorkspaceIfKnown(project, member)) return false;
   if (isWorkspaceAdmin(member)) return true;
   return Boolean(project.adminMemberIds?.includes(member.id));
 }
 
 export function canViewProject(
-  project: Pick<Project, "adminMemberIds" | "memberIds">,
-  member?: Pick<Member, "id" | "workspaceRole">,
+  project: Pick<Project, "adminMemberIds" | "memberIds" | "workspaceId">,
+  member?: Pick<Member, "id" | "workspaceRole" | "workspaceId">,
 ): boolean {
   if (!member) return true;
+  if (!sameWorkspaceIfKnown(project, member)) return false;
   if (isProjectAdmin(project, member)) return true;
   if (!project.memberIds || project.memberIds.length === 0) return true;
   return project.memberIds.includes(member.id);
@@ -231,11 +245,12 @@ export function canViewProject(
  */
 export function canViewNode(input: {
   node: Pick<WorkNode, "ownerMemberIds" | "groupIds" | "groupVisibility">;
-  project: Pick<Project, "adminMemberIds">;
+  project: Pick<Project, "adminMemberIds" | "workspaceId">;
   groups: ProjectGroup[];
-  viewer?: Pick<Member, "id" | "workspaceRole">;
+  viewer?: Pick<Member, "id" | "workspaceRole" | "workspaceId">;
 }): boolean {
   const { node, project, groups, viewer } = input;
+  if (viewer && !sameWorkspaceIfKnown(project, viewer)) return false;
   if (node.groupVisibility !== "group_only") return true;
   if (!viewer) return false;
   if (isProjectAdmin(project, viewer)) return true;
@@ -249,20 +264,22 @@ export function canViewNode(input: {
 
 export function canEditPeerGroup(
   group: Pick<ProjectGroup, "memberIds" | "createdByMemberId">,
-  project: Pick<Project, "adminMemberIds">,
-  actor?: Pick<Member, "id" | "workspaceRole">,
+  project: Pick<Project, "adminMemberIds" | "workspaceId">,
+  actor?: Pick<Member, "id" | "workspaceRole" | "workspaceId">,
 ): boolean {
   if (!actor) return false;
+  if (!sameWorkspaceIfKnown(project, actor)) return false;
   if (isProjectAdmin(project, actor)) return true;
   return group.memberIds.includes(actor.id) || group.createdByMemberId === actor.id;
 }
 
 export function canArchivePeerGroup(
   group: Pick<ProjectGroup, "createdByMemberId">,
-  project: Pick<Project, "adminMemberIds">,
-  actor?: Pick<Member, "id" | "workspaceRole">,
+  project: Pick<Project, "adminMemberIds" | "workspaceId">,
+  actor?: Pick<Member, "id" | "workspaceRole" | "workspaceId">,
 ): boolean {
   if (!actor) return false;
+  if (!sameWorkspaceIfKnown(project, actor)) return false;
   if (isProjectAdmin(project, actor)) return true;
   return group.createdByMemberId === actor.id;
 }

@@ -251,6 +251,7 @@ export class RossyStore {
 
       CREATE TABLE IF NOT EXISTS members (
         id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'ws_default',
         display_name TEXT NOT NULL,
         email TEXT,
         workspace_role TEXT NOT NULL DEFAULT 'member',
@@ -518,10 +519,25 @@ export class RossyStore {
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "graph_version", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("members", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
     this.ensureColumn("members", "email", "TEXT");
     this.ensureColumn("members", "workspace_role", "TEXT NOT NULL DEFAULT 'member'");
     this.ensureColumn("members", "github_login", "TEXT");
     this.ensureColumn("members", "created_at", "TEXT");
+    // Backfill legacy members' workspace_id from user_accounts or the first workspace
+    this.db.exec(`
+      UPDATE members
+      SET workspace_id = COALESCE(
+        (SELECT ua.workspace_id FROM user_accounts ua WHERE ua.member_id = members.id),
+        (SELECT w.id FROM workspaces w ORDER BY w.created_at ASC LIMIT 1),
+        'ws_default'
+      )
+      WHERE workspace_id = 'ws_default'
+        AND (
+          EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.member_id = members.id AND ua.workspace_id <> 'ws_default')
+          OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id <> 'ws_default')
+        );
+    `);
     this.ensureColumn("work_nodes", "priority", "TEXT NOT NULL DEFAULT 'P2'");
     this.ensureColumn("work_nodes", "linked_parent_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "promoted_to_canvas", "INTEGER NOT NULL DEFAULT 0");
@@ -584,6 +600,20 @@ export class RossyStore {
     };
   }
 
+  getWorkspaceBySlug(slug: string): Workspace | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM workspaces WHERE slug = ?")
+      .get(slug) as Record<string, unknown> | undefined;
+    if (!r) return undefined;
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      slug: String(r.slug),
+      description: String(r.description ?? ""),
+      createdAt: String(r.created_at),
+    };
+  }
+
   upsertWorkspace(ws: Workspace): void {
     this.db
       .prepare(
@@ -627,6 +657,13 @@ export class RossyStore {
     const rows = this.db
       .prepare("SELECT * FROM projects ORDER BY created_at ASC")
       .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProject(r));
+  }
+
+  listProjectsForWorkspace(workspaceId: string): Project[] {
+    const rows = this.db
+      .prepare("SELECT * FROM projects WHERE workspace_id = ? ORDER BY created_at ASC")
+      .all(workspaceId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapProject(r));
   }
 
@@ -687,6 +724,7 @@ export class RossyStore {
   private mapMember(r: Record<string, unknown>): Member {
     return {
       id: String(r.id),
+      workspaceId: r.workspace_id ? String(r.workspace_id) : "ws_default",
       displayName: String(r.display_name),
       ...(r.email ? { email: String(r.email) } : {}),
       workspaceRole: (r.workspace_role ? String(r.workspace_role) : "member") as WorkspaceRole,
@@ -704,6 +742,13 @@ export class RossyStore {
     return rows.map((r) => this.mapMember(r));
   }
 
+  listMembersForWorkspace(workspaceId: string): Member[] {
+    const rows = this.db
+      .prepare("SELECT * FROM members WHERE workspace_id = ? ORDER BY id ASC")
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMember(r));
+  }
+
   getMember(id: string): Member | undefined {
     const r = this.db
       .prepare("SELECT * FROM members WHERE id = ?")
@@ -715,10 +760,11 @@ export class RossyStore {
     this.db
       .prepare(
         `INSERT INTO members (
-           id, display_name, email, workspace_role, github_login,
+           id, workspace_id, display_name, email, workspace_role, github_login,
            manifest_json, default_autonomy, created_at
-         ) VALUES (?, ?, ?, COALESCE(?, 'member'), ?, ?, ?, ?)
+         ) VALUES (?, COALESCE(?, 'ws_default'), ?, ?, COALESCE(?, 'member'), ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           workspace_id = COALESCE(?, members.workspace_id),
            display_name = excluded.display_name,
            email = COALESCE(excluded.email, members.email),
            -- S20: an omitted role must keep the existing role (never silently demote).
@@ -729,6 +775,7 @@ export class RossyStore {
       )
       .run(
         member.id,
+        member.workspaceId ?? null,
         member.displayName,
         member.email ?? null,
         member.workspaceRole ?? null,
@@ -736,6 +783,7 @@ export class RossyStore {
         JSON.stringify(member.manifest),
         member.defaultAutonomy,
         member.createdAt ?? new Date().toISOString(),
+        member.workspaceId ?? null,
         member.workspaceRole ?? null,
       );
   }
@@ -1038,6 +1086,18 @@ export class RossyStore {
     const rows = this.db
       .prepare("SELECT * FROM agents ORDER BY id ASC")
       .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgent(r));
+  }
+
+  listAgentsForWorkspace(workspaceId: string): StoredAgentIdentity[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.* FROM agents a
+         INNER JOIN members m ON m.id = a.owner_member_id
+         WHERE m.workspace_id = ?
+         ORDER BY a.id ASC`,
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapAgent(r));
   }
 
@@ -1784,6 +1844,7 @@ export class RossyStore {
       limit?: number;
       projectId?: string;
       memberId?: string;
+      memberIds?: string[];
     } = {},
   ): McpAuditLogEntry[] {
     const rawLimit = Number(options.limit ?? 50);
@@ -1797,6 +1858,11 @@ export class RossyStore {
     if (options.memberId) {
       clauses.push("member_id = ?");
       params.push(options.memberId);
+    }
+    if (options.memberIds) {
+      if (options.memberIds.length === 0) return [];
+      clauses.push(`member_id IN (${options.memberIds.map(() => "?").join(", ")})`);
+      params.push(...options.memberIds);
     }
     if (options.agentId) {
       clauses.push("agent_id = ?");
@@ -1912,6 +1978,25 @@ export class RossyStore {
         // ignore missing disk file
       }
     }
+  }
+
+  sumArtifactBlobBytesForWorkspace(workspaceId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(ab.size_bytes), 0) AS total
+         FROM artifact_blobs ab
+         INNER JOIN projects p ON p.id = ab.project_id
+         WHERE p.workspace_id = ?`,
+      )
+      .get(workspaceId) as Record<string, unknown> | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  countActiveNodesForProject(projectId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM work_nodes WHERE project_id = ? AND deleted_at IS NULL")
+      .get(projectId) as Record<string, unknown> | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   // ---- Agent Execution Runs (Wave 2 Local Execution Loop) ----

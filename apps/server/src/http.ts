@@ -347,6 +347,10 @@ export function createRossyHttpServer(
     maxAttempts: options.disableRateLimit ? 10000 : 30,
     windowMs: 5 * 60 * 1000,
   });
+  const signupRateLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: options.disableRateLimit ? 10000 : 10,
+    windowMs: 60 * 60 * 1000,
+  });
 
   return createServer(async (req, res) => {
     setCors(req, res);
@@ -434,6 +438,29 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "POST" && path === "/api/v1/auth/register") {
+        signupRateLimiter.checkAndRecord(`register:${remoteIp}`);
+        const body = await readJsonBody(req);
+        const result = service.registerPublicWorkspace({
+          ...(typeof body.workspaceName === "string" ? { workspaceName: body.workspaceName } : {}),
+          ...(typeof body.workspaceDescription === "string"
+            ? { workspaceDescription: body.workspaceDescription }
+            : {}),
+          displayName: String(body.displayName ?? ""),
+          email: String(body.email ?? ""),
+          password: String(body.password ?? ""),
+          ...(typeof body.initialProjectName === "string"
+            ? { initialProjectName: body.initialProjectName }
+            : {}),
+          ...(typeof body.seedStarterNodes === "boolean"
+            ? { seedStarterNodes: body.seedStarterNodes }
+            : {}),
+          ...(typeof body.deviceLabel === "string" ? { deviceLabel: body.deviceLabel } : {}),
+        });
+        reply(201, result);
+        return;
+      }
+
       if (method === "POST" && path === "/api/v1/auth/login") {
         const body = await readJsonBody(req);
         authRateLimiter.checkAndRecord(`login:${remoteIp}:${String(body.email ?? "").toLowerCase()}`);
@@ -469,7 +496,7 @@ export function createRossyHttpServer(
       if (method === "GET" && path === "/api/v1/auth/me") {
         const auth = resolveAuth(req, service);
         const member = service.store.getMember(auth.memberId);
-        const workspace = service.store.listWorkspaces()[0];
+        const workspace = service.resolveWorkspaceForMember(auth.memberId);
         if (!member || !workspace) {
           reply(404, { error: "Account or workspace not found" });
           return;
@@ -518,10 +545,11 @@ export function createRossyHttpServer(
       if (method === "GET" && path === "/api/v1/workspace") {
         const auth = resolveAuth(req, service);
         const actor = service.store.getMember(auth.memberId);
-        const workspace = service.store.listWorkspaces()[0] ?? null;
-        const members = service.store.listMembers();
+        const wsId = service.resolveWorkspaceIdForMember(auth.memberId);
+        const workspace = service.store.getWorkspace(wsId) ?? null;
+        const members = service.store.listMembersForWorkspace(wsId);
         const projects = service.store
-          .listProjects()
+          .listProjectsForWorkspace(wsId)
           .filter((p) => canViewProject(p, actor))
           .filter((p) => canAccessProjectQuiet(auth, p.id));
         const invites =
@@ -609,6 +637,7 @@ export function createRossyHttpServer(
         }
         const enforceVisibility = service.shouldEnforceVisibility(auth);
         const sseAgentId = auth.principalKind === "agent_token" ? auth.agentId : undefined;
+        const sseWorkspaceId = service.resolveWorkspaceIdForMember(memberId);
         res.statusCode = 200;
         res.setHeader("content-type", "text/event-stream; charset=utf-8");
         res.setHeader("cache-control", "no-cache");
@@ -619,11 +648,17 @@ export function createRossyHttpServer(
         const remove = service.realtime.addClient({
           id: randomUUID(),
           ...(memberId ? { memberId } : {}),
+          workspaceId: sseWorkspaceId,
           ...(projectId ? { projectId } : {}),
-          // S4: every broadcast is filtered by THIS subscriber's project / node visibility.
+          // S4: every broadcast is filtered by THIS subscriber's workspace / project / node visibility.
           canReceive: (message) =>
             service.canReceiveRealtime(
-              { memberId, ...(sseAgentId ? { agentId: sseAgentId } : {}), enforceVisibility },
+              {
+                memberId,
+                workspaceId: sseWorkspaceId,
+                ...(sseAgentId ? { agentId: sseAgentId } : {}),
+                enforceVisibility,
+              },
               message,
             ),
           res,
@@ -669,6 +704,7 @@ export function createRossyHttpServer(
             : `rossy_mcp_${randomUUID().slice(0, 12)}`;
         const mcpEnforce = service.shouldEnforceVisibility(auth);
         const mcpAgentId = auth.principalKind === "agent_token" ? auth.agentId : undefined;
+        const mcpWorkspaceId = service.resolveWorkspaceIdForMember(auth.memberId);
         res.statusCode = 200;
         res.setHeader("content-type", "text/event-stream; charset=utf-8");
         res.setHeader("cache-control", "no-cache");
@@ -682,11 +718,13 @@ export function createRossyHttpServer(
           // the same mcp-session-id cannot be torn down by the old connection's close handler.
           id: `${sessionId}::${randomUUID()}`,
           memberId: auth.memberId,
+          workspaceId: mcpWorkspaceId,
           protocol: "mcp",
           canReceive: (message) =>
             service.canReceiveRealtime(
               {
                 memberId: auth.memberId,
+                workspaceId: mcpWorkspaceId,
                 ...(mcpAgentId ? { agentId: mcpAgentId } : {}),
                 enforceVisibility: mcpEnforce,
               },
@@ -803,8 +841,9 @@ export function createRossyHttpServer(
       if (method === "GET" && path === "/api/v1/projects") {
         const auth = resolveAuth(req, service);
         const viewer = service.store.getMember(auth.memberId);
+        const wsId = service.resolveWorkspaceIdForMember(auth.memberId);
         const projects = service.store
-          .listProjects()
+          .listProjectsForWorkspace(wsId)
           .filter((p) => canViewProject(p, viewer))
           .filter((p) => canAccessProjectQuiet(auth, p.id));
         reply(200, { projects });
@@ -1838,8 +1877,17 @@ export function createRossyHttpServer(
           return;
         }
         const actor = service.store.getMember(auth.memberId);
+        const actorWsId = service.resolveWorkspaceIdForMember(auth.memberId);
         const actorIsAdmin = isWorkspaceAdmin(actor);
         const existingMember = service.store.getMember(targetId);
+        if (
+          existingMember &&
+          existingMember.workspaceId &&
+          existingMember.workspaceId !== actorWsId
+        ) {
+          reply(403, { error: "权限不足：不能修改其他工作空间的成员档案" });
+          return;
+        }
         if (service.shouldEnforceVisibility(auth)) {
           if (!actorIsAdmin && targetId !== auth.memberId) {
             reply(403, { error: "仅管理员或本人可更新成员档案" });
@@ -1865,12 +1913,14 @@ export function createRossyHttpServer(
         const nextMember: Member = {
           ...(existingMember ?? {
             id: targetId,
+            workspaceId: actorWsId,
             displayName: targetId,
             workspaceRole: "member" as WorkspaceRole,
             defaultAutonomy: "L3_AUTONOMOUS" as AutonomyLevel,
             createdAt: new Date().toISOString(),
           }),
           id: targetId,
+          workspaceId: existingMember?.workspaceId ?? actorWsId,
           displayName:
             typeof body.displayName === "string" && body.displayName.trim()
               ? body.displayName.trim()
@@ -2017,8 +2067,9 @@ export function createRossyHttpServer(
 
       if (method === "GET" && path === "/api/v1/audit/mcp") {
         const auth = resolveAuth(req, service);
-        // S6: workspace admins see everything; other real identities only their own entries.
+        // S6: workspace admins see entries within their OWN workspace; other real identities only their own entries.
         const auditActor = service.store.getMember(auth.memberId);
+        const actorWsId = service.resolveWorkspaceIdForMember(auth.memberId);
         const restrictToSelf =
           service.shouldEnforceVisibility(auth) && !isWorkspaceAdmin(auditActor);
         const agentId = url.searchParams.get("agentId") ?? undefined;
@@ -2029,7 +2080,7 @@ export function createRossyHttpServer(
         const logs = service.listAuditLogs({
           ...(agentId ? { agentId } : {}),
           ...(status ? { status } : {}),
-          ...(restrictToSelf ? { memberId: auth.memberId } : {}),
+          ...(restrictToSelf ? { memberId: auth.memberId } : { workspaceId: actorWsId }),
           limit,
         });
         reply(200, { logs });

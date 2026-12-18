@@ -28,6 +28,6 @@
     "agent:restore": "node scripts/setup-local-multi-agent-test.mjs restore"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=24.0.0"
   }
 }

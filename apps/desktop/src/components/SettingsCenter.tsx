@@ -1895,22 +1895,42 @@ export function SettingsCenter({
                           </div>
                           <div className="flex items-center gap-2">
                             {!inactive && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(inv.code);
-                                  setCopiedCode(inv.code);
-                                  setTimeout(() => setCopiedCode(null), 1500);
-                                }}
-                                className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
-                              >
-                                {copiedCode === inv.code ? (
-                                  <Check className="h-3 w-3 text-done" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                复制
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const link = `${activeProfile.serverUrl.replace(/\/$/, "")}/?invite=${encodeURIComponent(inv.code)}`;
+                                    void navigator.clipboard?.writeText(link);
+                                    setCopiedCode(`${inv.code}::link`);
+                                    onToast("已复制浏览器邀请链接，发给队友点开即可加入");
+                                    setTimeout(() => setCopiedCode(null), 1500);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
+                                >
+                                  {copiedCode === `${inv.code}::link` ? (
+                                    <Check className="h-3 w-3 text-done" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  复制链接
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(inv.code);
+                                    setCopiedCode(inv.code);
+                                    setTimeout(() => setCopiedCode(null), 1500);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
+                                >
+                                  {copiedCode === inv.code ? (
+                                    <Check className="h-3 w-3 text-done" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  邀请码
+                                </button>
+                              </>
                             )}
                             {isWorkspaceAdmin && !inactive && (
                               <button

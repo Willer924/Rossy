@@ -142,6 +142,26 @@ export const rossyApi = {
       { baseUrl, skipAuth: true },
     ),
 
+  registerWorkspace: (
+    baseUrl: string,
+    input: {
+      workspaceName?: string;
+      workspaceDescription?: string;
+      displayName: string;
+      email: string;
+      password: string;
+      initialProjectName?: string;
+      seedStarterNodes?: boolean;
+      deviceLabel?: string;
+    },
+  ) =>
+    apiJson<{ user: AuthenticatedUser; sessionToken: string; project: Project }>(
+      "/api/v1/auth/register",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
   login: (
     baseUrl: string,
     input: { email: string; password: string; deviceLabel?: string },

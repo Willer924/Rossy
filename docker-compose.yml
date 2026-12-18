@@ -14,6 +14,7 @@ services:
       HOST: "0.0.0.0"
       PORT: "4310"
       ROSSY_AUTH_MODE: "${ROSSY_AUTH_MODE:-strict}"
+      ROSSY_PUBLIC_SIGNUP: "${ROSSY_PUBLIC_SIGNUP:-false}"
       ROSSY_SEED_DEMO: "${ROSSY_SEED_DEMO:-false}"
       ROSSY_SERVE_WEB: "${ROSSY_SERVE_WEB:-true}"
       ROSSY_DB_PATH: "/data/rossy.sqlite"

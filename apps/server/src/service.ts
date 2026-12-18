@@ -156,6 +156,10 @@ export class RossyService {
   readonly defaultTriageWindowMs: number;
   readonly authMode: "strict" | "demo";
   readonly bootstrapToken?: string;
+  readonly publicSignupEnabled: boolean;
+  readonly maxProjectsPerWorkspace: number;
+  readonly maxNodesPerProject: number;
+  readonly maxUploadBytesPerWorkspace: number;
 
   constructor(
     store: RossyStore,
@@ -164,6 +168,10 @@ export class RossyService {
       triageWindowMs?: number;
       authMode?: "strict" | "demo";
       bootstrapToken?: string;
+      publicSignupEnabled?: boolean;
+      maxProjectsPerWorkspace?: number;
+      maxNodesPerProject?: number;
+      maxUploadBytesPerWorkspace?: number;
     } = {},
   ) {
     this.store = store;
@@ -173,6 +181,25 @@ export class RossyService {
       options.authMode ??
       (process.env.ROSSY_AUTH_MODE === "strict" ? "strict" : "demo");
     this.bootstrapToken = options.bootstrapToken ?? (process.env.ROSSY_BOOTSTRAP_TOKEN || undefined);
+    this.publicSignupEnabled =
+      options.publicSignupEnabled ??
+      /^(1|true|yes|on)$/i.test(process.env.ROSSY_PUBLIC_SIGNUP ?? "");
+    const envNum = (key: string, fallback: number): number => {
+      const v = Number(process.env[key]);
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+    };
+    this.maxProjectsPerWorkspace =
+      options.maxProjectsPerWorkspace ??
+      envNum("ROSSY_MAX_PROJECTS_PER_WORKSPACE", this.publicSignupEnabled ? 10 : 500);
+    this.maxNodesPerProject =
+      options.maxNodesPerProject ??
+      envNum("ROSSY_MAX_NODES_PER_PROJECT", this.publicSignupEnabled ? 200 : 5000);
+    this.maxUploadBytesPerWorkspace =
+      options.maxUploadBytesPerWorkspace ??
+      envNum(
+        "ROSSY_MAX_UPLOAD_BYTES_PER_WORKSPACE",
+        this.publicSignupEnabled ? 50 * 1024 * 1024 : 500 * 1024 * 1024,
+      );
     this.sweepStaleChangeSets();
     this.staleTimer = setInterval(() => this.sweepStaleChangeSets(), 6 * 60 * 60 * 1000);
     this.staleTimer.unref?.();
@@ -230,6 +257,41 @@ export class RossyService {
    */
   shouldEnforceVisibility(auth: AgentAuthContext): boolean {
     return this.authMode === "strict" || auth.principalKind === "user_session";
+  }
+
+  resolveWorkspaceIdForMember(memberId?: string): string {
+    if (memberId) {
+      const member = this.store.getMember(memberId);
+      if (member?.workspaceId) return member.workspaceId;
+      const account = this.store.getUserAccountByMemberId(memberId);
+      if (account?.workspaceId) return account.workspaceId;
+    }
+    return this.store.listWorkspaces()[0]?.id ?? "ws_default";
+  }
+
+  resolveWorkspaceForMember(memberId?: string): Workspace | undefined {
+    const wsId = this.resolveWorkspaceIdForMember(memberId);
+    return this.store.getWorkspace(wsId) ?? (memberId ? undefined : this.store.listWorkspaces()[0]);
+  }
+
+  private assertMembersInWorkspace(workspaceId: string, memberIds: string[]): void {
+    for (const id of memberIds) {
+      const m = this.store.getMember(id);
+      if (!m) continue;
+      const mWs = m.workspaceId ?? this.resolveWorkspaceIdForMember(id);
+      if (mWs !== workspaceId) {
+        throw this.httpError("权限不足：不能引用其他工作空间的成员", 403);
+      }
+    }
+  }
+
+  enforceUploadQuota(workspaceId: string, incomingBytes: number): void {
+    if (this.maxUploadBytesPerWorkspace <= 0) return;
+    const current = this.store.sumArtifactBlobBytesForWorkspace(workspaceId);
+    if (current + incomingBytes > this.maxUploadBytesPerWorkspace) {
+      const limitMb = Math.max(1, Math.round(this.maxUploadBytesPerWorkspace / (1024 * 1024)));
+      throw this.httpError(`当前工作空间附件存储已达上限（${limitMb} MB）`, 413);
+    }
   }
 
   private tokenAgent(auth: AgentAuthContext): StoredAgentIdentity | undefined {
@@ -315,14 +377,23 @@ export class RossyService {
 
   /** S4: can an SSE subscriber (member / agent) receive this realtime message? */
   canReceiveRealtime(
-    subscriber: { memberId?: string; agentId?: string; enforceVisibility: boolean },
+    subscriber: { memberId?: string; agentId?: string; workspaceId?: string; enforceVisibility: boolean },
     message: RealtimeMessage,
   ): boolean {
     const agent = subscriber.agentId ? this.store.getAgent(subscriber.agentId) : undefined;
     if (agent?.revokedAt) return false;
+    const subWsId =
+      subscriber.workspaceId ??
+      (subscriber.memberId ? this.resolveWorkspaceIdForMember(subscriber.memberId) : undefined);
+    if (message.workspaceId && subWsId && message.workspaceId !== subWsId) {
+      return false;
+    }
     if (!message.projectId) return true;
     const project = this.store.getProject(message.projectId);
     if (!project) return true;
+    if (subWsId && project.workspaceId && project.workspaceId !== subWsId) {
+      return false;
+    }
     if (
       agent &&
       agent.allowedProjectIds.length > 0 &&
@@ -361,7 +432,8 @@ export class RossyService {
     if (!project) return [];
     const node = nodeId ? this.store.getNode(nodeId) : undefined;
     const groups = this.store.listGroupsForProject(projectId, false);
-    return this.store.listAgents().filter((agent) => {
+    const wsId = project.workspaceId ?? "ws_default";
+    return this.store.listAgentsForWorkspace(wsId).filter((agent) => {
       if (!agent.webhookUrl || agent.revokedAt) return false;
       // Webhook payloads carry request bodies: only agents with read scope may receive them.
       if (!agentHasScope(agent, "read")) return false;
@@ -396,7 +468,8 @@ export class RossyService {
 
   /** Default project for MCP calls that omit projectId (S8): first project this caller may access. */
   private defaultProjectIdFor(auth: AgentAuthContext): string | undefined {
-    for (const p of this.store.listProjects()) {
+    const wsId = this.resolveWorkspaceIdForMember(auth.memberId);
+    for (const p of this.store.listProjectsForWorkspace(wsId)) {
       try {
         this.assertCanAccessProject(auth, p.id);
         return p.id;
@@ -422,17 +495,16 @@ export class RossyService {
       throw err;
     }
 
-    const workspace = project.workspaceId
-      ? this.store.getWorkspace(project.workspaceId)
-      : this.store.listWorkspaces()[0];
-    const members = this.store.listMembers();
+    const wsId = project.workspaceId ?? this.store.listWorkspaces()[0]?.id ?? "ws_default";
+    const workspace = this.store.getWorkspace(wsId);
+    const members = this.store.listMembersForWorkspace(wsId);
     const includeArchived = Boolean(viewer && isProjectAdmin(project, viewer));
     const groups = this.store.listGroupsForProject(projectId, includeArchived);
     const activeGroups = groups.filter((g) => !g.archivedAt);
     const isAdminViewer = Boolean(viewer && isProjectAdmin(project, viewer));
-    // S21: only agents usable in this project; webhookUrl only visible to the agent's owner.
-    const agents = this.store
-      .listAgents()
+    // S21: only agents usable in this project (and in this workspace); webhookUrl only visible to the agent's owner.
+    const workspaceAgents = this.store.listAgentsForWorkspace(wsId);
+    const agents = workspaceAgents
       .filter((a) => a.allowedProjectIds.length === 0 || a.allowedProjectIds.includes(projectId))
       .map((a) => {
         const pub = this.sanitizeAgent(a);
@@ -463,8 +535,7 @@ export class RossyService {
     // S21: deliveries / audit logs are scoped to this project; non-admin viewers only see
     // entries of their own agents.
     const ownAgentIds = viewer
-      ? this.store
-          .listAgents()
+      ? workspaceAgents
           .filter((a) => a.ownerMemberId === viewer.id)
           .map((a) => a.id)
       : [];
@@ -638,20 +709,32 @@ export class RossyService {
     description?: string;
     defaultTrack?: ProjectTrack;
     repoUrls?: string[];
+    workspaceId?: string;
     creatorMemberId?: string;
     adminMemberIds?: string[];
     memberIds?: string[];
+    skipQuota?: boolean;
   }): Project {
-    const workspace = this.store.listWorkspaces()[0];
+    const wsId = input.workspaceId ?? this.resolveWorkspaceIdForMember(input.creatorMemberId);
+    if (!input.skipQuota && this.maxProjectsPerWorkspace > 0) {
+      const existingCount = this.store.listProjectsForWorkspace(wsId).length;
+      if (existingCount >= this.maxProjectsPerWorkspace) {
+        throw this.httpError(
+          `当前工作空间项目数量已达上限（${this.maxProjectsPerWorkspace} 个）`,
+          429,
+        );
+      }
+    }
     const admins = Array.from(
       new Set([
         ...(input.adminMemberIds ?? []),
         ...(input.creatorMemberId ? [input.creatorMemberId] : []),
       ]),
     );
+    this.assertMembersInWorkspace(wsId, [...admins, ...(input.memberIds ?? [])]);
     const project: Project = {
       id: `proj_${randomUUID().slice(0, 8)}`,
-      workspaceId: workspace?.id ?? "ws_default",
+      workspaceId: wsId,
       name: input.name.trim(),
       description: input.description?.trim() ?? "",
       defaultTrack: input.defaultTrack ?? "engineering",
@@ -664,6 +747,7 @@ export class RossyService {
     this.store.upsertProject(project);
     this.realtime.broadcast({
       event: "project.created",
+      workspaceId: wsId,
       projectId: project.id,
       data: { project },
     });
@@ -716,6 +800,13 @@ export class RossyService {
     posX?: number;
     posY?: number;
   }): StoredWorkNode {
+    const project = this.store.getProject(input.projectId);
+    if (!project) throw this.httpError(`Project not found: ${input.projectId}`, 404);
+    const wsId = project.workspaceId ?? "ws_default";
+    if (this.maxNodesPerProject > 0 && this.store.countActiveNodesForProject(input.projectId) >= this.maxNodesPerProject) {
+      throw this.httpError(`当前项目节点数已达上限（${this.maxNodesPerProject} 个）`, 429);
+    }
+    this.assertMembersInWorkspace(wsId, input.ownerMemberIds ?? []);
     this.assertRefsInProject(input.projectId, {
       nodeIds: [
         ...(input.parentId ? [input.parentId] : []),
@@ -1000,6 +1091,9 @@ export class RossyService {
       ...(previewText !== undefined ? { previewText } : {}),
       updatedAt: now,
     };
+
+    const projectForQuota = this.store.getProject(node.projectId);
+    this.enforceUploadQuota(projectForQuota?.workspaceId ?? "ws_default", buffer.length);
 
     const updated = this.store.transaction(() => {
       this.store.saveArtifactBlob(
@@ -1402,8 +1496,11 @@ export class RossyService {
   }): { node: StoredWorkNode; triageOutcome?: ReturnType<RossyService["finalizeTriage"]> } {
     const node = this.store.getNode(input.nodeId);
     if (!node) throw new Error(`Node not found: ${input.nodeId}`);
+    const project = this.store.getProject(node.projectId);
+    const wsId = project?.workspaceId ?? this.resolveWorkspaceIdForMember(input.actorMemberId);
+    this.assertMembersInWorkspace(wsId, input.memberIds);
     const now = new Date().toISOString();
-    const members = this.store.listMembers();
+    const members = this.store.listMembersForWorkspace(wsId);
     const nameOf = (id: string) => members.find((m) => m.id === id)?.displayName ?? id;
 
     if (input.mode === "triage") {
@@ -1638,11 +1735,13 @@ export class RossyService {
     const nodes = this.store.listNodes(projectId);
     const target = nodes.find((n) => n.id === nodeId);
     if (!target) throw new Error(`Node not found: ${nodeId}`);
+    const project = this.store.getProject(projectId);
+    const wsId = project?.workspaceId ?? "ws_default";
     return recommendMembersForNode({
       node: target,
       allNodes: nodes,
-      members: this.store.listMembers(),
-      agents: this.store.listAgents().map((a) => this.sanitizeAgent(a)),
+      members: this.store.listMembersForWorkspace(wsId),
+      agents: this.store.listAgentsForWorkspace(wsId).map((a) => this.sanitizeAgent(a)),
       worktrees: this.store.listWorktreesForProject(projectId),
       threadItems: this.store
         .listThreadItemsForProject(projectId)
@@ -2095,6 +2194,7 @@ export class RossyService {
     this.store.upsertAgent(agent);
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: this.resolveWorkspaceIdForMember(agent.ownerMemberId),
       data: { reason: "agent.registered", agentId: agent.id },
     });
     return agent;
@@ -2121,6 +2221,7 @@ export class RossyService {
     this.store.upsertAgent(updated);
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: this.resolveWorkspaceIdForMember(existing.ownerMemberId),
       data: { reason: "agent.permissions_updated", agentId },
     });
     return this.sanitizeAgent(updated);
@@ -2145,6 +2246,7 @@ export class RossyService {
     this.store.upsertAgent(updated);
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: this.resolveWorkspaceIdForMember(existing.ownerMemberId),
       data: { reason: "agent.token_rotated", agentId },
     });
     return { agent: this.sanitizeAgent(updated), token: freshToken };
@@ -2161,6 +2263,7 @@ export class RossyService {
     this.store.upsertAgent(updated);
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: this.resolveWorkspaceIdForMember(existing.ownerMemberId),
       data: { reason: "agent.revoked", agentId },
     });
     return this.sanitizeAgent(updated);
@@ -2191,12 +2294,30 @@ export class RossyService {
     if (wasInactive) {
       this.realtime.broadcast({
         event: "snapshot.changed",
+        workspaceId: this.resolveWorkspaceIdForMember(agent.ownerMemberId),
         data: { reason: "agent.heartbeat", agentId: agent.id },
       });
     }
   }
 
-  listAuditLogs(options: { agentId?: string; status?: McpAuditStatus; limit?: number } = {}) {
+  listAuditLogs(
+    options: {
+      agentId?: string;
+      status?: McpAuditStatus;
+      limit?: number;
+      memberId?: string;
+      workspaceId?: string;
+    } = {},
+  ) {
+    if (options.workspaceId && !options.memberId) {
+      const memberIds = this.store.listMembersForWorkspace(options.workspaceId).map((m) => m.id);
+      return this.store.listAuditLogs({
+        ...(options.agentId ? { agentId: options.agentId } : {}),
+        ...(options.status ? { status: options.status } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+        memberIds,
+      });
+    }
     return this.store.listAuditLogs(options);
   }
 
@@ -2258,6 +2379,11 @@ export class RossyService {
   }): ThreadItem {
     const node = this.store.getNode(input.nodeId);
     if (!node) throw new Error(`Node not found: ${input.nodeId}`);
+    const reqProject = this.store.getProject(node.projectId);
+    this.assertMembersInWorkspace(
+      reqProject?.workspaceId ?? this.resolveWorkspaceIdForMember(input.authorMemberId),
+      input.targetMemberIds ?? [],
+    );
     this.assertRefsInProject(node.projectId, {
       requestIds: [
         ...(input.primaryParentRequestId ? [input.primaryParentRequestId] : []),
@@ -2407,10 +2533,14 @@ export class RossyService {
     };
     this.store.upsertOwnershipVote(vote);
 
-    // Check early convergence: if all online agents have voted, finalize immediately without waiting!
+    // Check early convergence: if all online agents in this project's workspace have voted, finalize immediately!
+    const voteReqItem = this.store.findRequestThreadItem(input.requestId);
+    const voteNode = voteReqItem ? this.store.getNode(voteReqItem.nodeId) : undefined;
+    const voteProject = voteNode ? this.store.getProject(voteNode.projectId) : undefined;
+    const voteWsId = voteProject?.workspaceId ?? this.resolveWorkspaceIdForMember(input.ownerMemberId);
     const onlineAgents = this.store
-      .listAgents()
-      .filter((a) => a.presence === "online");
+      .listAgentsForWorkspace(voteWsId)
+      .filter((a) => a.presence === "online" && !a.revokedAt);
     const votes = this.store.listOwnershipVotes(input.requestId);
     const votedAgentIds = new Set(votes.map((v) => v.agentId));
     const allOnlineVoted =
@@ -2456,10 +2586,12 @@ export class RossyService {
     }
     const node = this.store.getNode(reqItem.nodeId);
     if (!node) throw new Error(`Node not found: ${reqItem.nodeId}`);
+    const project = this.store.getProject(node.projectId);
+    const wsId = project?.workspaceId ?? "ws_default";
 
     const votes = this.store.listOwnershipVotes(requestId);
-    const members = this.store.listMembers();
-    const agents = this.store.listAgents();
+    const members = this.store.listMembersForWorkspace(wsId);
+    const agents = this.store.listAgentsForWorkspace(wsId);
     const now = new Date().toISOString();
 
     const outcome = aggregateOwnershipVotes({
@@ -3569,7 +3701,8 @@ export class RossyService {
 
   readMcpResource(uri: string, auth: AgentAuthContext): unknown {
     const started = Date.now();
-    const projects = this.store.listProjects();
+    const viewerWsId = this.resolveWorkspaceIdForMember(auth.memberId);
+    const projects = this.store.listProjectsForWorkspace(viewerWsId);
     const nodeCtxMatch = /^rossy:\/\/nodes\/([^/]+)\/context$/.exec(uri);
     const targetNodeId = nodeCtxMatch ? decodeURIComponent(nodeCtxMatch[1]!) : undefined;
     const targetNode = targetNodeId ? this.store.getNode(targetNodeId) : undefined;
@@ -3609,7 +3742,7 @@ export class RossyService {
         });
         result = {
           uri,
-          members: this.store.listMembers(),
+          members: this.store.listMembersForWorkspace(viewerWsId),
           projects: visibleProjects.map((p) => {
             const snap = this.getProjectSnapshot(p.id, auth.memberId);
             return {
@@ -3887,9 +4020,10 @@ export class RossyService {
     switch (toolName) {
       case "rossy_list_projects_and_nodes": {
         const projectId = ctx.projectId;
+        const callerWsId = this.resolveWorkspaceIdForMember(auth.memberId);
         let projects = projectId
           ? [this.store.getProject(projectId)].filter((p): p is Project => Boolean(p))
-          : this.store.listProjects();
+          : this.store.listProjectsForWorkspace(callerWsId);
         if (agent && agent.allowedProjectIds.length > 0) {
           projects = projects.filter((p) => agent.allowedProjectIds.includes(p.id));
         }
@@ -4432,8 +4566,11 @@ export class RossyService {
     if (!reqItem || !reqItem.request) {
       throw new Error(`Request not found: ${requestId}`);
     }
-    const members = this.store.listMembers();
-    const agents = this.store.listAgents().filter((a) => a.presence === "online");
+    const reqNode = this.store.getNode(reqItem.nodeId);
+    const reqProject = reqNode ? this.store.getProject(reqNode.projectId) : undefined;
+    const wsId = reqProject?.workspaceId ?? "ws_default";
+    const members = this.store.listMembersForWorkspace(wsId);
+    const agents = this.store.listAgentsForWorkspace(wsId).filter((a) => a.presence === "online" && !a.revokedAt);
     const text = reqItem.body.toLowerCase();
 
     const matchedMembers: Array<{ member: Member; agent: StoredAgentIdentity; hits: string[] }> =
@@ -4520,6 +4657,7 @@ export class RossyService {
     authMode: "strict" | "demo";
     initialized: boolean;
     requiresBootstrapToken: boolean;
+    publicSignupEnabled: boolean;
     workspace: Workspace | null;
     demoAccounts?: Array<{
       memberId: string;
@@ -4530,13 +4668,14 @@ export class RossyService {
     }>;
   } {
     const accounts = this.store.listUserAccounts();
-    const workspace = this.store.listWorkspaces()[0] ?? null;
+    const workspace = this.publicSignupEnabled ? null : (this.store.listWorkspaces()[0] ?? null);
     const initialized = accounts.length > 0;
     const members = this.store.listMembers();
     return {
       authMode: this.authMode,
       initialized,
-      requiresBootstrapToken: !initialized && Boolean(this.bootstrapToken),
+      requiresBootstrapToken: !initialized && !this.publicSignupEnabled && Boolean(this.bootstrapToken),
+      publicSignupEnabled: this.publicSignupEnabled,
       workspace,
       ...(this.authMode === "demo"
         ? {
@@ -4666,6 +4805,7 @@ export class RossyService {
       const memberId = `m_${randomUUID().slice(0, 8)}`;
       const member: Member = {
         id: memberId,
+        workspaceId: wsId,
         displayName,
         email,
         workspaceRole: "admin",
@@ -4690,17 +4830,162 @@ export class RossyService {
       });
 
       const project = this.createProject({
+        workspaceId: wsId,
         name: input.initialProjectName?.trim() || "默认项目",
         description: "团队协作与进度追踪工作流",
         defaultTrack: "engineering",
         creatorMemberId: memberId,
         adminMemberIds: [memberId],
+        skipQuota: true,
       });
 
       const issued = this.issueUserSession(memberId, wsId, input.deviceLabel);
       return { ...issued, project };
     });
     return result;
+  }
+
+  /**
+   * Public multi-tenant workspace self-registration (gated behind ROSSY_PUBLIC_SIGNUP=true).
+   * Atomically creates an isolated Workspace, an admin Member + UserAccount, an initial project
+   * with an optional 3-node dual-track starter workflow, and issues a live session token.
+   */
+  registerPublicWorkspace(input: {
+    workspaceName?: string;
+    workspaceDescription?: string;
+    displayName: string;
+    email: string;
+    password: string;
+    initialProjectName?: string;
+    seedStarterNodes?: boolean;
+    deviceLabel?: string;
+  }): { user: AuthenticatedUser; sessionToken: string; project: Project } {
+    if (!this.publicSignupEnabled) {
+      throw this.httpError(
+        "当前服务器未开放公开注册，请联系管理员获取邀请码（或由部署者开启 ROSSY_PUBLIC_SIGNUP=true）",
+        403,
+      );
+    }
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes("@")) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+    const displayName = input.displayName.trim();
+    if (!displayName) {
+      throw this.httpError("请填写你的显示昵称", 400);
+    }
+    if (displayName.length > 48) {
+      throw this.httpError("昵称长度不能超过 48 个字符", 400);
+    }
+    const workspaceName = (input.workspaceName ?? "").trim() || `${displayName} 的空间`;
+    if (workspaceName.length > 64) {
+      throw this.httpError("工作空间名称不能超过 64 个字符", 400);
+    }
+    if (this.store.getUserAccountByEmail(email)) {
+      throw this.httpError("该邮箱已注册，请直接登录", 409);
+    }
+    // Validate & hash password before opening the DB transaction
+    const passwordHash = this.hashPasswordOr400(input.password);
+    const now = new Date().toISOString();
+
+    return this.store.transaction(() => {
+      if (this.store.getUserAccountByEmail(email)) {
+        throw this.httpError("该邮箱已注册，请直接登录", 409);
+      }
+      const wsId = `ws_${randomUUID().slice(0, 8)}`;
+      const baseSlug =
+        workspaceName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || wsId;
+      const slug = this.store.getWorkspaceBySlug(baseSlug)
+        ? `${baseSlug}-${wsId.slice(-4)}`
+        : baseSlug;
+
+      const workspace: Workspace = {
+        id: wsId,
+        name: workspaceName,
+        slug,
+        description: (input.workspaceDescription ?? "").trim(),
+        createdAt: now,
+      };
+      this.store.upsertWorkspace(workspace);
+
+      const memberId = `m_${randomUUID().slice(0, 8)}`;
+      const member: Member = {
+        id: memberId,
+        workspaceId: wsId,
+        displayName,
+        email,
+        workspaceRole: "admin",
+        defaultAutonomy: "L3_AUTONOMOUS",
+        manifest: {
+          roles: ["admin"],
+          keywords: [displayName],
+          ownedPaths: [],
+          summary: "工作空间创建者与项目管理员",
+        },
+        createdAt: now,
+      };
+      this.store.upsertMember(member);
+      this.store.upsertUserAccount({
+        memberId,
+        email,
+        passwordHash,
+        workspaceId: wsId,
+        workspaceRole: "admin",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const project = this.createProject({
+        workspaceId: wsId,
+        name: input.initialProjectName?.trim() || "快速上手项目",
+        description: "双轨协作与 Agent 实时同步入门模板，可自由修改或删除",
+        defaultTrack: "engineering",
+        creatorMemberId: memberId,
+        adminMemberIds: [memberId],
+        skipQuota: true,
+      });
+
+      if (input.seedStarterNodes !== false) {
+        const n1 = this.createNode({
+          projectId: project.id,
+          title: "对齐需求与里程碑",
+          description: "在非研发轨道沉淀背景文档与验收标准；可直接点击节点右侧回复或附带文档链接。",
+          track: "general",
+          priority: "P1",
+          ownerMemberIds: [memberId],
+          posX: 80,
+          posY: 160,
+        });
+        const n2 = this.createNode({
+          projectId: project.id,
+          title: "接入个人 Agent 并推进开发",
+          description: "打开左下角 接入我的 Agent，生成个人 MCP 令牌后即可在 Codex / Antigravity / Claude Code 中同步进度。",
+          track: "engineering",
+          priority: "P1",
+          dependsOn: [n1.id],
+          ownerMemberIds: [memberId],
+          posX: 460,
+          posY: 100,
+        });
+        this.createNode({
+          projectId: project.id,
+          title: "邀请队友并上线验收",
+          description: "打开左栏 成员与权限 生成邀请链接发给队友，体验多人与多异构 Agent 协同。",
+          track: "general",
+          priority: "P2",
+          dependsOn: [n2.id],
+          ownerMemberIds: [memberId],
+          posX: 840,
+          posY: 160,
+        });
+      }
+
+      const issued = this.issueUserSession(memberId, wsId, input.deviceLabel);
+      return { ...issued, project };
+    });
   }
 
   private hashPasswordOr400(password: string): string {
@@ -4776,6 +5061,7 @@ export class RossyService {
       }
       const member: Member = {
         id: memberId,
+        workspaceId: invite.workspaceId,
         displayName,
         email,
         workspaceRole: invite.role,
@@ -4800,10 +5086,10 @@ export class RossyService {
         updatedAt: now,
       });
 
-      // Add newly joined member to specified projects (if those projects have restricted memberIds)
+      // Add newly joined member to specified projects within the SAME workspace
       for (const pid of invite.projectIds) {
         const proj = this.store.getProject(pid);
-        if (!proj) continue;
+        if (!proj || proj.workspaceId !== invite.workspaceId) continue;
         const nextMembers =
           proj.memberIds && proj.memberIds.length > 0
             ? Array.from(new Set([...proj.memberIds, memberId]))
@@ -4829,6 +5115,7 @@ export class RossyService {
 
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: invite.workspaceId,
       data: { reason: "member.joined", memberId },
     });
 
@@ -4878,6 +5165,7 @@ export class RossyService {
     }
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: this.resolveWorkspaceIdForMember(memberId),
       data: { reason: "member.updated", memberId },
     });
     return updated;
@@ -4896,17 +5184,24 @@ export class RossyService {
     if (!isWorkspaceAdmin(actor)) {
       throw this.httpError("仅工作空间管理员可以生成成员邀请码", 403);
     }
-    const workspace = this.store.listWorkspaces()[0];
+    const workspace = this.resolveWorkspaceForMember(actorMemberId);
     if (!workspace) {
       throw this.httpError("工作空间尚未初始化", 400);
     }
+    const projectIds = (input.projectIds ?? []).filter((pid) => {
+      const p = this.store.getProject(pid);
+      if (!p || p.workspaceId !== workspace.id) {
+        throw this.httpError("权限不足：不能将其他工作空间的项目加入邀请码", 403);
+      }
+      return true;
+    });
     const now = new Date();
     const hours = Math.max(1, Math.min(24 * 90, Number(input.expiresInHours ?? 168)));
     const invite: WorkspaceInvite = {
       code: generateInviteCode(),
       workspaceId: workspace.id,
       role: input.role === "admin" ? "admin" : "member",
-      projectIds: input.projectIds ?? [],
+      projectIds,
       maxUses: Math.max(1, Math.min(500, Number(input.maxUses ?? 10))),
       usedCount: 0,
       expiresAt: new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString(),
@@ -4924,6 +5219,10 @@ export class RossyService {
     }
     const invite = this.store.getInvite(code);
     if (!invite) throw this.httpError("邀请码不存在", 404);
+    const actorWsId = this.resolveWorkspaceIdForMember(actorMemberId);
+    if (invite.workspaceId !== actorWsId) {
+      throw this.httpError("权限不足：不能作废其他工作空间的邀请码", 403);
+    }
     const updated: WorkspaceInvite = {
       ...invite,
       revokedAt: new Date().toISOString(),
@@ -4943,9 +5242,16 @@ export class RossyService {
     }
     const target = this.store.getMember(targetMemberId);
     if (!target) throw this.httpError("目标成员不存在", 404);
+    const actorWsId = this.resolveWorkspaceIdForMember(actorMemberId);
+    const targetWsId = this.resolveWorkspaceIdForMember(targetMemberId);
+    if (actorWsId !== targetWsId) {
+      throw this.httpError("权限不足：不能修改其他工作空间成员的角色", 403);
+    }
 
     if (role !== "admin" && target.workspaceRole === "admin") {
-      const admins = this.store.listMembers().filter((m) => m.workspaceRole === "admin");
+      const admins = this.store
+        .listMembersForWorkspace(actorWsId)
+        .filter((m) => m.workspaceRole === "admin");
       if (admins.length <= 1) {
         throw this.httpError("工作空间至少需要保留 1 位管理员，无法降级最后一位管理员", 400);
       }
@@ -4963,6 +5269,7 @@ export class RossyService {
     }
     this.realtime.broadcast({
       event: "snapshot.changed",
+      workspaceId: actorWsId,
       data: { reason: "member.role_updated", targetMemberId, role },
     });
     return updated;
@@ -4979,6 +5286,7 @@ export class RossyService {
     if (!isProjectAdmin(project, actor)) {
       throw this.httpError("仅项目管理员或工作空间管理员可管理本项目权限", 403);
     }
+    const wsId = project.workspaceId ?? "ws_default";
     const nextAdmins =
       patch.adminMemberIds !== undefined
         ? Array.from(new Set(patch.adminMemberIds))
@@ -4986,6 +5294,7 @@ export class RossyService {
     if (nextAdmins.length === 0) {
       throw this.httpError("项目至少需要保留 1 位项目管理员", 400);
     }
+    this.assertMembersInWorkspace(wsId, [...nextAdmins, ...(patch.memberIds ?? [])]);
     const updated: Project = {
       ...project,
       adminMemberIds: nextAdmins,
@@ -5155,10 +5464,13 @@ export class RossyService {
     if (this.authMode !== "strict") return;
     if (actorMemberId === agentOwnerMemberId) return;
     const actor = this.store.getMember(actorMemberId);
-    if (action === "revoke" && isWorkspaceAdmin(actor)) return;
+    const sameWorkspace =
+      this.resolveWorkspaceIdForMember(actorMemberId) ===
+      this.resolveWorkspaceIdForMember(agentOwnerMemberId);
+    if (action === "revoke" && sameWorkspace && isWorkspaceAdmin(actor)) return;
     throw this.httpError(
       action === "revoke"
-        ? "权限不足：仅 Agent 所属成员或工作空间管理员可吊销该令牌"
+        ? "权限不足：仅 Agent 所属成员或同工作空间管理员可吊销该令牌"
         : "权限不足：成员仅可管理自己名下的私人 Agent",
       403,
     );
@@ -5198,6 +5510,7 @@ export class RossyService {
     const memberIds = Array.from(
       new Set([actorMemberId, ...(input.memberIds ?? [])].filter(Boolean)),
     );
+    this.assertMembersInWorkspace(project.workspaceId ?? "ws_default", memberIds);
 
     const group: ProjectGroup = {
       id: `grp_${randomUUID().slice(0, 8)}`,
@@ -5236,6 +5549,9 @@ export class RossyService {
     const actor = this.store.getMember(actorMemberId);
     if (!canEditPeerGroup(group, project, actor)) {
       throw this.httpError("仅小组成员或项目管理员可编辑小组信息", 403);
+    }
+    if (patch.memberIds !== undefined) {
+      this.assertMembersInWorkspace(project.workspaceId ?? "ws_default", patch.memberIds);
     }
     const updated: ProjectGroup = {
       ...group,
@@ -5374,7 +5690,8 @@ export class RossyService {
 
   private projectAdminSet(project: Project): Set<string> {
     const admins = new Set<string>(project.adminMemberIds ?? []);
-    for (const m of this.store.listMembers()) {
+    const wsId = project.workspaceId ?? "ws_default";
+    for (const m of this.store.listMembersForWorkspace(wsId)) {
       if (isWorkspaceAdmin(m)) admins.add(m.id);
     }
     return admins;

@@ -11,6 +11,7 @@ const host = process.env.HOST ?? "127.0.0.1";
 const dbPath =
   process.env.ROSSY_DB_PATH ?? resolve(process.cwd(), "data", "rossy.sqlite");
 const authMode = process.env.ROSSY_AUTH_MODE === "strict" ? "strict" : "demo";
+const publicSignupEnabled = /^(1|true|yes|on)$/i.test(process.env.ROSSY_PUBLIC_SIGNUP ?? "");
 const shouldSeedDemo =
   process.env.ROSSY_SEED_DEMO !== undefined
     ? process.env.ROSSY_SEED_DEMO === "true"
@@ -22,7 +23,7 @@ if (shouldSeedDemo) {
 }
 
 const realtime = new RealtimeHub();
-const service = new RossyService(store, realtime, { authMode });
+const service = new RossyService(store, realtime, { authMode, publicSignupEnabled });
 const server = createRossyHttpServer(service);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost", "[::1]"]);
@@ -51,7 +52,9 @@ if (authMode === "strict" && !process.env.ROSSY_GITHUB_WEBHOOK_SECRET) {
 
 server.listen(port, host, () => {
   console.log(`[Rossy Sync Server] listening on http://${host}:${port}`);
-  console.log(`[Rossy Sync Server] Auth mode: ${authMode} (seedDemo=${shouldSeedDemo})`);
+  console.log(
+    `[Rossy Sync Server] Auth mode: ${authMode} (seedDemo=${shouldSeedDemo}, publicSignup=${publicSignupEnabled})`,
+  );
   console.log(`[Rossy Sync Server] SQLite database: ${dbPath}`);
   console.log(`[Rossy Sync Server] Streamable HTTP MCP: http://${host}:${port}/mcp`);
 });

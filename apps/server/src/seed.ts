@@ -114,6 +114,7 @@ export function seedDemoDataIfEmpty(store: RossyStore): void {
   for (const m of seedMembers) {
     store.upsertMember({
       ...m,
+      workspaceId: "ws_rossy_team",
       createdAt: oneHourAgo,
     });
     store.upsertUserAccount({

@@ -209,6 +209,7 @@ export interface ResponsibilityManifest {
 
 export interface Member {
   id: string;
+  workspaceId?: string;
   displayName: string;
   email?: string;
   workspaceRole?: WorkspaceRole;

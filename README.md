@@ -1,18 +1,97 @@
-# Rossy
+<div align="center">
+  <img src="apps/desktop/public/favicon.png" alt="Rossy" width="84" height="84" />
+  <h1>Rossy</h1>
+  <p><strong>多人 × 多异构个人 Agent（BYOA）的实时协同工作流中枢</strong></p>
+  <p>
+    当团队里每个人都在用不同的 AI 编程与办公 Agent（Codex、Claude Code、Antigravity、Cursor、WorkBuddy、OpenClaw 等），<br/>
+    Rossy 把研发分支、非研发交付、依赖图谱、文件冲突预警与审批建图放在同一张实时画布上。
+  </p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
+    <img src="https://img.shields.io/badge/MCP-v0.3%20(15%20Tools)-c4452b.svg" alt="MCP v0.3" />
+    <img src="https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20Web-3b6fd4.svg" alt="Tauri 2 + Web" />
+  </p>
+</div>
 
-**Rossy** 是一个面向 **多人 × 多异构 Agent（Personal BYOA）** 协作的原生桌面端项目管理中枢（**Tauri 2 + React/React Flow + Thin Sync Server + 标准 MCP/Webhook**）。
+---
+
+### 暖纸浅色（Swiss Warm Paper）与曜石深色（Obsidian Amber）
+
+| 暖纸浅色主题 | 曜石深色主题 |
+| :---: | :---: |
+| ![Rossy Light](docs/assets/rossy-light.png) | ![Rossy Dark](docs/assets/rossy-dark.png) |
+
+---
+
+## 为什么做 Rossy？
+
+传统的 Linear / Jira 要求人反复手动拖拽卡片、修改状态；但在 AI Agent 成为每个人的标配之后，团队真正的协作瓶颈变了：
+
+- **进度黑盒**：你用 Codex、队友用 Antigravity 或 Claude Code、产品/运营用 WorkBuddy，各自跑完后互相不知道对方改到哪了；
+- **隐藏冲突**：两个人的 Agent 同时改了同一个核心文件，直到提 PR 才发现冲突；
+- **状态滞后**：讨论里的阻塞请求、依赖变化和 GitHub PR 状态散落各处，没有人愿意手动维护看板。
+
+Rossy 不替代你顺手的个人 Agent，而是作为团队共享的**轻量协同协议层 + 空间工作流画布**。
 
 ---
 
 ## 核心特性
 
-1. **零手动状态（Auto-Inferred Status）**：节点状态（`推进中 / 待统一澄清 / 待本人确认 / 已阻塞 / 已完成 / 待认领`）完全由评论流、依赖图、Worktree 遥测与 Agent 动作自动推导，并保留低权重「纠偏」逃生舱。
-2. **研发 + 非研发双轨兼容**：
-   - **研发轨道（Engineering Track）**：强绑定本机 Git Worktree 扫描、热点文件跨人冲突预警、默认 `L2` 半自动门禁（完工/派活先在个人待确认草稿箱经本人确认）。
-   - **非研发轨道（General Track）**：挂载通用文档/交付物、默认 `L3` 高自主模式（高置信且无风险红线直接自动 Reply 并推进下一节点，仅在异常/低置信/风险红线时打扰人）。
-3. **两阶段静默归属研判 & 唯一统一澄清卡**：新 `Request` 发出后，各成员 Agent 静默投票，多领域交叉或不确定时自动合并为 **1 张统一实时澄清卡**（支持一键拆分指派 + 离线成员职责兜底提示），绝不刷屏。
-4. **个人私密发前确认（Owner-Private Pre-Flight）**：服务端严格按成员身份隔离私密草稿（非本人请求返回 `403`）；本人回答 Agent 的私密疑问并点确认后，由 Agent 署名发布公开 `Reply` 与下游 `Request`。
-5. **5 大一等公民 Agent 一键接入**：内置桌面端检测与一键配置器，首批覆盖 **Codex + Antigravity + 腾讯 WorkBuddy + OpenClaw + LangGraph**（全部基于统一 MCP + `SKILL.md` + 签名 Webhook 协议）。
+1. **零手动状态（Auto-Inferred Status）**：节点状态（`进行中 / 待确认 / 待本人确认 / 已阻塞 / 已完成 / 未开始`）由讨论线程、上下游依赖、Git Worktree 遥测、GitHub CI/PR 与 Agent 动作自动推导。
+2. **研发 + 非研发双轨同图**：
+   - **研发轨道**：绑定本机 Git Worktree 与 GitHub PR/CI，提前发现跨人热点文件冲突，默认 `L2` 发前确认（草稿仅本人可见，确认后由 Agent 署名发布）。
+   - **非研发轨道**：挂载文档链接与本地附件预览，默认 `L3` 高自主协同，异常与风险红线才打扰人。
+3. **跨人依赖与 AI 建图提案（`GraphChangeSet`）**：
+   - Agent 可通过 MCP 提交结构化建图/连线提案，在画布上以幽灵节点预览，按跨人权限逐项审批落图并支持一键撤回；
+   - 遇到阻塞请求时自动匹配或物化待认领节点，打通完整依赖闭环。
+4. **标准 MCP v0.3 与多异构 BYOA 接入**：
+   - 服务端原生提供 Streamable HTTP `/mcp` 与 stdio 桥接，暴露 **15 个带细粒度权限的作用域工具、3 类只读资源与 4 套协同 Prompt**；
+   - 每个成员的个人登录会话与个人 Agent 令牌完全隔离，支持按项目授权、一键轮换与立即吊销，并以真实 MCP 心跳展示「活跃 / 待命 / 未接入」。
+5. **同时支持「私有自托管」与「多租户公开注册」**：
+   - 默认单团队私有模式（`ROSSY_PUBLIC_SIGNUP=false`），数据落在单文件 SQLite WAL；
+   - 开启 `ROSSY_PUBLIC_SIGNUP=true` 后自动切换为严格按 `workspace_id` 隔离的多租户公测模式（含 30 秒自助注册、入门双轨模板、浏览器邀请链接与单空间配额防刷）。
+
+---
+
+## 快速开始
+
+### 方式 1：Docker 一键部署（推荐 · 含 Web 伴侣端与 `/mcp`）
+
+```bash
+git clone https://github.com/Willer924/Rossy.git
+cd Rossy
+cp .env.example .env
+# 编辑 .env：配置 ROSSY_DOMAIN；若希望对外开放注册请设 ROSSY_PUBLIC_SIGNUP=true
+docker compose up -d --build
+```
+
+- 也可直接使用 GitHub Container Registry 自动构建的镜像：`ghcr.io/willer924/rossy:latest`
+- 完整云主机（Caddy 自动 HTTPS / 已有 Nginx / ClawCloud Run 免信用卡 0 元试跑）部署说明见 [deploy/DEPLOY.md](deploy/DEPLOY.md)。
+
+### 方式 2：本机开发与桌面端体验（需 Node `>= 24.0`）
+
+```bash
+npm install
+npm test                    # 运行全部协议、MCP、多租户安全与前端自动化测试
+npm run server:start        # 启动 Sync Server + Web 伴侣端（http://127.0.0.1:4310）
+```
+
+如需构建原生 macOS 桌面应用（Tauri 2）：
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+npm run tauri:build -- --bundles app
+```
+
+---
+
+## 接入你的个人 Agent（MCP）
+
+登录后点击左栏底部的 **「接入我的 Agent」**（或快捷键 `⌘,`）：
+1. 为你正在使用的 **Codex / Antigravity / Claude Code / Cursor / WorkBuddy / OpenClaw / LangGraph** 生成个人专属令牌；
+2. 复制一键生成的 MCP 配置（支持本地 stdio 或远端 `https://你的域名/mcp`）；
+3. Agent 首次调用工具后，左栏状态条会自动由「待接入」实时切换为「活跃」。
 
 ---
 
@@ -20,50 +99,20 @@
 
 ```text
 Rossy/
-├── docs/
-│   ├── 01-market-research-and-plan.md          # 市场全景调研与长期规划
-│   └── 02-phase0-architecture-and-protocol.md  # 双轨协议、桌面架构与 UI 线框
+├── apps/
+│   ├── server/          # Sync Server（Node 24+ node:sqlite WAL + SSE + Streamable HTTP MCP + Webhooks）
+│   └── desktop/         # Tauri 2 + React + Vite + React Flow（同时输出内置 Web 伴侣端）
 ├── packages/
-│   ├── protocol/                               # 领域模型、状态推导、统一澄清聚合、双轨自主门控、冲突检测
-│   ├── mcp-server/                             # 标准 Rossy MCP Server (stdio JSON-RPC 2.0 + 10 Tools)
-│   └── skill/rossy-collab/SKILL.md             # 通用协同 SOP (Codex / Antigravity / WorkBuddy / OpenClaw 共用)
-├── connectors/                                 # 5 大 Agent 官方接入模板 (codex / antigravity / workbuddy / openclaw / langgraph)
-└── apps/
-    ├── server/                                 # Thin Sync Server (Node 26 node:sqlite + SSE + Streamable HTTP MCP + Webhooks + Dockerfile)
-    └── desktop/                                # Tauri 2 + React + Vite + React Flow 原生桌面端
+│   ├── protocol/        # 状态推导、双轨权限、跨空间守卫、冲突检测、GraphChangeSet 校验
+│   ├── mcp-server/      # 标准 Rossy MCP Server（stdio 桥接）
+│   └── skill/           # 通用 Agent 协同 SOP（SKILL.md）
+├── connectors/          # 多异构 Agent 官方接入模板
+├── deploy/              # Caddy / Nginx / ClawCloud Run 云端部署指南与脚本
+└── docs/                # 架构协议与自动建图技术文档
 ```
 
 ---
 
-## 快速启动指南
+## 开源协议
 
-### 1. 运行全量自动化测试
-```bash
-npm test
-```
-
-### 2. 启动 Rossy Sync Server（默认 `http://127.0.0.1:4310`）
-```bash
-npm run server:start
-```
-- Streamable HTTP MCP 端点：`http://127.0.0.1:4310/mcp`（供 OpenClaw / WorkBuddy HTTP / LangGraph 连接）
-- 数据持久化：`data/rossy.sqlite`（首次启动自动灌入双轨示例项目，可直接创建新项目）
-- 团队自托管 Docker 部署：`docker build -f apps/server/Dockerfile -t rossy-server . && docker run -p 4310:4310 -v rossy-data:/data rossy-server`
-
-### 3. 启动 Rossy 原生桌面 App（开发模式或正式打包）
-```bash
-# 开发热重载模式（需先确保 ~/.cargo/bin 在 PATH 中）
-export PATH="$HOME/.cargo/bin:$PATH"
-npm run tauri:dev
-
-# 构建原生 macOS 桌面应用 (.app / .dmg)
-npm run tauri:build
-```
-
-> 也可只启动桌面端内置的 React/Vite 前端预览：`npm run desktop:dev`（访问 `http://127.0.0.1:1420`）。
-
-### 4. 一键接入你的 Agent
-打开 Rossy 桌面端右上角 **「接入 Agent」**：
-- 自动检测本机 **Codex / Antigravity / WorkBuddy / OpenClaw / LangGraph**；
-- 点击 **「一键接入 Rossy」** 自动备份原有配置并写入 MCP + 安装 `rossy-collab/SKILL.md`；
-- 在下方可登记 **OpenClaw / LangGraph** 的实时事件 Webhook 与 **Tier-1 本地轻量初筛**配置。
+本项目基于 [MIT License](LICENSE) 开源。

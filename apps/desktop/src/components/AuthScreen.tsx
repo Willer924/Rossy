@@ -8,7 +8,17 @@ import {
 } from "../authStorage";
 import type { AuthStatusResponse, SavedAccountProfile } from "../types";
 
-type AuthTab = "login" | "join" | "bootstrap";
+type AuthTab = "login" | "register" | "join" | "bootstrap";
+
+function readInviteCodeFromLocation(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    return (sp.get("invite") || sp.get("code") || "").trim();
+  } catch {
+    return "";
+  }
+}
 
 export function AuthScreen({
   mode = "fullscreen",
@@ -24,10 +34,11 @@ export function AuthScreen({
   const [serverUrl, setServerUrl] = useState(
     () => (initialServerUrl || detectDefaultServerUrl()).replace(/\/$/, ""),
   );
+  const initialInviteCode = readInviteCodeFromLocation();
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [checking, setChecking] = useState(true);
   const [serverError, setServerError] = useState<string | null>(null);
-  const [tab, setTab] = useState<AuthTab>("login");
+  const [tab, setTab] = useState<AuthTab>(() => (initialInviteCode ? "join" : "login"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,8 +46,15 @@ export function AuthScreen({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
+  // Public self-registration form (isolated workspace per signup)
+  const [regName, setRegName] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regWsName, setRegWsName] = useState("");
+  const [regStarterNodes, setRegStarterNodes] = useState(true);
+
   // Join with invite form
-  const [inviteRaw, setInviteRaw] = useState("");
+  const [inviteRaw, setInviteRaw] = useState(initialInviteCode);
   const [joinName, setJoinName] = useState("");
   const [joinEmail, setJoinEmail] = useState("");
   const [joinPassword, setJoinPassword] = useState("");
@@ -61,8 +79,8 @@ export function AuthScreen({
       const res = await rossyApi.getAuthStatus(clean);
       if (seq !== probeSeqRef.current) return;
       setStatus(res);
-      if (!res.initialized) {
-        setTab("bootstrap");
+      if (!initialInviteCode && !res.initialized) {
+        setTab(res.publicSignupEnabled ? "register" : "bootstrap");
       }
     } catch (err) {
       if (seq !== probeSeqRef.current) return;
@@ -204,6 +222,32 @@ export function AuthScreen({
     }
   }
 
+  async function handleRegister() {
+    const cleanUrl = serverUrl.trim().replace(/\/$/, "");
+    if (!regName.trim() || !regEmail.trim() || !regPassword) {
+      setError("请填写昵称、邮箱和密码");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await rossyApi.registerWorkspace(cleanUrl, {
+        displayName: regName.trim(),
+        email: regEmail.trim(),
+        password: regPassword,
+        ...(regWsName.trim() ? { workspaceName: regWsName.trim() } : {}),
+        seedStarterNodes: regStarterNodes,
+        deviceLabel: isTauriRuntime() ? "Rossy Desktop (macOS)" : "Rossy Web Companion",
+      });
+      const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
+      onAuthenticated(profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleBootstrap() {
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
     setBusy(true);
@@ -244,8 +288,13 @@ export function AuthScreen({
       <div className="flex flex-col justify-between border-b border-rule bg-sunken p-6 md:border-b-0 md:border-r">
         <div>
           <div className="flex items-center justify-between">
-            <span className="text-display font-semibold text-ink">
-              Rossy
+            <span className="inline-flex items-center gap-2.5">
+              <img
+                src="/favicon.png"
+                alt="Rossy"
+                className="h-8 w-8 rounded-btn shadow-card ring-1 ring-rule-strong/50"
+              />
+              <span className="text-display font-semibold text-ink">Rossy</span>
             </span>
             <span className="text-caption text-ink-3">
               {isTauriRuntime() ? "桌面端" : "浏览器"}
@@ -305,6 +354,11 @@ export function AuthScreen({
                 <span className={status.authMode === "strict" ? "text-ink-2" : "text-wait"}>
                   {status.authMode === "strict" ? "团队模式" : "本地体验环境"}
                 </span>
+                {status.publicSignupEnabled && (
+                  <span className="rounded-tag bg-done-soft px-1.5 py-0.5 font-medium text-done">
+                    开放注册
+                  </span>
+                )}
               </div>
             )}
 
@@ -338,18 +392,24 @@ export function AuthScreen({
           <h2 className="text-title font-semibold text-ink">
             {mode === "modal"
               ? "添加账号"
-              : tab === "bootstrap"
-                ? "创建工作空间"
-                : tab === "join"
-                  ? "用邀请码加入"
-                  : "登录"}
+              : tab === "register"
+                ? "免费注册独立工作空间"
+                : tab === "bootstrap"
+                  ? "创建工作空间"
+                  : tab === "join"
+                    ? "用邀请码加入"
+                    : "登录"}
           </h2>
           <p className="mt-0.5 text-caption text-ink-2">
             {mode === "modal"
               ? "登录后保存在本机，可在左下角随时切换"
-              : tab === "bootstrap"
-                ? "你将成为工作空间管理员"
-                : "输入账号密码，或通过邀请码加入"}
+              : tab === "register"
+                ? "30 秒创建你的专属协作空间，数据与其他团队严格隔离，可随时邀请队友"
+                : tab === "bootstrap"
+                  ? "你将成为工作空间管理员"
+                  : status?.publicSignupEnabled
+                    ? "登录已有账号、免费注册独立空间，或输入邀请码加入团队"
+                    : "输入账号密码，或通过邀请码加入"}
           </p>
         </div>
 
@@ -362,15 +422,35 @@ export function AuthScreen({
               setError(null);
             }}
             role="tab"
-          aria-selected={tab === "login"}
-          className={`-mb-px border-b-2 pb-2 ${
+            aria-selected={tab === "login"}
+            data-testid="auth-tab-login"
+            className={`-mb-px border-b-2 pb-2 ${
               tab === "login"
                 ? "border-ink font-medium text-ink"
                 : "border-transparent text-ink-2 hover:text-ink"
-          }`}
+            }`}
           >
             登录
           </button>
+          {status?.publicSignupEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab("register");
+                setError(null);
+              }}
+              role="tab"
+              aria-selected={tab === "register"}
+              data-testid="auth-tab-register"
+              className={`-mb-px border-b-2 pb-2 ${
+                tab === "register"
+                  ? "border-ink font-medium text-ink"
+                  : "border-transparent text-ink-2 hover:text-ink"
+              }`}
+            >
+              免费注册
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -378,16 +458,17 @@ export function AuthScreen({
               setError(null);
             }}
             role="tab"
-          aria-selected={tab === "join"}
-          className={`-mb-px border-b-2 pb-2 ${
+            aria-selected={tab === "join"}
+            data-testid="auth-tab-join"
+            className={`-mb-px border-b-2 pb-2 ${
               tab === "join"
                 ? "border-ink font-medium text-ink"
                 : "border-transparent text-ink-2 hover:text-ink"
-          }`}
+            }`}
           >
             用邀请码加入
           </button>
-          {(!status || !status.initialized) && (
+          {(!status || (!status.initialized && !status.publicSignupEnabled)) && (
             <button
               type="button"
               onClick={() => {
@@ -395,12 +476,12 @@ export function AuthScreen({
                 setError(null);
               }}
               role="tab"
-            aria-selected={tab === "bootstrap"}
-            className={`-mb-px border-b-2 pb-2 ${
+              aria-selected={tab === "bootstrap"}
+              className={`-mb-px border-b-2 pb-2 ${
                 tab === "bootstrap"
                   ? "border-ink font-medium text-ink"
                   : "border-transparent text-ink-2 hover:text-ink"
-            }`}
+              }`}
             >
               创建工作空间
             </button>
@@ -486,6 +567,90 @@ export function AuthScreen({
                   </div>
                 </div>
               )}
+          </form>
+        )}
+
+        {/* TAB 1.5: Public Self-Registration (Isolated Multi-Tenant Workspace) */}
+        {tab === "register" && status?.publicSignupEnabled && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRegister();
+            }}
+            className="space-y-3 text-caption"
+          >
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block font-medium text-ink-2">你的名字</label>
+                <input
+                  required
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                  placeholder="例如：Willer"
+                  data-testid="reg-display-name"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-ink-2">邮箱</label>
+                <input
+                  type="email"
+                  required
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  placeholder="you@yourteam.com"
+                  data-testid="reg-email"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block font-medium text-ink-2">密码</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  placeholder="至少 6 位"
+                  data-testid="reg-password"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-ink-2">
+                  工作空间名称（可选）
+                </label>
+                <input
+                  value={regWsName}
+                  onChange={(e) => setRegWsName(e.target.value)}
+                  placeholder="留空则按昵称自动命名"
+                  data-testid="reg-workspace-name"
+                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 rounded-tag border border-rule bg-paper px-3 py-2 text-caption text-ink-2">
+              <input
+                type="checkbox"
+                checked={regStarterNodes}
+                onChange={(e) => setRegStarterNodes(e.target.checked)}
+                className="h-3.5 w-3.5 accent-ink"
+              />
+              <span>创建 3 个双轨入门示例节点（方便快速体验，可随时编辑或删除）</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={busy}
+              data-testid="auth-register-submit"
+              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+            >
+              {busy ? "正在创建专属空间…" : "免费创建独立空间"}
+            </button>
           </form>
         )}
 
