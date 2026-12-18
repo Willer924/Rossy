@@ -41,8 +41,8 @@ jobs:
 
   build:
     needs: test
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - label: macos-arm64
@@ -59,7 +59,7 @@ jobs:
             bundles: nsis,msi
     runs-on: ${{ matrix.os }}
     env:
-      VITE_DEFAULT_SERVER_URL: ${{ inputs.default_server_url || vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
+      VITE_DEFAULT_SERVER_URL: ${{ github.event.inputs.default_server_url || vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -161,7 +161,7 @@ jobs:
           4. 也可以免安装直接访问网页版：${DEFAULT_SERVER_URL}
 
           ### 首次打开提示（未签名开源测试版）
-          - **macOS**：首次打开若提示“无法验证开发者”或“已损坏”，将 \`Rossy.app\` 拖入「应用程序」后，在终端运行一次：
+          - **macOS**：首次打开若提示“无法验证开发者”或“已损坏”，将 \`Rossy.app\` 拖入 Applications 后，在终端运行一次：
             \`\`\`bash
             xattr -cr /Applications/Rossy.app
             \`\`\`
