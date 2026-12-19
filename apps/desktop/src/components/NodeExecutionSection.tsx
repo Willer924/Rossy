@@ -380,6 +380,17 @@ export function NodeExecutionSection({
     cancelled: "已停止",
   };
 
+  if (!isTauriRuntime() && nodeRuns.length === 0) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-tag bg-sunken/70 px-3 py-2 text-caption text-ink-2">
+        <span className="inline-flex items-center gap-1.5">
+          <Terminal className="h-3.5 w-3.5 text-ink-3" />
+          本机 CLI 执行与 Git Worktree 仅在 Rossy 桌面端可用
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3 rounded-card border border-rule bg-surface p-3.5">
       <div className="flex items-center justify-between gap-2">
