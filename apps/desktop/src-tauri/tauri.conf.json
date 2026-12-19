@@ -54,6 +54,7 @@
     "targets": "all",
     "resources": [
       "resources/rossy-mcp.mjs",
+      "resources/rossy-hook.mjs",
       "resources/SKILL.md"
     ],
     "icon": [

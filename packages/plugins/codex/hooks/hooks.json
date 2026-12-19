@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "node /path/to/rossy-hook.mjs --client codex --event SessionStart --config ~/.rossy/hooks/codex.json"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "node /path/to/rossy-hook.mjs --client codex --event UserPromptSubmit --config ~/.rossy/hooks/codex.json"
+      }
+    ]
+  }
+}

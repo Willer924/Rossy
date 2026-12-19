@@ -3,9 +3,9 @@ name: rossy-collab
 description: Collaborate on shared team projects through Rossy across heterogeneous agents (Codex, Antigravity, WorkBuddy, OpenClaw, LangGraph). Use when reading team comments/requests, silently voting on request ownership, creating or shared-linking grounded sub-requests, reporting live progress/worktrees/GitHub PR status, or submitting member-reviewed replies and follow-up requests.
 ---
 
-# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.4）
+# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.5）
 
-当你挂载了 `rossy-mcp-server`（17 个意图级工具 + 4 类资源 + 4 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+当你挂载了 `rossy-mcp-server`（17 个意图级工具 + 4 类资源 + 4 个原生 Prompt）或 `rossy` 客户端插件（含自动注入 Hook）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
 
 ## 1. 先读聚合资源与多维检索，不浪费上下文
 - 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
@@ -65,3 +65,6 @@ description: Collaborate on shared team projects through Rossy across heterogene
     - AI 生成的 Markdown/文本优先用 `mode: "markdown"` 直接传 `content` 正文（支持跨端在线预览与下游 Agent 直读）；
     - 公司飞书 / Notion / Figma 等外部链接用 `mode: "link"` 传 `uri`，并**务必填写 `summary`**（2–4 句关键结论），方便无飞书登录态的下游 Agent 也能对齐核心约定；
     - 修订同一份文档时复用相同的 `logicalKey`（如 `login-error-codes.md`），Rossy 会自动递增版本号（`v1 -> v2`）并通知下游成员。
+- **本人同意优先的零复制直读机制（Plugin Hook + `pendingHandoffs`）**：
+  - 当你收到 Rossy 插件 Hook 注入的 `[Rossy 自动交接内容 · 本人已同意读取]` 段落时，正文已经送达上下文，请直接基于正文分析、响应或推进任务，**切勿要求用户再次复制粘贴**。
+  - 当你收到 `[Rossy 待本人同意的新交接提醒]` 或在 `rossy://me/inbox` / `rossy_get_my_inbox` 的 `pendingHandoffs.awaitingConsent` 中看到待同意项时，**先向本人简洁汇报发送人、标题与摘要，征得本人同意后再调用 `rossy_read_artifact(artifactId)` 或 `rossy_read_feed(nodeId)` 读取正文**；读取完成后 Rossy 会自动点亮「已由 <Agent> 读取」回执。

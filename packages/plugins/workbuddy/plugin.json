@@ -1,0 +1,8 @@
+{
+  "name": "rossy",
+  "version": "0.5.0",
+  "description": "Rossy collaboration plugin for WorkBuddy Desktop (MCP + Skill + consent-first handoff hooks).",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json"
+}

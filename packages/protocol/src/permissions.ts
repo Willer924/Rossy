@@ -89,7 +89,15 @@ export function requiredScopeForRestRoute(
 ): AgentScope | "human_only" | null {
   const m = method.toUpperCase();
   if (path === "/mcp" || path.startsWith("/api/v1/mcp/")) return null;
-  if (path === "/health" || path === "/api/v1/auth/status") return null;
+  if (
+    path === "/health" ||
+    path === "/api/v1/auth/status" ||
+    path === "/api/v1/skills/rossy-collab" ||
+    path === "/api/v1/plugins/rossy-hook.mjs" ||
+    path === "/api/v1/plugins/install-rossy-plugin.mjs"
+  ) {
+    return null;
+  }
   if (path === "/api/v1/integrations/github/webhook") return null;
 
   // Identity, governance and owner-only decisions are reserved for humans.
@@ -111,6 +119,9 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/graph-changesets\/[^/]+\/(apply|reject|revert)$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/dependencies\/[^/]+\/flag$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/pending-owner\/decline$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/agent-dispatches\/[^/]+\/(approve|dismiss)$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/artifacts\/[^/]+\/dispatch-agent$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/dispatch-agent$/.test(path)) ||
     (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/graph-metrics$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {

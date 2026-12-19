@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
@@ -530,6 +531,193 @@ test("AI Document Handoff Loop: MCP publish -> version bump -> upstream routing 
     const createdMat = snap.nodes.find((n) => (n.pendingOwnerMemberIds ?? []).includes("m_zhou"));
     assert.ok(createdMat);
     assert.equal(createdMat.title, "请确认灰度发布时间窗口");
+  } finally {
+    await close();
+  }
+});
+
+test("Consent-first handoff dispatch: awaiting_consent hides body, approval delivers via Antigravity/Codex/WorkBuddy hook, and marks read receipt", async () => {
+  const { baseUrl, close } = await startStrictServer();
+  try {
+    const aliceToken = await login(baseUrl, "alice@rossy.local"); // sender (User A)
+    const bobToken = await login(baseUrl, "bob@rossy.local"); // recipient (User B)
+
+    const regBobAgent = await fetch(`${baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({ kind: "workbuddy", name: "Bob WorkBuddy", transport: "mcp_http" }),
+    });
+    const bobAgent = (await regBobAgent.json()) as { agent: { id: string; token: string } };
+
+    // Create upstream (Alice) -> downstream (Bob)
+    const upRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "上游契约文档节点",
+        description: "Alice 写规范",
+        track: "general",
+        dependsOn: [],
+        ownerMemberIds: ["m_alice"],
+      }),
+    });
+    const { node: upNode } = (await upRes.json()) as { node: { id: string } };
+
+    const downRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "下游开发节点",
+        description: "Bob 消费规范",
+        track: "engineering",
+        dependsOn: [upNode.id],
+        ownerMemberIds: ["m_bob"],
+      }),
+    });
+    const { node: downNode } = (await downRes.json()) as { node: { id: string } };
+
+    // 1. Alice publishes handoff document -> automatically creates awaiting_consent dispatch for Bob
+    const secretBody = "# 支付回调验签规范\nSECRET_HEADER: X-Rossy-Sig-256";
+    const pubRes = await fetch(`${baseUrl}/api/v1/nodes/${upNode.id}/artifacts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        mode: "markdown",
+        title: "支付回调验签规范.md",
+        summary: "定义了回调验签 Header",
+        content: secretBody,
+        role: "handoff",
+      }),
+    });
+    assert.equal(pubRes.status, 201);
+    const { artifact } = (await pubRes.json()) as { artifact: { id: string } };
+
+    // 2. BEFORE Bob consents: Agent hook poll MUST NOT receive full body!
+    const prePoll = await fetch(`${baseUrl}/api/v1/mcp/agent-dispatches/pending`, {
+      headers: {
+        authorization: `Bearer ${bobAgent.agent.token}`,
+        "x-rossy-agent-id": bobAgent.agent.id,
+      },
+    });
+    assert.equal(prePoll.status, 200);
+    const preData = (await prePoll.json()) as {
+      approvedItems: Array<Record<string, unknown>>;
+      awaitingConsentItems: Array<{ dispatchId: string; title: string; content?: unknown }>;
+    };
+    assert.equal(preData.approvedItems.length, 0);
+    const awaiting = preData.awaitingConsentItems.find((i) => i.title === "支付回调验签规范.md");
+    assert.ok(awaiting, "Expected awaiting_consent item for Bob");
+    assert.equal(awaiting.content, undefined, "Must NEVER leak full document body before consent");
+
+    // 3. Security: Agent token CANNOT self-approve (human_only -> 403)
+    const selfApprove = await fetch(
+      `${baseUrl}/api/v1/agent-dispatches/${awaiting.dispatchId}/approve`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bobAgent.agent.token}`,
+          "x-rossy-agent-id": bobAgent.agent.id,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(selfApprove.status, 403);
+
+    // 4. Security: Alice CANNOT approve Bob's dispatch (403)
+    const crossApprove = await fetch(
+      `${baseUrl}/api/v1/agent-dispatches/${awaiting.dispatchId}/approve`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(crossApprove.status, 403);
+
+    // 5. Bob consents in Rossy -> dispatch transitions to approved_for_agent & artifact auto-acked
+    const bobApprove = await fetch(
+      `${baseUrl}/api/v1/agent-dispatches/${awaiting.dispatchId}/approve`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+        body: JSON.stringify({}),
+      },
+    );
+    assert.equal(bobApprove.status, 200);
+
+    // 6. Real bundled rossy-hook.mjs subprocess for WorkBuddy pulls approved body AND writes read receipt!
+    const runHookAsync = (args: string[], stdinText: string) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(process.execPath, ["packages/mcp-server/dist/rossy-hook.mjs", ...args], {
+          cwd: new URL("../../../", import.meta.url),
+          env: {
+            ...process.env,
+            ROSSY_SERVER_URL: baseUrl,
+            ROSSY_AGENT_ID: bobAgent.agent.id,
+            ROSSY_AGENT_TOKEN: bobAgent.agent.token,
+            ROSSY_AGENT_NAME: "Bob WorkBuddy",
+          },
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d: Buffer) => {
+          stdout += d.toString("utf8");
+        });
+        child.stderr.on("data", (d: Buffer) => {
+          stderr += d.toString("utf8");
+        });
+        child.on("close", (code) => resolve({ status: code, stdout, stderr }));
+        child.stdin.end(stdinText);
+      });
+
+    const hookRes = await runHookAsync(
+      ["--client", "workbuddy", "--event", "UserPromptSubmit"],
+      JSON.stringify({ conversationId: "conv_test_wb" }),
+    );
+    assert.equal(hookRes.status, 0, hookRes.stderr);
+    const parsedHookOut = JSON.parse(hookRes.stdout.trim()) as {
+      hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+    };
+    assert.equal(parsedHookOut.hookSpecificOutput?.hookEventName, "UserPromptSubmit");
+    assert.match(
+      parsedHookOut.hookSpecificOutput?.additionalContext ?? "",
+      /SECRET_HEADER: X-Rossy-Sig-256/,
+    );
+
+    // 7. Snapshot now shows live green Agent read receipt AND dispatch marked consumed_by_agent!
+    const snapRes = await fetch(
+      `${baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_bob`,
+      { headers: { authorization: `Bearer ${bobToken}` } },
+    );
+    const snap = (await snapRes.json()) as {
+      nodes: Array<{
+        id: string;
+        artifactRefs: Array<{
+          id: string;
+          acknowledgedBy?: Record<string, { version: number }>;
+          agentReadBy?: Record<string, { agentName: string }>;
+        }>;
+      }>;
+      agentDispatches: Array<{ id: string; status: string; consumedByAgentName?: string }>;
+    };
+    const upInSnap = snap.nodes.find((n) => n.id === upNode.id);
+    const artInSnap = upInSnap?.artifactRefs.find((a) => a.id === artifact.id);
+    assert.ok(artInSnap?.acknowledgedBy?.m_bob);
+    assert.equal(artInSnap?.agentReadBy?.m_bob?.agentName, "Bob WorkBuddy");
+    const consumedDispatch = snap.agentDispatches.find((d) => d.id === awaiting.dispatchId);
+    assert.equal(consumedDispatch?.status, "consumed_by_agent");
+    assert.equal(consumedDispatch?.consumedByAgentName, "Bob WorkBuddy");
+
+    // 8. Verify Antigravity PreInvocation invocationNum > 0 guard returns {} without hitting server
+    const agySkip = await runHookAsync(
+      ["--client", "antigravity", "--event", "PreInvocation"],
+      JSON.stringify({ conversationId: "conv_agy", invocationNum: 2 }),
+    );
+    assert.equal(agySkip.status, 0);
+    assert.deepEqual(JSON.parse(agySkip.stdout.trim()), {});
   } finally {
     await close();
   }

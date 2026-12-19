@@ -1,4 +1,5 @@
 import {
+  Bot,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -71,6 +72,7 @@ import type {
 import { applyThemeMode, resolveThemeMode } from "./utils/theme";
 import { selectPersonalAgentStatus } from "./utils/agentStatus";
 import { selectInboxSummary } from "./utils/inbox";
+import { selectPendingConsentDispatches } from "./utils/handoff";
 import { getShortcutHints } from "./utils/platform";
 import {
   canNavBack,
@@ -246,6 +248,8 @@ export function App() {
     "connecting",
   );
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [snoozedDispatchIds, setSnoozedDispatchIds] = useState<string[]>([]);
+  const [approvingBannerId, setApprovingBannerId] = useState<string | null>(null);
 
   const currentMemberId = activeProfile?.memberId ?? "";
   // Unified single source of truth for group selection (no split activeGroupId vs filter.groupId!)
@@ -1015,6 +1019,36 @@ export function App() {
           const isAlreadyOpen = Boolean(csId && reviewingChangeSetIdRef.current === csId);
           if (!isAlreadyOpen && (proposerId !== memberId || eventType === "graph_changeset.awaiting_you")) {
             showToast("收到建图提案待确认，可在画布预览落图");
+          }
+        } else if (eventType === "artifact.handoff_delivered") {
+          const recipients = Array.isArray(data.recipientMemberIds)
+            ? (data.recipientMemberIds as string[])
+            : [];
+          const senderId = typeof data.senderMemberId === "string" ? data.senderMemberId : "";
+          if (recipients.includes(memberId) && senderId !== memberId) {
+            const snap = snapshotRef.current;
+            const sender =
+              snap?.members.find((m) => m.id === senderId)?.displayName ?? "队友";
+            const docTitle = typeof data.title === "string" ? data.title : "交接文档";
+            const ver = typeof data.version === "number" ? ` v${data.version}` : "";
+            const sum = typeof data.summary === "string" ? data.summary : "";
+            notify(
+              "requests",
+              "Rossy：收到新交接文档（待同意直读）",
+              `${sender} 交付了 ${docTitle}${ver}${sum ? `：${sum.slice(0, 60)}` : ""}`,
+              true,
+            );
+            showToast(`${sender} 交付了 ${docTitle}${ver}，可一键同意推给个人 Agent`);
+          }
+        } else if (eventType === "agent_dispatch.updated") {
+          const reason = typeof data.reason === "string" ? data.reason : "";
+          const targetMember = typeof data.memberId === "string" ? data.memberId : "";
+          const agentLabel = typeof data.agentName === "string" ? data.agentName : "个人 Agent";
+          if (
+            (reason === "artifact.read_by_agent" || reason === "agent_dispatch.consumed") &&
+            targetMember === memberId
+          ) {
+            showToast(`${agentLabel} 已自动读取你同意的交接内容`);
           }
         }
       },
@@ -3014,6 +3048,99 @@ export function App() {
           }}
         />
       )}
+
+      {/* Floating Realtime Consent Card for incoming Requests / Handoff Docs */}
+      {(() => {
+        const pendingConsent = selectPendingConsentDispatches(snapshot, currentMemberId).filter(
+          (d) =>
+            d.status === "awaiting_consent" && !snoozedDispatchIds.includes(d.id),
+        );
+        const top = pendingConsent[0];
+        if (!top || !snapshot) return null;
+        const sender =
+          snapshot.members.find((m) => m.id === top.senderMemberId)?.displayName ?? "队友";
+        const targetTitle =
+          snapshot.nodes.find((n) => n.id === top.nodeId)?.title ?? top.title;
+        return (
+          <div
+            data-testid="realtime-consent-banner"
+            className="fixed bottom-16 right-5 z-40 w-[348px] max-w-[calc(100vw-2.5rem)] rounded-card border border-rule-strong bg-surface p-3.5 shadow-pop"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-caption font-medium text-ink-2">
+                <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>
+                  {top.targetKind === "artifact" ? "收到交接文档 · 待同意直读" : "收到新请求 · 待同意直读"}
+                </span>
+                {pendingConsent.length > 1 && (
+                  <span className="rounded-full bg-sunken px-1.5 font-mono text-caption text-ink-2">
+                    +{pendingConsent.length - 1}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="稍后处理"
+                onClick={() => setSnoozedDispatchIds((prev) => [...prev, top.id])}
+                className="rounded-tag p-0.5 text-ink-3 hover:bg-sunken hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-1.5 text-body font-semibold text-ink">
+              {sender}：{top.title}
+              {top.artifactVersion ? ` (v${top.artifactVersion})` : ""}
+            </div>
+            {top.summary && (
+              <p className="mt-1 line-clamp-2 text-caption text-ink-2">{top.summary}</p>
+            )}
+            <div className="mt-1 text-caption text-ink-3">关联任务：{targetTitle}</div>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="realtime-consent-approve-btn"
+                disabled={approvingBannerId === top.id}
+                onClick={async () => {
+                  setApprovingBannerId(top.id);
+                  try {
+                    await rossyApi.approveAgentDispatch(top.id);
+                    showToast(
+                      `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 将自动直读 ${top.title}）`,
+                    );
+                    await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setApprovingBannerId(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+              >
+                <Bot className="h-3.5 w-3.5" />
+                {approvingBannerId === top.id ? "推送中…" : "同意并推给 Agent"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSnoozedDispatchIds((prev) => [...prev, top.id]);
+                  handleSelectNode(top.nodeId);
+                  setActiveTab("workflow");
+                }}
+                className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
+              >
+                查看
+              </button>
+              <button
+                type="button"
+                onClick={() => setSnoozedDispatchIds((prev) => [...prev, top.id])}
+                className="ml-auto rounded-btn px-2 py-1 text-caption text-ink-3 hover:bg-sunken hover:text-ink"
+              >
+                稍后
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Bottom-right Toast Stack with Undo support */}
       <ToastStack

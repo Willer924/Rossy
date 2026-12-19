@@ -122,11 +122,11 @@ const SECTION_META: Array<{
 const SHORTCUTS = getShortcutHints();
 
 const FALLBACK_AGENTS: DetectedLocalAgent[] = [
-  { kind: "codex", displayName: "OpenAI Codex CLI", installed: false, rossyConfigured: false, configPath: "~/.codex/config.toml", skillPath: "~/.codex/skills/rossy-collab/SKILL.md", note: "支持 MCP 与本机 headless 执行闭环" },
-  { kind: "claude_code", displayName: "Claude Code", installed: false, rossyConfigured: false, configPath: "~/.claude.json", skillPath: "~/.claude/skills/rossy-collab/SKILL.md", note: "支持 MCP 与本机 headless 执行闭环" },
+  { kind: "codex", displayName: "OpenAI Codex Desktop / CLI", installed: false, rossyConfigured: false, configPath: "~/.codex/plugins/rossy", skillPath: "~/.codex/skills/rossy-collab/SKILL.md", note: "完整插件（MCP + Skill + 自动注入 Hook + 本机执行）" },
+  { kind: "claude_code", displayName: "Claude Code", installed: false, rossyConfigured: false, configPath: "~/.claude/plugins/rossy", skillPath: "~/.claude/skills/rossy-collab/SKILL.md", note: "完整插件（MCP + Skill + 自动注入 Hook + 本机执行）" },
   { kind: "cursor", displayName: "Cursor", installed: false, rossyConfigured: false, configPath: "~/.cursor/mcp.json", skillPath: "~/.cursor/skills/rossy-collab/SKILL.md", note: "原生 MCP 接入 IDE 研发流" },
-  { kind: "antigravity", displayName: "Google Antigravity", installed: false, rossyConfigured: false, configPath: "~/.gemini/config/mcp_config.json", skillPath: "~/.gemini/config/skills/rossy-collab/SKILL.md", note: "总控与多模态评审" },
-  { kind: "workbuddy", displayName: "腾讯 WorkBuddy", installed: false, rossyConfigured: false, configPath: "~/.workbuddy/mcp.json", skillPath: "~/.workbuddy/skills/rossy-collab/SKILL.md", note: "非研发办公与文档交付" },
+  { kind: "antigravity", displayName: "Google Antigravity", installed: false, rossyConfigured: false, configPath: "~/.gemini/config/plugins/rossy", skillPath: "~/.gemini/config/skills/rossy-collab/SKILL.md", note: "完整插件（MCP + Skill + PreInvocation 自动注入 Hook + agy CLI）" },
+  { kind: "workbuddy", displayName: "腾讯 WorkBuddy Desktop", installed: false, rossyConfigured: false, configPath: "~/.workbuddy/plugins/rossy", skillPath: "~/.workbuddy/skills/rossy-collab/SKILL.md", note: "完整插件（MCP + Skill + UserPromptSubmit 自动注入 Hook）" },
   { kind: "openclaw", displayName: "OpenClaw", installed: false, rossyConfigured: false, configPath: "~/.openclaw/rossy-mcp.json5", skillPath: "~/.openclaw/workspace/skills/rossy-collab/SKILL.md", note: "常驻私人助理" },
   { kind: "langgraph", displayName: "LangGraph", installed: false, rossyConfigured: false, configPath: "connectors/langgraph/.env.rossy", skillPath: "connectors/langgraph/rossy_langgraph_agent.py", note: "自定义编排状态机" },
 ];
@@ -1905,13 +1905,14 @@ export function SettingsCenter({
                       onChange={(e) =>
                         onUpdateDeviceSettings({
                           ...deviceSettings,
-                          preferredRunner: e.target.value as "auto" | "codex" | "claude",
+                          preferredRunner: e.target.value as "auto" | "codex" | "claude" | "agy",
                         })
                       }
                       aria-label="首选本地执行器"
                       className="rounded-tag border border-rule bg-surface px-2 py-1 text-ink outline-none focus:border-ink"
                     >
                       <option value="auto">默认执行器：自动选择</option>
+                      <option value="agy">优先 Antigravity CLI</option>
                       <option value="codex">优先 Codex CLI</option>
                       <option value="claude">优先 Claude Code</option>
                     </select>

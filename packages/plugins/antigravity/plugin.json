@@ -1,0 +1,5 @@
+{
+  "name": "rossy",
+  "version": "0.5.0",
+  "description": "Rossy multiplayer x multi-agent collaboration plugin (MCP + Skill + consent-first handoff auto-injection hook)."
+}

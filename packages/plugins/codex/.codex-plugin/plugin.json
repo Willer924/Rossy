@@ -1,0 +1,7 @@
+{
+  "name": "rossy",
+  "version": "0.5.0",
+  "description": "Rossy collaboration plugin for Codex Desktop & CLI (MCP + Skill + consent-first handoff hooks).",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

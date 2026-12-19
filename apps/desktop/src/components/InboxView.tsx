@@ -1,7 +1,13 @@
-import { ArrowRight, CheckCircle2, MessageSquare, Sparkles, UserCheck } from "lucide-react";
+import { ArrowRight, Bot, CheckCircle2, FileText, MessageSquare, Sparkles, UserCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
-import type { EnrichedWorkNode, GraphChangeSet, ProjectSnapshot, ThreadItem } from "../types";
+import type {
+  AgentDispatchItem,
+  EnrichedWorkNode,
+  GraphChangeSet,
+  ProjectSnapshot,
+  ThreadItem,
+} from "../types";
 import { selectInboxSummary } from "../utils/inbox";
 import { getShortcutHints } from "../utils/platform";
 import { formatRelativeTime } from "../utils/workflow";
@@ -9,7 +15,7 @@ import { IdentityDot } from "./Identity";
 import { DraftCard } from "./shared/DraftCard";
 import { ElicitationCard } from "./shared/ElicitationCard";
 
-type InboxFilter = "all" | "requests" | "elicitations" | "drafts" | "graph";
+type InboxFilter = "all" | "handoffs" | "requests" | "elicitations" | "drafts" | "graph";
 
 /**
  * Dedicated "待处理" workbench using unified inbox selectors (B-11),
@@ -70,6 +76,24 @@ export function InboxView({
     [summary.incomingRequests],
   );
 
+  const artifactHandoffDispatches = useMemo(
+    () =>
+      summary.pendingHandoffDispatches.filter((d) => d.targetKind === "artifact"),
+    [summary.pendingHandoffDispatches],
+  );
+  const requestDispatchByReqId = useMemo(() => {
+    const map = new Map<string, AgentDispatchItem>();
+    for (const d of snapshot.agentDispatches ?? []) {
+      if (d.targetKind === "request" && d.requestId && d.recipientMemberId === currentMemberId) {
+        if (!map.has(d.requestId)) map.set(d.requestId, d);
+      }
+    }
+    return map;
+  }, [snapshot.agentDispatches, currentMemberId]);
+
+  const visibleArtifactHandoffs = onlyUnread
+    ? artifactHandoffDispatches.filter((d) => !isItemRead(`dsp:${d.id}`, d.updatedAt))
+    : artifactHandoffDispatches;
   const visibleRequests = onlyUnread
     ? incomingRequests.filter((r) => !isItemRead(`req:${r.id}`, r.createdAt))
     : incomingRequests;
@@ -87,6 +111,7 @@ export function InboxView({
     : summary.pendingClaimNodes;
 
   const unreadCount =
+    artifactHandoffDispatches.filter((d) => !isItemRead(`dsp:${d.id}`, d.updatedAt)).length +
     incomingRequests.filter((r) => !isItemRead(`req:${r.id}`, r.createdAt)).length +
     summary.relevantElicitations.filter((e) => !isItemRead(`el:${e.id}`, e.createdAt)).length +
     summary.pendingDrafts.filter((d) => !isItemRead(`draft:${d.id}`, d.createdAt)).length +
@@ -96,12 +121,18 @@ export function InboxView({
   // Flat list of navigable keys for J / K / E / R / Enter keyboard workflow
   const flatItems = useMemo(() => {
     const out: Array<
+      | { kind: "handoff"; key: string; nodeId: string; dispatch: AgentDispatchItem }
       | { kind: "request"; key: string; nodeId: string; req: ThreadItem }
       | { kind: "elicitation"; key: string; nodeId: string }
       | { kind: "draft"; key: string; nodeId: string }
       | { kind: "changeset"; key: string; changeSetId: string; cs: GraphChangeSet }
       | { kind: "claim"; key: string; nodeId: string; node: EnrichedWorkNode }
     > = [];
+    if (filterTab === "all" || filterTab === "handoffs") {
+      for (const dispatch of visibleArtifactHandoffs) {
+        out.push({ kind: "handoff", key: `dsp:${dispatch.id}`, nodeId: dispatch.nodeId, dispatch });
+      }
+    }
     if (filterTab === "all" || filterTab === "graph") {
       for (const cs of visibleChangeSets) {
         out.push({ kind: "changeset", key: `cs:${cs.id}`, changeSetId: cs.id, cs });
@@ -128,6 +159,7 @@ export function InboxView({
     return out;
   }, [
     filterTab,
+    visibleArtifactHandoffs,
     visibleChangeSets,
     visibleClaimNodes,
     visibleRequests,
@@ -216,6 +248,51 @@ export function InboxView({
     }
   }
 
+  async function handleApproveDispatch(dispatch: AgentDispatchItem) {
+    setBusyReqIds((prev) => ({ ...prev, [`dsp:${dispatch.id}`]: true }));
+    try {
+      await rossyApi.approveAgentDispatch(dispatch.id);
+      onMarkItemRead(`dsp:${dispatch.id}`, dispatch.updatedAt);
+      onToast(
+        `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 插件将在下次对话自动直读 ${dispatch.title}）`,
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyReqIds((prev) => ({ ...prev, [`dsp:${dispatch.id}`]: false }));
+    }
+  }
+
+  async function handleDismissDispatch(dispatch: AgentDispatchItem) {
+    setBusyReqIds((prev) => ({ ...prev, [`dsp:${dispatch.id}`]: true }));
+    try {
+      await rossyApi.dismissAgentDispatch(dispatch.id);
+      onMarkItemRead(`dsp:${dispatch.id}`, dispatch.updatedAt);
+      onToast(`已忽略 ${dispatch.title} 的自动直读提醒`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyReqIds((prev) => ({ ...prev, [`dsp:${dispatch.id}`]: false }));
+    }
+  }
+
+  async function handlePushRequestToAgent(req: ThreadItem) {
+    const requestId = req.request?.requestId;
+    if (!requestId) return;
+    setBusyReqIds((prev) => ({ ...prev, [`req_dsp:${req.id}`]: true }));
+    try {
+      await rossyApi.dispatchRequestToAgent(requestId);
+      onToast("已同意并将该请求推给个人 Agent（插件将在下次对话自动直读）");
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyReqIds((prev) => ({ ...prev, [`req_dsp:${req.id}`]: false }));
+    }
+  }
+
   // Keyboard-first triage: J / K navigate, Enter opens right inspector or preview, R replies, E resolves request
   useEffect(() => {
     if (!isVisible || hasOpenModal) return;
@@ -264,6 +341,7 @@ export function InboxView({
   const graphTotalCount = summary.pendingGraphChangeSets.length + summary.pendingClaimNodes.length;
   const tabs: Array<{ id: InboxFilter; label: string; count: number }> = [
     { id: "all", label: "全部", count: summary.inboxCount },
+    { id: "handoffs", label: "文档交接", count: artifactHandoffDispatches.length },
     { id: "graph", label: "建图与认领", count: graphTotalCount },
     { id: "requests", label: "发给我的请求", count: incomingRequests.length },
     { id: "elicitations", label: "分工待确认", count: summary.relevantElicitations.length },
@@ -271,6 +349,7 @@ export function InboxView({
   ];
 
   const visibleTotal =
+    (filterTab === "all" || filterTab === "handoffs" ? visibleArtifactHandoffs.length : 0) +
     (filterTab === "all" || filterTab === "graph"
       ? visibleChangeSets.length + visibleClaimNodes.length
       : 0) +
@@ -338,6 +417,119 @@ export function InboxView({
           </div>
         ) : (
           <div className="space-y-6">
+            {/* 0. Incoming Document Handoffs awaiting consent / queued for Agent */}
+            {(filterTab === "all" || filterTab === "handoffs") &&
+              visibleArtifactHandoffs.length > 0 && (
+                <section className="space-y-2.5" data-testid="inbox-doc-handoffs">
+                  <h2 className="text-section font-semibold text-ink">
+                    交接文档待同意（{visibleArtifactHandoffs.length}）
+                  </h2>
+                  <div className="space-y-2.5">
+                    {visibleArtifactHandoffs.map((dsp) => {
+                      const unread = !isItemRead(`dsp:${dsp.id}`, dsp.updatedAt);
+                      const isFocused = focusedKey === `dsp:${dsp.id}`;
+                      const busy = Boolean(busyReqIds[`dsp:${dsp.id}`]);
+                      const isApproved = dsp.status === "approved_for_agent";
+                      return (
+                        <div
+                          key={dsp.id}
+                          data-testid={`inbox-handoff-card-${dsp.id}`}
+                          onClick={() => {
+                            const idx = flatItems.findIndex((x) => x.key === `dsp:${dsp.id}`);
+                            if (idx >= 0) setFocusedIndex(idx);
+                          }}
+                          className={`rounded-card border bg-surface p-4 transition-colors ${
+                            isFocused
+                              ? "border-ink"
+                              : unread
+                                ? "border-rule-strong"
+                                : "border-rule"
+                          }`}
+                        >
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-caption">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 rounded-tag bg-sunken px-1.5 py-0.5 font-medium text-ink-2">
+                                <FileText className="h-3.5 w-3.5" />
+                                交接文档{dsp.artifactVersion ? ` v${dsp.artifactVersion}` : ""}
+                              </span>
+                              <IdentityDot memberId={dsp.senderMemberId} />
+                              <span className="font-medium text-ink">
+                                {memberName(dsp.senderMemberId)}
+                              </span>
+                              <span className="text-ink-3">
+                                {formatRelativeTime(dsp.updatedAt)}
+                              </span>
+                              {isApproved && (
+                                <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-1.5 py-0.5 font-medium text-wait">
+                                  <Bot className="h-3 w-3" />
+                                  已同意 · 待 Agent 直读
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMarkItemRead(`dsp:${dsp.id}`, dsp.updatedAt);
+                                onSelectNode(dsp.nodeId);
+                              }}
+                              className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-ink"
+                            >
+                              {nodeTitle(dsp.nodeId)}
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-body font-semibold text-ink">{dsp.title}</div>
+                          {dsp.summary && (
+                            <p className="mt-1 line-clamp-2 text-body text-ink-2">
+                              {dsp.summary}
+                            </p>
+                          )}
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            {!isApproved && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleApproveDispatch(dsp);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                              >
+                                <Bot className="h-3.5 w-3.5" />
+                                {busy ? "推送中…" : "同意并推给 Agent"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onMarkItemRead(`dsp:${dsp.id}`, dsp.updatedAt);
+                                onSelectNode(dsp.nodeId);
+                              }}
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
+                            >
+                              查看原文
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDismissDispatch(dsp);
+                              }}
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                            >
+                              忽略
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
             {/* 0a. Pending GraphChangeSets */}
             {(filterTab === "all" || filterTab === "graph") &&
               visibleChangeSets.length > 0 && (
@@ -647,6 +839,42 @@ export function InboxView({
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               标记已处理
                             </button>
+                            {(() => {
+                              const reqDsp = req.request?.requestId
+                                ? requestDispatchByReqId.get(req.request.requestId)
+                                : undefined;
+                              const reqPushBusy = Boolean(busyReqIds[`req_dsp:${req.id}`]);
+                              if (reqDsp?.status === "consumed_by_agent") {
+                                return (
+                                  <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-2 py-0.5 text-caption font-medium text-done">
+                                    <Bot className="h-3.5 w-3.5" />
+                                    已由 {reqDsp.consumedByAgentName || "Agent"} 读取
+                                  </span>
+                                );
+                              }
+                              if (reqDsp?.status === "approved_for_agent") {
+                                return (
+                                  <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-2 py-0.5 text-caption font-medium text-wait">
+                                    <Bot className="h-3.5 w-3.5" />
+                                    已同意 · 待 Agent 直读
+                                  </span>
+                                );
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={reqPushBusy}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handlePushRequestToAgent(req);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                                >
+                                  <Bot className="h-3.5 w-3.5" />
+                                  {reqPushBusy ? "推送中…" : "同意并推给 Agent"}
+                                </button>
+                              );
+                            })()}
                           </div>
 
                           {isReplying && (

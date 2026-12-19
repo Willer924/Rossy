@@ -47,6 +47,32 @@ function resolveSkillFilePath(): string | null {
   return null;
 }
 
+function resolveHookCliFilePath(): string | null {
+  const candidates = [
+    resolve(SERVER_SRC_DIR, "../../../packages/mcp-server/dist/rossy-hook.mjs"),
+    resolve(process.cwd(), "packages/mcp-server/dist/rossy-hook.mjs"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolvePluginInstallerFilePath(): string | null {
+  const candidates = [
+    resolve(SERVER_SRC_DIR, "../../../packages/plugins/install-rossy-plugin.mjs"),
+    resolve(process.cwd(), "packages/plugins/install-rossy-plugin.mjs"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -445,6 +471,46 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "GET" && path === "/api/v1/plugins/rossy-hook.mjs") {
+        const hookPath = resolveHookCliFilePath();
+        if (!hookPath) {
+          reply(404, { error: "rossy-hook.mjs 未构建" });
+          return;
+        }
+        const script = readFileSync(hookPath, "utf8");
+        const download = url.searchParams.get("download") === "1";
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/javascript; charset=utf-8");
+        res.setHeader("cache-control", "public, max-age=300");
+        res.setHeader(
+          "content-disposition",
+          download ? 'attachment; filename="rossy-hook.mjs"' : 'inline; filename="rossy-hook.mjs"',
+        );
+        res.end(script);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/plugins/install-rossy-plugin.mjs") {
+        const instPath = resolvePluginInstallerFilePath();
+        if (!instPath) {
+          reply(404, { error: "install-rossy-plugin.mjs 未找到" });
+          return;
+        }
+        const script = readFileSync(instPath, "utf8");
+        const download = url.searchParams.get("download") === "1";
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/javascript; charset=utf-8");
+        res.setHeader("cache-control", "public, max-age=300");
+        res.setHeader(
+          "content-disposition",
+          download
+            ? 'attachment; filename="install-rossy-plugin.mjs"'
+            : 'inline; filename="install-rossy-plugin.mjs"',
+        );
+        res.end(script);
+        return;
+      }
+
       // ---- Public Auth & Workspace Onboarding Routes ----
       if (method === "GET" && path === "/api/v1/auth/status") {
         reply(200, service.getAuthStatus());
@@ -804,6 +870,32 @@ export function createRossyHttpServer(
         const body = await readJsonBody(req);
         const auth = resolveAuth(req, service);
         const result = service.executeMcpTool(toolName, body, auth);
+        reply(200, result);
+        return;
+      }
+
+      // ---- Agent Plugin Hook Endpoints (Antigravity / Codex / WorkBuddy / Claude) ----
+      if (method === "GET" && path === "/api/v1/mcp/agent-dispatches/pending") {
+        const auth = resolveAuth(req, service);
+        const projectId = url.searchParams.get("projectId") || undefined;
+        const maxCharsParam = url.searchParams.get("maxContentChars");
+        const maxContentChars = maxCharsParam ? Number(maxCharsParam) : undefined;
+        const result = service.getPendingAgentDispatchesForMcp(auth, {
+          ...(projectId ? { projectId } : {}),
+          ...(maxContentChars && Number.isFinite(maxContentChars) ? { maxContentChars } : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/mcp/agent-dispatches/consume") {
+        const auth = resolveAuth(req, service);
+        const body = await readJsonBody(req);
+        const dispatchIds = Array.isArray(body.dispatchIds) ? body.dispatchIds.map(String) : [];
+        const result = service.consumeAgentDispatchesForMcp(auth, {
+          dispatchIds,
+          ...(typeof body.agentName === "string" ? { agentName: body.agentName } : {}),
+        });
         reply(200, result);
         return;
       }
@@ -1359,6 +1451,49 @@ export function createRossyHttpServer(
         const nodeId = decodeURIComponent(ackArtifactMatch[1]!);
         const artifactId = decodeURIComponent(ackArtifactMatch[2]!);
         const result = service.acknowledgeNodeArtifact(auth, nodeId, artifactId);
+        reply(200, result);
+        return;
+      }
+
+      const dispatchArtifactMatch =
+        /^\/api\/v1\/nodes\/([^/]+)\/artifacts\/([^/]+)\/dispatch-agent$/.exec(path);
+      if (method === "POST" && dispatchArtifactMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(dispatchArtifactMatch[1]!);
+        const artifactId = decodeURIComponent(dispatchArtifactMatch[2]!);
+        const body = await readJsonBody(req);
+        const targetNodeId =
+          typeof body.targetNodeId === "string" && body.targetNodeId.trim()
+            ? body.targetNodeId.trim()
+            : undefined;
+        const result = service.approveArtifactForAgent(auth, nodeId, artifactId, targetNodeId);
+        reply(200, result);
+        return;
+      }
+
+      const dispatchRequestMatch = /^\/api\/v1\/requests\/([^/]+)\/dispatch-agent$/.exec(path);
+      if (method === "POST" && dispatchRequestMatch) {
+        const auth = resolveAuth(req, service);
+        const requestId = decodeURIComponent(dispatchRequestMatch[1]!);
+        const result = service.approveRequestForAgent(auth, requestId);
+        reply(200, result);
+        return;
+      }
+
+      const approveDispatchMatch = /^\/api\/v1\/agent-dispatches\/([^/]+)\/approve$/.exec(path);
+      if (method === "POST" && approveDispatchMatch) {
+        const auth = resolveAuth(req, service);
+        const dispatchId = decodeURIComponent(approveDispatchMatch[1]!);
+        const result = service.approveAgentDispatch(auth, dispatchId);
+        reply(200, result);
+        return;
+      }
+
+      const dismissDispatchMatch = /^\/api\/v1\/agent-dispatches\/([^/]+)\/dismiss$/.exec(path);
+      if (method === "POST" && dismissDispatchMatch) {
+        const auth = resolveAuth(req, service);
+        const dispatchId = decodeURIComponent(dismissDispatchMatch[1]!);
+        const result = service.dismissAgentDispatch(auth, dispatchId);
         reply(200, result);
         return;
       }

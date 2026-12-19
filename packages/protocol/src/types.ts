@@ -126,6 +126,46 @@ export interface ArtifactAckRecord {
   acknowledgedAt: string;
 }
 
+export interface ArtifactAgentReadRecord {
+  version: number;
+  agentId: string;
+  agentName: string;
+  readAt: string;
+}
+
+export type AgentDispatchTargetKind = "artifact" | "request";
+
+export type AgentDispatchStatus =
+  | "awaiting_consent"
+  | "approved_for_agent"
+  | "consumed_by_agent"
+  | "dismissed";
+
+export interface AgentDispatchItem {
+  id: string;
+  projectId: string;
+  targetKind: AgentDispatchTargetKind;
+  /** Target node the recipient owns / works on. */
+  nodeId: string;
+  /** Source node holding the artifact (or the request's node). */
+  sourceNodeId: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  requestId?: string;
+  recipientMemberId: string;
+  senderMemberId: string;
+  senderAgentId?: string;
+  title: string;
+  summary: string;
+  status: AgentDispatchStatus;
+  approvedAt?: string;
+  consumedAt?: string;
+  consumedByAgentId?: string;
+  consumedByAgentName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ArtifactRef {
   id: string;
   kind: "git_pr" | "git_commit" | "doc" | "sheet" | "slide" | "design" | "file" | "url";
@@ -145,6 +185,8 @@ export interface ArtifactRef {
   handoffToMemberIds?: string[];
   /** Per-member acknowledgment log for this artifact version. */
   acknowledgedBy?: Record<string, ArtifactAckRecord>;
+  /** Per-member latest Agent read receipt (set when Hook or MCP reads this artifact). */
+  agentReadBy?: Record<string, ArtifactAgentReadRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   /** Optional inline UTF-8 preview snippet for text/markdown/csv deliverables. */
@@ -493,6 +535,8 @@ export interface AgentExecutionRun {
 
 export type RossyWebhookEventType =
   | "request.created"
+  | "artifact.handoff_delivered"
+  | "agent_dispatch.updated"
   | "elicitation.opened"
   | "elicitation.resolved"
   | "draft.created"

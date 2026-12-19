@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import type {
+  AgentDispatchItem,
   AgentExecutionMode,
   AgentExecutionRun,
   AgentExecutionStatus,
@@ -408,6 +409,33 @@ export const rossyApi = {
     apiJson<{ node: { id: string }; artifact: ArtifactRef }>(
       `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}/ack`,
       { method: "POST" },
+    ),
+
+  dispatchArtifactToAgent: (nodeId: string, artifactId: string, targetNodeId?: string) =>
+    apiJson<{ dispatch: AgentDispatchItem; artifact: ArtifactRef }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}/dispatch-agent`,
+      {
+        method: "POST",
+        body: JSON.stringify(targetNodeId ? { targetNodeId } : {}),
+      },
+    ),
+
+  dispatchRequestToAgent: (requestId: string) =>
+    apiJson<{ dispatch: AgentDispatchItem }>(
+      `/api/v1/requests/${encodeURIComponent(requestId)}/dispatch-agent`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  approveAgentDispatch: (dispatchId: string) =>
+    apiJson<{ dispatch: AgentDispatchItem; artifact?: ArtifactRef }>(
+      `/api/v1/agent-dispatches/${encodeURIComponent(dispatchId)}/approve`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  dismissAgentDispatch: (dispatchId: string) =>
+    apiJson<{ dispatch: AgentDispatchItem }>(
+      `/api/v1/agent-dispatches/${encodeURIComponent(dispatchId)}/dismiss`,
+      { method: "POST", body: JSON.stringify({}) },
     ),
 
   removeNodeArtifact: (nodeId: string, artifactId: string) =>
@@ -1172,6 +1200,9 @@ export const nativeBridge = {
 
   cancelAgentExecution: (runId: string) =>
     safeTauriInvoke<boolean>("cancel_agent_execution", { runId }),
+
+  queueCodexSession: (input: { threadId: string; message: string; cwd?: string }) =>
+    safeTauriInvoke<string>("queue_codex_session", input),
 
   parseWorkflowGraphTier1: (input: {
     requestId: string;

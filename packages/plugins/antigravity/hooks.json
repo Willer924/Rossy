@@ -1,0 +1,18 @@
+{
+  "rossy-handoff-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node /path/to/rossy-hook.mjs --client antigravity --event SessionStart --config ~/.rossy/hooks/antigravity.json",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node /path/to/rossy-hook.mjs --client antigravity --event PreInvocation --config ~/.rossy/hooks/antigravity.json",
+        "timeout": 5
+      }
+    ]
+  }
+}

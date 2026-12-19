@@ -143,6 +143,44 @@ export interface ArtifactAckRecord {
   acknowledgedAt: string;
 }
 
+export interface ArtifactAgentReadRecord {
+  version: number;
+  agentId: string;
+  agentName: string;
+  readAt: string;
+}
+
+export type AgentDispatchTargetKind = "artifact" | "request";
+
+export type AgentDispatchStatus =
+  | "awaiting_consent"
+  | "approved_for_agent"
+  | "consumed_by_agent"
+  | "dismissed";
+
+export interface AgentDispatchItem {
+  id: string;
+  projectId: string;
+  targetKind: AgentDispatchTargetKind;
+  nodeId: string;
+  sourceNodeId: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  requestId?: string;
+  recipientMemberId: string;
+  senderMemberId: string;
+  senderAgentId?: string;
+  title: string;
+  summary: string;
+  status: AgentDispatchStatus;
+  approvedAt?: string;
+  consumedAt?: string;
+  consumedByAgentId?: string;
+  consumedByAgentName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ArtifactRef {
   id: string;
   kind: string;
@@ -158,6 +196,7 @@ export interface ArtifactRef {
   summary?: string;
   handoffToMemberIds?: string[];
   acknowledgedBy?: Record<string, ArtifactAckRecord>;
+  agentReadBy?: Record<string, ArtifactAgentReadRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   previewText?: string;
@@ -678,6 +717,7 @@ export interface ProjectSnapshot {
   recentWebhooks: WebhookDeliveryLog[];
   recentAuditLogs: McpAuditLogEntry[];
   agentRuns?: AgentExecutionRun[];
+  agentDispatches?: AgentDispatchItem[];
   pendingGraphChangeSets?: GraphChangeSet[];
   edgeOrigins?: EdgeOriginRecord[];
 }
@@ -789,7 +829,7 @@ export interface DeviceSettingsV2 {
   tier1ApiBase: string;
   tier1Model: string;
   tier1HasKeychainKey: boolean;
-  preferredRunner: "auto" | "codex" | "claude";
+  preferredRunner: "auto" | "codex" | "claude" | "agy";
   canvasInputMode: CanvasInputMode;
   themeMode?: ThemeMode;
   sidebarPinned?: boolean;

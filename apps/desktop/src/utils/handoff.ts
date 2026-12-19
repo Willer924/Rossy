@@ -1,4 +1,11 @@
-import type { ArtifactRef, EnrichedWorkNode, ProjectSnapshot } from "../types.ts";
+import type {
+  AgentDispatchItem,
+  AgentDispatchStatus,
+  ArtifactAgentReadRecord,
+  ArtifactRef,
+  EnrichedWorkNode,
+  ProjectSnapshot,
+} from "../types.ts";
 
 export interface UpstreamHandoffEntry {
   sourceNode: EnrichedWorkNode;
@@ -8,6 +15,10 @@ export interface UpstreamHandoffEntry {
   acknowledgedByMe: boolean;
   priorAckVersion: number | null;
   hasNewerVersionSinceAck: boolean;
+  agentReadByMe: ArtifactAgentReadRecord | null;
+  dispatchId: string | null;
+  dispatchStatus: AgentDispatchStatus | null;
+  consumedByAgentName: string | null;
 }
 
 export function selectLatestActiveArtifacts(artifacts: ArtifactRef[]): ArtifactRef[] {
@@ -35,6 +46,14 @@ export function selectUpstreamHandoffArtifacts(
   viewerMemberId: string,
 ): UpstreamHandoffEntry[] {
   const nodeById = new Map(snapshot.nodes.map((n) => [n.id, n]));
+  const dispatchByArtifactId = new Map<string, AgentDispatchItem>();
+  for (const d of snapshot.agentDispatches ?? []) {
+    if (d.targetKind === "artifact" && d.artifactId && d.recipientMemberId === viewerMemberId) {
+      if (!dispatchByArtifactId.has(d.artifactId)) {
+        dispatchByArtifactId.set(d.artifactId, d);
+      }
+    }
+  }
   const entries: UpstreamHandoffEntry[] = [];
 
   for (const depId of node.dependsOn) {
@@ -56,6 +75,8 @@ export function selectUpstreamHandoffArtifacts(
       if (!latest) continue;
       const version = latest.version ?? 1;
       const acknowledgedByMe = Boolean(latest.acknowledgedBy?.[viewerMemberId]);
+      const agentReadByMe = latest.agentReadBy?.[viewerMemberId] ?? null;
+      const dispatch = dispatchByArtifactId.get(latest.id) ?? null;
       let priorAckVersion: number | null = null;
       for (const rev of revisions) {
         if (rev.id === latest.id) continue;
@@ -74,17 +95,40 @@ export function selectUpstreamHandoffArtifacts(
         hasNewerVersionSinceAck: Boolean(
           priorAckVersion !== null && priorAckVersion < version && !acknowledgedByMe,
         ),
+        agentReadByMe,
+        dispatchId: dispatch?.id ?? null,
+        dispatchStatus: dispatch?.status ?? null,
+        consumedByAgentName:
+          agentReadByMe?.agentName ?? dispatch?.consumedByAgentName ?? null,
       });
     }
   }
 
   return entries.sort((a, b) => {
-    // Unacknowledged or updated handoffs surface first, then newest first
-    const aNeedsAttention = !a.acknowledgedByMe ? 1 : 0;
-    const bNeedsAttention = !b.acknowledgedByMe ? 1 : 0;
+    const aNeedsAttention = !a.acknowledgedByMe && !a.agentReadByMe ? 1 : 0;
+    const bNeedsAttention = !b.acknowledgedByMe && !b.agentReadByMe ? 1 : 0;
     if (aNeedsAttention !== bNeedsAttention) return bNeedsAttention - aNeedsAttention;
     return b.artifact.updatedAt.localeCompare(a.artifact.updatedAt);
   });
+}
+
+export function selectPendingConsentDispatches(
+  snapshot: ProjectSnapshot | null | undefined,
+  viewerMemberId: string,
+): AgentDispatchItem[] {
+  if (!snapshot) return [];
+  return (snapshot.agentDispatches ?? [])
+    .filter(
+      (d) =>
+        d.recipientMemberId === viewerMemberId &&
+        (d.status === "awaiting_consent" || d.status === "approved_for_agent"),
+    )
+    .sort((a, b) => {
+      if (a.status !== b.status) {
+        return a.status === "awaiting_consent" ? -1 : 1;
+      }
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
 }
 
 export function buildAgentReadArtifactPrompt(input: {

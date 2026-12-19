@@ -9,6 +9,7 @@ import type {
   ProjectSnapshot,
 } from "../types";
 import { formatRelativeTime } from "../utils/workflow";
+import { selectUpstreamHandoffArtifacts } from "../utils/handoff";
 
 function utf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -48,7 +49,7 @@ export function NodeExecutionSection({
 }) {
   const isDev = node.track === "engineering";
   const [runners, setRunners] = useState<ExecutionRunnerInfo[]>([]);
-  const [selectedRunner, setSelectedRunner] = useState<"auto" | "codex" | "claude">(
+  const [selectedRunner, setSelectedRunner] = useState<"auto" | "codex" | "claude" | "agy">(
     deviceSettings.preferredRunner || "auto",
   );
   const [repoInput, setRepoInput] = useState(deviceSettings.repoPath);
@@ -220,7 +221,12 @@ export function NodeExecutionSection({
   );
 
   const installedCliRunners = runners.filter(
-    (r) => (r.id === "codex" || r.id === "claude") && r.installed,
+    (r) => (r.id === "codex" || r.id === "claude" || r.id === "agy") && r.installed,
+  );
+
+  const upstreamHandoffs = useMemo(
+    () => selectUpstreamHandoffArtifacts(snapshot, node, currentMemberId),
+    [snapshot, node, currentMemberId],
   );
 
   const defaultPrompt = useMemo(() => {
@@ -233,11 +239,23 @@ export function NodeExecutionSection({
       )
       .map((ti) => `- ${ti.body}`)
       .join("\n");
+    const handoffLines = upstreamHandoffs
+      .map((h) => {
+        const head = `- ${h.artifact.title}（v${h.version}，来自 ${h.sourceNode.title}，artifactId=${h.artifact.id}）`;
+        const body = h.artifact.previewText
+          ? `\n  正文摘录：\n${h.artifact.previewText.slice(0, 3000)}`
+          : h.artifact.summary
+            ? `\n  摘要：${h.artifact.summary}`
+            : "";
+        return `${head}${body}`;
+      })
+      .join("\n");
     return [
       `任务节点：${node.title}`,
       node.description && node.description !== node.title
         ? `背景说明：${node.description}`
         : "",
+      handoffLines ? `上游交接文档（已自动带入上下文）：\n${handoffLines}` : "",
       openReqs ? `待处理请求：\n${openReqs}` : "",
       isDev
         ? "请在当前隔离分支中完成代码实现与必要验证，完成后给出简明改动摘要。"
@@ -245,7 +263,7 @@ export function NodeExecutionSection({
     ]
       .filter(Boolean)
       .join("\n\n");
-  }, [isDev, node.description, node.id, node.title, snapshot.threadItems]);
+  }, [isDev, node.description, node.id, node.title, snapshot.threadItems, upstreamHandoffs]);
 
   async function handleStartRun() {
     if (!isTauriRuntime()) {
@@ -276,7 +294,9 @@ export function NodeExecutionSection({
             ? "claude_code"
             : selectedRunner === "codex"
               ? "codex"
-              : (myAgent?.kind ?? "codex"),
+              : selectedRunner === "agy"
+                ? "antigravity"
+                : (myAgent?.kind ?? "codex"),
         mode,
         prompt,
         ...(isDev ? { repoPath: repoInput.trim() } : {}),
@@ -396,7 +416,7 @@ export function NodeExecutionSection({
               <select
                 value={selectedRunner}
                 onChange={(e) =>
-                  setSelectedRunner(e.target.value as "auto" | "codex" | "claude")
+                  setSelectedRunner(e.target.value as "auto" | "codex" | "claude" | "agy")
                 }
                 aria-label="选择本地执行引擎"
                 className="rounded-tag border border-rule bg-surface px-2 py-1 text-caption text-ink outline-none focus:border-ink"
@@ -404,6 +424,7 @@ export function NodeExecutionSection({
                 <option value="auto">
                   自动检测（{installedCliRunners.map((r) => r.id).join(" / ") || "未检测到 CLI"}）
                 </option>
+                <option value="agy">Antigravity CLI (agy -p)</option>
                 <option value="codex">Codex CLI (codex exec)</option>
                 <option value="claude">Claude Code (claude -p)</option>
               </select>
@@ -444,7 +465,7 @@ export function NodeExecutionSection({
                 onClick={() => void handleStartRun()}
                 title={
                   installedCliRunners.length === 0
-                    ? "请先在本机安装 codex 或 claude CLI"
+                    ? "请先在本机安装 agy / codex / claude CLI"
                     : "立即拉起本机 Agent 执行本节点"
                 }
                 className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-45"
@@ -454,7 +475,7 @@ export function NodeExecutionSection({
               </button>
             )}
             {installedCliRunners.length === 0 && (
-              <span className="text-ink-3">未检测到 codex / claude CLI</span>
+              <span className="text-ink-3">未检测到 agy / codex / claude CLI</span>
             )}
           </div>
         </div>

@@ -1,14 +1,16 @@
 {
   "name": "@rossy/mcp-server",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "Standalone zero-dependency Rossy MCP v0.2 CLI (Stdio bridge to Rossy Sync Server)",
+  "description": "Standalone zero-dependency Rossy MCP v0.5 CLI & Universal Plugin Hook Runner",
   "bin": {
-    "rossy-mcp": "./dist/rossy-mcp.mjs"
+    "rossy-mcp": "./dist/rossy-mcp.mjs",
+    "rossy-hook": "./dist/rossy-hook.mjs"
   },
   "files": [
-    "dist/rossy-mcp.mjs"
+    "dist/rossy-mcp.mjs",
+    "dist/rossy-hook.mjs"
   ],
   "exports": {
     ".": "./src/tools.ts"

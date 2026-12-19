@@ -350,21 +350,32 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
     vec![
         DetectedLocalAgent {
             kind: "codex".into(),
-            display_name: "OpenAI Codex CLI".into(),
+            display_name: "OpenAI Codex Desktop / CLI".into(),
             installed: home.join(".codex").exists() || resolve_binary("codex").exists(),
-            rossy_configured: file_contains(&codex_cfg, "mcp_servers.rossy"),
+            rossy_configured: file_contains(&codex_cfg, "mcp_servers.rossy")
+                || home.join(".codex").join("plugins").join("rossy").exists(),
             config_path: codex_cfg.display().to_string(),
             skill_path: codex_skill.display().to_string(),
-            note: "支持 MCP 与本机 headless 执行闭环".into(),
+            note: if home.join(".codex").join("plugins").join("rossy").exists() {
+                "已安装完整插件（MCP + Skill + 自动注入 Hook）".into()
+            } else {
+                "支持完整插件（MCP + Skill + 自动注入 Hook + 本机执行）".into()
+            },
         },
         DetectedLocalAgent {
             kind: "claude_code".into(),
             display_name: "Claude Code".into(),
             installed: home.join(".claude").exists() || resolve_binary("claude").exists(),
-            rossy_configured: file_contains(&claude_cfg, "\"rossy\"") || claude_skill.exists(),
+            rossy_configured: file_contains(&claude_cfg, "\"rossy\"")
+                || claude_skill.exists()
+                || home.join(".claude").join("plugins").join("rossy").exists(),
             config_path: claude_cfg.display().to_string(),
             skill_path: claude_skill.display().to_string(),
-            note: "支持 MCP 与本机 headless 执行闭环".into(),
+            note: if home.join(".claude").join("plugins").join("rossy").exists() {
+                "已安装完整插件（MCP + Skill + 自动注入 Hook）".into()
+            } else {
+                "支持完整插件（MCP + Skill + 自动注入 Hook + 本机执行）".into()
+            },
         },
         DetectedLocalAgent {
             kind: "cursor".into(),
@@ -378,20 +389,42 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
         DetectedLocalAgent {
             kind: "antigravity".into(),
             display_name: "Google Antigravity".into(),
-            installed: home.join(".gemini").exists(),
-            rossy_configured: file_contains(&agy_cfg, "\"rossy\"") || agy_skill.exists(),
+            installed: home.join(".gemini").exists() || resolve_binary("agy").exists(),
+            rossy_configured: file_contains(&agy_cfg, "\"rossy\"")
+                || agy_skill.exists()
+                || home
+                    .join(".gemini")
+                    .join("config")
+                    .join("plugins")
+                    .join("rossy")
+                    .exists(),
             config_path: agy_cfg.display().to_string(),
             skill_path: agy_skill.display().to_string(),
-            note: "总控与多模态评审 · 原生 MCP + SKILL.md".into(),
+            note: if home
+                .join(".gemini")
+                .join("config")
+                .join("plugins")
+                .join("rossy")
+                .exists()
+            {
+                "已安装完整插件（MCP + Skill + PreInvocation 自动注入 Hook）".into()
+            } else {
+                "支持完整插件（MCP + Skill + PreInvocation Hook + agy CLI）".into()
+            },
         },
         DetectedLocalAgent {
             kind: "workbuddy".into(),
-            display_name: "腾讯 WorkBuddy".into(),
+            display_name: "腾讯 WorkBuddy Desktop".into(),
             installed: home.join(".workbuddy").exists(),
-            rossy_configured: file_contains(&wb_cfg, "\"rossy\""),
+            rossy_configured: file_contains(&wb_cfg, "\"rossy\"")
+                || home.join(".workbuddy").join("plugins").join("rossy").exists(),
             config_path: wb_cfg.display().to_string(),
             skill_path: wb_skill.display().to_string(),
-            note: "非研发办公与文档交付 · 原生 MCP".into(),
+            note: if home.join(".workbuddy").join("plugins").join("rossy").exists() {
+                "已安装完整插件（MCP + Skill + UserPromptSubmit 自动注入 Hook）".into()
+            } else {
+                "支持完整插件（MCP + Skill + 自动注入 Hook）".into()
+            },
         },
         DetectedLocalAgent {
             kind: "openclaw".into(),
@@ -451,6 +484,197 @@ fn resolve_mcp_cli_path(app: &AppHandle) -> PathBuf {
             .join("index.ts");
     }
     PathBuf::from("rossy-mcp.mjs")
+}
+
+fn resolve_hook_cli_path(app: &AppHandle) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let res_dir = strip_windows_verbatim_prefix(&res_dir);
+        let bundled_nested = res_dir.join("resources").join("rossy-hook.mjs");
+        if bundled_nested.exists() {
+            return bundled_nested;
+        }
+        let bundled_flat = res_dir.join("rossy-hook.mjs");
+        if bundled_flat.exists() {
+            return bundled_flat;
+        }
+    }
+    if let Some(root) = rossy_workspace_root() {
+        let root = strip_windows_verbatim_prefix(&root);
+        let dist_cli = root
+            .join("packages")
+            .join("mcp-server")
+            .join("dist")
+            .join("rossy-hook.mjs");
+        if dist_cli.exists() {
+            return dist_cli;
+        }
+        return root
+            .join("packages")
+            .join("mcp-server")
+            .join("src")
+            .join("hook.ts");
+    }
+    PathBuf::from("rossy-hook.mjs")
+}
+
+fn quote_shell_arg(raw: &str) -> String {
+    if raw.contains(' ') || raw.contains('\t') || raw.contains('"') {
+        format!("\"{}\"", raw.replace('"', "\\\""))
+    } else {
+        raw.to_string()
+    }
+}
+
+fn build_hook_command(
+    node_bin: &str,
+    hook_cli: &Path,
+    client: &str,
+    event_name: &str,
+    auth_cfg_path: &Path,
+) -> String {
+    format!(
+        "{} {} --client {} --event {} --config {}",
+        quote_shell_arg(node_bin),
+        quote_shell_arg(&hook_cli.display().to_string()),
+        client,
+        event_name,
+        quote_shell_arg(&auth_cfg_path.display().to_string()),
+    )
+}
+
+fn write_hook_auth_config(
+    home: &Path,
+    client: &str,
+    server_url: &str,
+    agent_id: &str,
+    agent_token: &str,
+    agent_name: &str,
+) -> Result<PathBuf, String> {
+    let dir = home.join(".rossy").join("hooks");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let cfg_path = dir.join(format!("{}.json", client));
+    let payload = json!({
+        "serverUrl": server_url.trim_end_matches('/'),
+        "agentId": agent_id,
+        "agentToken": agent_token,
+        "agentName": agent_name,
+    });
+    let formatted = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    fs::write(&cfg_path, formatted).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(cfg_path)
+}
+
+fn merge_claude_style_hooks_settings(
+    settings_path: &Path,
+    session_cmd: &str,
+    prompt_cmd: &str,
+) -> Result<(), String> {
+    if let Some(parent) = settings_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    backup_if_exists(settings_path);
+
+    let mut doc: Value = if settings_path.exists() {
+        let raw = fs::read_to_string(settings_path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    };
+    if !doc.is_object() {
+        doc = json!({});
+    }
+
+    let hooks_val = doc
+        .as_object_mut()
+        .unwrap()
+        .entry("hooks".to_string())
+        .or_insert_with(|| json!({}));
+    if !hooks_val.is_object() {
+        *hooks_val = json!({});
+    }
+    let hooks_obj = hooks_val.as_object_mut().unwrap();
+
+    for (event_key, cmd) in [
+        ("SessionStart", session_cmd),
+        ("UserPromptSubmit", prompt_cmd),
+    ] {
+        let arr_val = hooks_obj
+            .entry(event_key.to_string())
+            .or_insert_with(|| json!([]));
+        if !arr_val.is_array() {
+            *arr_val = json!([]);
+        }
+        let arr = arr_val.as_array_mut().unwrap();
+        // Idempotent: remove any previous Rossy hook entries before adding the current one.
+        arr.retain(|entry| !entry.to_string().contains("rossy-hook"));
+        arr.push(json!({
+            "matcher": "",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd,
+                    "timeout": 5
+                }
+            ]
+        }));
+    }
+
+    let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    fs::write(settings_path, formatted).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn merge_codex_global_hooks(
+    hooks_path: &Path,
+    session_cmd: &str,
+    prompt_cmd: &str,
+) -> Result<(), String> {
+    if let Some(parent) = hooks_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    backup_if_exists(hooks_path);
+
+    let mut doc: Value = if hooks_path.exists() {
+        let raw = fs::read_to_string(hooks_path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    };
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    let hooks_val = doc
+        .as_object_mut()
+        .unwrap()
+        .entry("hooks".to_string())
+        .or_insert_with(|| json!({}));
+    if !hooks_val.is_object() {
+        *hooks_val = json!({});
+    }
+    let hooks_obj = hooks_val.as_object_mut().unwrap();
+    for (event_key, cmd) in [
+        ("SessionStart", session_cmd),
+        ("UserPromptSubmit", prompt_cmd),
+    ] {
+        let arr_val = hooks_obj
+            .entry(event_key.to_string())
+            .or_insert_with(|| json!([]));
+        if !arr_val.is_array() {
+            *arr_val = json!([]);
+        }
+        let arr = arr_val.as_array_mut().unwrap();
+        arr.retain(|entry| !entry.to_string().contains("rossy-hook"));
+        arr.push(json!({ "command": cmd }));
+    }
+
+    let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    fs::write(hooks_path, formatted).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn copy_rossy_skill(app: &AppHandle, dest: &Path) -> Result<(), String> {
@@ -567,6 +791,8 @@ fn install_agent_bridge_sync(
     let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
     let root = rossy_workspace_root();
     let mcp_entry = resolve_mcp_cli_path(&app);
+    let hook_entry = resolve_hook_cli_path(&app);
+    let node_bin = resolve_binary("node").display().to_string();
 
     match kind.as_str() {
         "codex" => {
@@ -578,7 +804,6 @@ fn install_agent_bridge_sync(
             let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
             let marker_start = "# --- Added by Rossy Desktop ---";
             let marker_end = "# --- End Rossy Desktop ---";
-            let node_bin = resolve_binary("node").display().to_string();
             let mcp_entry_str = mcp_entry.display().to_string();
             let block = format!(
                 "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
@@ -610,10 +835,62 @@ fn install_agent_bridge_sync(
                 .join("rossy-collab")
                 .join("SKILL.md");
             copy_rossy_skill(&app, &skill_dest)?;
+
+            // Write standalone Codex Plugin + consent-first auto-injection hooks
+            let hook_cfg = write_hook_auth_config(
+                &home,
+                "codex",
+                &server_url,
+                &agent_id,
+                &agent_token,
+                "Codex",
+            )?;
+            let session_cmd = build_hook_command(&node_bin, &hook_entry, "codex", "SessionStart", &hook_cfg);
+            let prompt_cmd = build_hook_command(&node_bin, &hook_entry, "codex", "UserPromptSubmit", &hook_cfg);
+
+            let plugin_dir = home.join(".codex").join("plugins").join("rossy");
+            fs::create_dir_all(plugin_dir.join(".codex-plugin")).map_err(|e| e.to_string())?;
+            fs::create_dir_all(plugin_dir.join("hooks")).map_err(|e| e.to_string())?;
+            fs::write(
+                plugin_dir.join(".codex-plugin").join("plugin.json"),
+                serde_json::to_string_pretty(&json!({
+                    "name": "rossy",
+                    "version": "0.5.0",
+                    "description": "Rossy collaboration plugin for Codex Desktop & CLI (MCP + Skill + consent-first handoff hooks).",
+                    "skills": "./skills/",
+                    "mcpServers": "./.mcp.json"
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_json_mcp_server(
+                &plugin_dir.join(".mcp.json"),
+                &mcp_entry,
+                &server_url,
+                &agent_id,
+                &agent_token,
+            )?;
+            copy_rossy_skill(&app, &plugin_dir.join("skills").join("rossy-collab").join("SKILL.md"))?;
+            fs::write(
+                plugin_dir.join("hooks").join("hooks.json"),
+                serde_json::to_string_pretty(&json!({
+                    "hooks": {
+                        "SessionStart": [{ "command": session_cmd }],
+                        "UserPromptSubmit": [{ "command": prompt_cmd }]
+                    }
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_codex_global_hooks(
+                &home.join(".codex").join("hooks.json"),
+                &session_cmd,
+                &prompt_cmd,
+            )?;
+
             Ok(format!(
-                "已将独立打包版 Rossy MCP（{}）与 Skill 写入 Codex（{}）",
-                mcp_entry.file_name().and_then(|n| n.to_str()).unwrap_or("rossy-mcp"),
-                cfg_path.display()
+                "已为 Codex Desktop / CLI 安装完整 Rossy 插件（MCP + Skill + 自动注入 Hook：{}）",
+                plugin_dir.display()
             ))
         }
         "claude_code" => {
@@ -625,9 +902,59 @@ fn install_agent_bridge_sync(
                 .join("rossy-collab")
                 .join("SKILL.md");
             copy_rossy_skill(&app, &skill_dest)?;
+
+            let hook_cfg = write_hook_auth_config(
+                &home,
+                "claude",
+                &server_url,
+                &agent_id,
+                &agent_token,
+                "Claude Code",
+            )?;
+            let session_cmd = build_hook_command(&node_bin, &hook_entry, "claude", "SessionStart", &hook_cfg);
+            let prompt_cmd = build_hook_command(&node_bin, &hook_entry, "claude", "UserPromptSubmit", &hook_cfg);
+            let plugin_dir = home.join(".claude").join("plugins").join("rossy");
+            fs::create_dir_all(plugin_dir.join("hooks")).map_err(|e| e.to_string())?;
+            fs::write(
+                plugin_dir.join("plugin.json"),
+                serde_json::to_string_pretty(&json!({
+                    "name": "rossy",
+                    "version": "0.5.0",
+                    "description": "Rossy collaboration plugin for Claude Code (MCP + Skill + consent-first handoff hooks).",
+                    "skills": "./skills/",
+                    "mcpServers": "./.mcp.json",
+                    "hooks": "./hooks/hooks.json"
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_json_mcp_server(
+                &plugin_dir.join(".mcp.json"),
+                &mcp_entry,
+                &server_url,
+                &agent_id,
+                &agent_token,
+            )?;
+            copy_rossy_skill(&app, &plugin_dir.join("skills").join("rossy-collab").join("SKILL.md"))?;
+            fs::write(
+                plugin_dir.join("hooks").join("hooks.json"),
+                serde_json::to_string_pretty(&json!({
+                    "hooks": {
+                        "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": session_cmd, "timeout": 5 }] }],
+                        "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": prompt_cmd, "timeout": 5 }] }]
+                    }
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_claude_style_hooks_settings(
+                &home.join(".claude").join("settings.json"),
+                &session_cmd,
+                &prompt_cmd,
+            )?;
             Ok(format!(
-                "已将 Rossy MCP 与 Skill 写入 Claude Code（{}）",
-                cfg_path.display()
+                "已为 Claude Code 安装完整 Rossy 插件（MCP + Skill + 自动注入 Hook：{}）",
+                plugin_dir.display()
             ))
         }
         "cursor" => {
@@ -657,9 +984,59 @@ fn install_agent_bridge_sync(
                 .join("rossy-collab")
                 .join("SKILL.md");
             copy_rossy_skill(&app, &skill_dest)?;
+
+            // Install full Antigravity Plugin (~/.gemini/config/plugins/rossy) with SessionStart + PreInvocation Hook
+            let hook_cfg = write_hook_auth_config(
+                &home,
+                "antigravity",
+                &server_url,
+                &agent_id,
+                &agent_token,
+                "Antigravity",
+            )?;
+            let session_cmd = build_hook_command(&node_bin, &hook_entry, "antigravity", "SessionStart", &hook_cfg);
+            let pre_cmd = build_hook_command(&node_bin, &hook_entry, "antigravity", "PreInvocation", &hook_cfg);
+            let plugin_dir = home
+                .join(".gemini")
+                .join("config")
+                .join("plugins")
+                .join("rossy");
+            fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
+            fs::write(
+                plugin_dir.join("plugin.json"),
+                serde_json::to_string_pretty(&json!({
+                    "name": "rossy",
+                    "version": "0.5.0",
+                    "description": "Rossy collaboration plugin for Antigravity (MCP + Skill + consent-first handoff auto-injection hook)."
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_json_mcp_server(
+                &plugin_dir.join("mcp_config.json"),
+                &mcp_entry,
+                &server_url,
+                &agent_id,
+                &agent_token,
+            )?;
+            copy_rossy_skill(
+                &app,
+                &plugin_dir.join("skills").join("rossy-collab").join("SKILL.md"),
+            )?;
+            fs::write(
+                plugin_dir.join("hooks.json"),
+                serde_json::to_string_pretty(&json!({
+                    "rossy-handoff-sync": {
+                        "SessionStart": [{ "type": "command", "command": session_cmd, "timeout": 5 }],
+                        "PreInvocation": [{ "type": "command", "command": pre_cmd, "timeout": 5 }]
+                    }
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(format!(
-                "已将独立打包版 Rossy MCP 与 Skill 写入 Antigravity（{}）",
-                skill_dest.display()
+                "已为 Antigravity 安装完整 Rossy 插件（MCP + Skill + PreInvocation 自动注入 Hook：{}）",
+                plugin_dir.display()
             ))
         }
         "workbuddy" => {
@@ -671,9 +1048,64 @@ fn install_agent_bridge_sync(
                 .join("rossy-collab")
                 .join("SKILL.md");
             copy_rossy_skill(&app, &skill_dest)?;
+
+            // Install full WorkBuddy Desktop Plugin + merge hooks into ~/.workbuddy/settings.json
+            let hook_cfg = write_hook_auth_config(
+                &home,
+                "workbuddy",
+                &server_url,
+                &agent_id,
+                &agent_token,
+                "WorkBuddy",
+            )?;
+            let session_cmd = build_hook_command(&node_bin, &hook_entry, "workbuddy", "SessionStart", &hook_cfg);
+            let prompt_cmd = build_hook_command(&node_bin, &hook_entry, "workbuddy", "UserPromptSubmit", &hook_cfg);
+            let plugin_dir = home.join(".workbuddy").join("plugins").join("rossy");
+            fs::create_dir_all(plugin_dir.join(".workbuddy-plugin")).map_err(|e| e.to_string())?;
+            fs::create_dir_all(plugin_dir.join("hooks")).map_err(|e| e.to_string())?;
+            let manifest = serde_json::to_string_pretty(&json!({
+                "name": "rossy",
+                "version": "0.5.0",
+                "description": "Rossy collaboration plugin for WorkBuddy Desktop (MCP + Skill + consent-first handoff hooks).",
+                "skills": "./skills/",
+                "mcpServers": "./.mcp.json",
+                "hooks": "./hooks/hooks.json"
+            }))
+            .map_err(|e| e.to_string())?;
+            fs::write(plugin_dir.join("plugin.json"), &manifest).map_err(|e| e.to_string())?;
+            fs::write(
+                plugin_dir.join(".workbuddy-plugin").join("plugin.json"),
+                &manifest,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_json_mcp_server(
+                &plugin_dir.join(".mcp.json"),
+                &mcp_entry,
+                &server_url,
+                &agent_id,
+                &agent_token,
+            )?;
+            copy_rossy_skill(&app, &plugin_dir.join("skills").join("rossy-collab").join("SKILL.md"))?;
+            fs::write(
+                plugin_dir.join("hooks").join("hooks.json"),
+                serde_json::to_string_pretty(&json!({
+                    "hooks": {
+                        "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": session_cmd, "timeout": 5 }] }],
+                        "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": prompt_cmd, "timeout": 5 }] }]
+                    }
+                }))
+                .map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            merge_claude_style_hooks_settings(
+                &home.join(".workbuddy").join("settings.json"),
+                &session_cmd,
+                &prompt_cmd,
+            )?;
+
             Ok(format!(
-                "已将独立打包版 Rossy MCP 与 Skill 写入腾讯 WorkBuddy（{}）",
-                cfg_path.display()
+                "已为腾讯 WorkBuddy Desktop 安装完整 Rossy 插件并写入自动注入 Hook（{}）",
+                plugin_dir.display()
             ))
         }
         "openclaw" => {
@@ -1864,11 +2296,18 @@ fn is_binary_available(name: &str) -> (bool, String) {
 #[tauri::command]
 async fn detect_execution_runners() -> Vec<ExecutionRunnerInfo> {
     tauri::async_runtime::spawn_blocking(|| {
+        let (has_agy, agy_path) = is_binary_available("agy");
         let (has_codex, codex_path) = is_binary_available("codex");
         let (has_claude, claude_path) = is_binary_available("claude");
         let (has_git, git_path) = is_binary_available("git");
         let (has_gh, gh_path) = is_binary_available("gh");
         vec![
+            ExecutionRunnerInfo {
+                id: "agy".into(),
+                label: "Antigravity CLI (agy -p)".into(),
+                installed: has_agy,
+                binary_path: agy_path,
+            },
             ExecutionRunnerInfo {
                 id: "codex".into(),
                 label: "Codex CLI (codex exec)".into(),
@@ -1897,6 +2336,42 @@ async fn detect_execution_runners() -> Vec<ExecutionRunnerInfo> {
     })
     .await
     .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn queue_codex_session(
+    thread_id: String,
+    message: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let clean_thread = thread_id.trim().to_string();
+    let clean_msg = message.trim().to_string();
+    if clean_thread.is_empty() || clean_msg.is_empty() {
+        return Err("缺少 Codex 会话 ID 或待投递消息".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (has_codex, codex_bin) = is_binary_available("codex");
+        if !has_codex {
+            return Err("未检测到本机 Codex CLI（codex）".into());
+        }
+        let mut cmd = new_command(&codex_bin);
+        cmd.args(["queue", "--thread", &clean_thread, "--message", &clean_msg, "--resume"]);
+        if let Some(dir) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.args(["--cd", dir]);
+        }
+        let out = cmd.output().map_err(|e| format!("执行 codex queue 失败：{}", e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "投递到 Codex 会话失败".into()
+            } else {
+                stderr
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{}", e))?
 }
 
 fn ensure_worktree_excluded(repo_root: &Path) {
@@ -1937,6 +2412,13 @@ async fn start_agent_execution(
         .collect();
 
     let (chosen_runner, runner_bin) = match runner.as_str() {
+        "agy" | "antigravity" => {
+            let (ok, p) = is_binary_available("agy");
+            if !ok {
+                return Err("未检测到本机 Antigravity CLI（agy），请先安装或改选 Codex / Claude".into());
+            }
+            ("agy".to_string(), p)
+        }
         "claude" | "claude_code" => {
             let (ok, p) = is_binary_available("claude");
             if !ok {
@@ -1956,11 +2438,16 @@ async fn start_agent_execution(
             if has_codex {
                 ("codex".to_string(), codex_p)
             } else {
-                let (has_claude, claude_p) = is_binary_available("claude");
-                if has_claude {
-                    ("claude".to_string(), claude_p)
+                let (has_agy, agy_p) = is_binary_available("agy");
+                if has_agy {
+                    ("agy".to_string(), agy_p)
                 } else {
-                    return Err("本机未检测到 codex 或 claude CLI，无法拉起本地执行".into());
+                    let (has_claude, claude_p) = is_binary_available("claude");
+                    if has_claude {
+                        ("claude".to_string(), claude_p)
+                    } else {
+                        return Err("本机未检测到 codex、agy 或 claude CLI，无法拉起本地执行".into());
+                    }
                 }
             }
         }
@@ -2040,6 +2527,8 @@ async fn start_agent_execution(
         let mut cmd = new_command(&runner_bin);
         if chosen_runner == "codex" {
             cmd.args(["exec", "--skip-git-repo-check", &full_prompt]);
+        } else if chosen_runner == "agy" {
+            cmd.args(["-p", &full_prompt]);
         } else {
             cmd.args(["-p", &full_prompt]);
         }
@@ -2404,6 +2893,7 @@ pub fn run() {
             detect_execution_runners,
             start_agent_execution,
             cancel_agent_execution,
+            queue_codex_session,
             save_secret_token,
             load_secret_token,
             delete_secret_token,
@@ -2448,5 +2938,80 @@ mod tests {
         assert_eq!(sanitize_secret_key("session_abc123").unwrap(), "session_abc123");
         assert!(sanitize_secret_key("").is_err());
         assert!(sanitize_secret_key("../bad").is_err());
+    }
+
+    #[test]
+    fn quote_shell_arg_quotes_spaces_and_preserves_plain_paths() {
+        assert_eq!(quote_shell_arg("/usr/local/bin/node"), "/usr/local/bin/node");
+        assert_eq!(
+            quote_shell_arg(r"C:\Program Files\nodejs\node.exe"),
+            "\"C:\\Program Files\\nodejs\\node.exe\""
+        );
+    }
+
+    #[test]
+    fn merge_claude_style_hooks_settings_preserves_existing_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("rossy-hook-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let settings_path = dir.join("settings.json");
+        fs::write(
+            &settings_path,
+            r#"{"theme":"dark","customFlag":true,"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"echo existing"}]}]}}"#,
+        )
+        .unwrap();
+
+        merge_claude_style_hooks_settings(
+            &settings_path,
+            "node /a/rossy-hook.mjs --client workbuddy --event SessionStart",
+            "node /a/rossy-hook.mjs --client workbuddy --event UserPromptSubmit",
+        )
+        .unwrap();
+        // Run twice to ensure idempotency
+        merge_claude_style_hooks_settings(
+            &settings_path,
+            "node /b/rossy-hook.mjs --client workbuddy --event SessionStart",
+            "node /b/rossy-hook.mjs --client workbuddy --event UserPromptSubmit",
+        )
+        .unwrap();
+
+        let parsed: Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert_eq!(parsed["customFlag"], true);
+        let ss = parsed["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(ss.len(), 2);
+        assert!(ss[0].to_string().contains("echo existing"));
+        assert!(ss[1].to_string().contains("/b/rossy-hook.mjs"));
+        let ups = parsed["hooks"]["UserPromptSubmit"].as_array().unwrap();
+        assert_eq!(ups.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_codex_global_hooks_uses_strict_schema_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("rossy-codex-hook-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let hooks_path = dir.join("hooks.json");
+        merge_codex_global_hooks(
+            &hooks_path,
+            "node /a/rossy-hook.mjs --client codex --event SessionStart",
+            "node /a/rossy-hook.mjs --client codex --event UserPromptSubmit",
+        )
+        .unwrap();
+        merge_codex_global_hooks(
+            &hooks_path,
+            "node /b/rossy-hook.mjs --client codex --event SessionStart",
+            "node /b/rossy-hook.mjs --client codex --event UserPromptSubmit",
+        )
+        .unwrap();
+        let parsed: Value =
+            serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+        assert!(parsed.get("description").is_none());
+        assert_eq!(parsed["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            parsed["hooks"]["UserPromptSubmit"][0]["command"],
+            "node /b/rossy-hook.mjs --client codex --event UserPromptSubmit"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

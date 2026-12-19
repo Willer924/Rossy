@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { handleJsonRpcRequest } from "../src/index.ts";
+import { buildInjectedContext, formatHookOutput, normalizeHookClient } from "../src/hook.ts";
 import {
   ROSSY_MCP_PROMPTS,
   ROSSY_MCP_RESOURCES,
@@ -131,4 +132,105 @@ test("MCP server dispatches known tools & resources/read in mock mode and reject
     { mockMode: true },
   );
   assert.equal(badRes?.error?.code, -32602);
+});
+
+test("Rossy universal Hook runner formats Antigravity, Codex, WorkBuddy, and Claude outputs strictly", () => {
+  assert.equal(normalizeHookClient("agy"), "antigravity");
+  assert.equal(normalizeHookClient("WorkBuddy"), "workbuddy");
+  assert.equal(normalizeHookClient("claude_code"), "claude");
+  assert.equal(normalizeHookClient("codex"), "codex");
+
+  const built = buildInjectedContext(
+    {
+      approvedItems: [
+        {
+          dispatchId: "dsp_1",
+          projectId: "p_1",
+          targetKind: "artifact",
+          nodeId: "n_down",
+          nodeTitle: "联调登录接口",
+          sourceNodeId: "n_up",
+          sourceNodeTitle: "错误码规范",
+          senderName: "产品小刘",
+          title: "登录错误码.md",
+          summary: "定义了 4001/4002",
+          artifactId: "art_1",
+          artifactVersion: 2,
+          readable: true,
+          totalChars: 24,
+          hasMore: false,
+          content: "# 错误码\n4001: 密码错误",
+        },
+      ],
+      awaitingConsentItems: [
+        {
+          dispatchId: "dsp_2",
+          projectId: "p_1",
+          targetKind: "artifact",
+          nodeId: "n_down",
+          nodeTitle: "联调登录接口",
+          sourceNodeId: "n_up",
+          sourceNodeTitle: "隐私条款",
+          senderName: "产品小刘",
+          title: "隐私文案.md",
+          summary: "新增欧盟 GDPR 说明",
+          artifactId: "art_2",
+          artifactVersion: 1,
+        },
+      ],
+    },
+    new Set(),
+  );
+
+  assert.deepEqual(built.consumedIds, ["dsp_1"]);
+  assert.deepEqual(built.newlyRemindedIds, ["dsp_2"]);
+  assert.match(built.text, /4001: 密码错误/);
+  assert.match(built.text, /隐私文案\.md/);
+
+  // Debounce: reminded awaiting_consent item is NOT re-emitted in same conversation
+  const builtSecond = buildInjectedContext(
+    {
+      approvedItems: [],
+      awaitingConsentItems: [
+        {
+          dispatchId: "dsp_2",
+          projectId: "p_1",
+          targetKind: "artifact",
+          nodeId: "n_down",
+          nodeTitle: "联调登录接口",
+          sourceNodeId: "n_up",
+          sourceNodeTitle: "隐私条款",
+          senderName: "产品小刘",
+          title: "隐私文案.md",
+          summary: "新增欧盟 GDPR 说明",
+          artifactId: "art_2",
+          artifactVersion: 1,
+        },
+      ],
+    },
+    new Set(["dsp_2"]),
+  );
+  assert.equal(builtSecond.text, "");
+
+  // Antigravity PreInvocation format
+  const agyOut = formatHookOutput("antigravity", "PreInvocation", built.text) as {
+    injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }>;
+    terminationBehavior?: string;
+  };
+  assert.equal(agyOut.terminationBehavior, "");
+  assert.equal(agyOut.injectSteps?.[0]?.systemMessage?.systemMessage, built.text);
+
+  // Codex UserPromptSubmit format
+  const codexOut = formatHookOutput("codex", "UserPromptSubmit", built.text) as {
+    hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+  };
+  assert.equal(codexOut.hookSpecificOutput?.hookEventName, "UserPromptSubmit");
+  assert.equal(codexOut.hookSpecificOutput?.additionalContext, built.text);
+
+  // WorkBuddy SessionStart format
+  const wbOut = formatHookOutput("workbuddy", "SessionStart", built.text) as {
+    hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+  };
+  assert.equal(wbOut.hookSpecificOutput?.hookEventName, "SessionStart");
+  assert.equal(wbOut.hookSpecificOutput?.additionalContext, built.text);
 });

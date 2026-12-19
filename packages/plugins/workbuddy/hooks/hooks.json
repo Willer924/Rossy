@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node /path/to/rossy-hook.mjs --client workbuddy --event SessionStart --config ~/.rossy/hooks/workbuddy.json"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "command": "node /path/to/rossy-hook.mjs --client workbuddy --event UserPromptSubmit --config ~/.rossy/hooks/workbuddy.json"
+      }
+    ]
+  }
+}

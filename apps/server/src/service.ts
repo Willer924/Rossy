@@ -37,6 +37,8 @@ import {
   validateSubNodeCreation,
   wouldCreateDependencyCycle,
   wouldCreateParentCycle,
+  type AgentDispatchItem,
+  type AgentDispatchStatus,
   type AgentExecutionMode,
   type AgentExecutionRun,
   type AgentExecutionStatus,
@@ -133,6 +135,8 @@ export interface ProjectSnapshot {
   recentWebhooks: WebhookDeliveryLog[];
   recentAuditLogs: McpAuditLogEntry[];
   agentRuns: AgentExecutionRun[];
+  /** Strictly scoped to viewerMemberId only (consent queue & Agent read receipts). */
+  agentDispatches: AgentDispatchItem[];
   pendingGraphChangeSets: GraphChangeSet[];
   edgeOrigins: EdgeOriginRecord[];
 }
@@ -653,6 +657,19 @@ export class RossyService {
       .listEdgeOrigins({ projectId, originTypes: ["request_rule", "changeset"] })
       .filter((eo) => visibleNodeIds.has(eo.nodeId) && visibleNodeIds.has(eo.depNodeId));
 
+    const agentDispatches = viewer
+      ? this.store
+          .listAgentDispatches({
+            projectId,
+            recipientMemberId: viewer.id,
+            statuses: ["awaiting_consent", "approved_for_agent", "consumed_by_agent"],
+            limit: 80,
+          })
+          .filter(
+            (d) => visibleNodeIds.has(d.nodeId) && visibleNodeIds.has(d.sourceNodeId),
+          )
+      : [];
+
     return {
       ...(workspace ? { workspace } : {}),
       project,
@@ -668,6 +685,7 @@ export class RossyService {
       recentWebhooks,
       recentAuditLogs,
       agentRuns,
+      agentDispatches,
       pendingGraphChangeSets,
       edgeOrigins,
     };
@@ -1053,6 +1071,7 @@ export class RossyService {
       readableViaMcp: this.isTextReadableArtifact(art),
       acknowledgedByViewer: Boolean(ackRecord),
       priorAcknowledgedVersion: priorAckVersion,
+      agentReadByViewer: viewerMemberId ? (art.agentReadBy?.[viewerMemberId] ?? null) : null,
       updatedAt: art.updatedAt,
     };
   }
@@ -1193,6 +1212,7 @@ export class RossyService {
         updatedAt: now,
       };
       this.store.upsertNode(updated);
+      this.enqueueArtifactHandoffDispatches(updated, artifact);
       this.realtime.broadcast({
         event: "snapshot.changed",
         projectId: node.projectId,
@@ -1317,12 +1337,669 @@ export class RossyService {
       return nextNode;
     });
 
+    this.enqueueArtifactHandoffDispatches(updated, artifact);
     this.realtime.broadcast({
       event: "snapshot.changed",
       projectId: node.projectId,
       data: { reason: "artifact.added", nodeId: node.id, artifactId },
     });
     return { node: updated, artifact };
+  }
+
+  private enqueueArtifactHandoffDispatches(sourceNode: StoredWorkNode, artifact: ArtifactRef): void {
+    if (artifact.role === "working_draft" || artifact.status === "draft") return;
+    const senderId = artifact.uploadedByMemberId ?? "";
+    const project = this.store.getProject(sourceNode.projectId);
+    const groups = this.store.listGroupsForProject(sourceNode.projectId);
+    const allNodes = this.store.listNodes(sourceNode.projectId);
+    const downstreamNodes = allNodes.filter((n) => n.dependsOn.includes(sourceNode.id));
+
+    // Map recipientMemberId -> preferred targetNodeId
+    const recipientTargets = new Map<string, string>();
+    for (const dn of downstreamNodes) {
+      const owners = [...dn.ownerMemberIds, ...(dn.pendingOwnerMemberIds ?? [])];
+      for (const memberId of owners) {
+        if (!memberId || memberId === senderId) continue;
+        if (!recipientTargets.has(memberId)) {
+          recipientTargets.set(memberId, dn.id);
+        }
+      }
+    }
+    for (const explicitMemberId of artifact.handoffToMemberIds ?? []) {
+      if (!explicitMemberId || explicitMemberId === senderId) continue;
+      if (!recipientTargets.has(explicitMemberId)) {
+        const ownedDownstream = downstreamNodes.find((dn) =>
+          dn.ownerMemberIds.includes(explicitMemberId),
+        );
+        recipientTargets.set(explicitMemberId, ownedDownstream?.id ?? sourceNode.id);
+      }
+    }
+    if (recipientTargets.size === 0) return;
+
+    const now = new Date().toISOString();
+    const logicalKey = this.normalizeArtifactLogicalKey(artifact.logicalKey, artifact.title);
+    const created: AgentDispatchItem[] = [];
+
+    for (const [recipientId, targetNodeId] of recipientTargets) {
+      const recipientMember = this.store.getMember(recipientId);
+      if (!recipientMember) continue;
+      // Enforce group_only visibility so private group artifacts never leak dispatches to non-members.
+      if (project && !canViewNode({ node: sourceNode, project, groups, viewer: recipientMember })) continue;
+      const targetNode = allNodes.find((n) => n.id === targetNodeId);
+      if (project && targetNode && !canViewNode({ node: targetNode, project, groups, viewer: recipientMember })) {
+        continue;
+      }
+
+      // Supersede older pending dispatches for the same logicalKey when a new revision arrives.
+      const priorForMember = this.store.listAgentDispatches({
+        projectId: sourceNode.projectId,
+        recipientMemberId: recipientId,
+        statuses: ["awaiting_consent", "approved_for_agent"],
+      });
+      for (const prev of priorForMember) {
+        if (prev.targetKind !== "artifact" || prev.sourceNodeId !== sourceNode.id) continue;
+        const prevArt = sourceNode.artifactRefs.find((a) => a.id === prev.artifactId);
+        const prevKey = prevArt
+          ? this.normalizeArtifactLogicalKey(prevArt.logicalKey, prevArt.title)
+          : this.normalizeArtifactLogicalKey(undefined, prev.title);
+        if (prevKey === logicalKey && prev.artifactId !== artifact.id) {
+          this.store.upsertAgentDispatch({
+            ...prev,
+            status: "dismissed",
+            updatedAt: now,
+          });
+        }
+      }
+
+      const dispatch: AgentDispatchItem = {
+        id: `dsp_${randomUUID().slice(0, 10)}`,
+        projectId: sourceNode.projectId,
+        targetKind: "artifact",
+        nodeId: targetNodeId,
+        sourceNodeId: sourceNode.id,
+        artifactId: artifact.id,
+        artifactVersion: artifact.version ?? 1,
+        recipientMemberId: recipientId,
+        senderMemberId: senderId || "system",
+        ...(artifact.uploadedByAgentId ? { senderAgentId: artifact.uploadedByAgentId } : {}),
+        title: artifact.title,
+        summary: artifact.summary ?? `来自前置节点 ${sourceNode.title} 的交接文档（v${artifact.version ?? 1}）`,
+        status: "awaiting_consent",
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.store.upsertAgentDispatch(dispatch);
+      created.push(dispatch);
+    }
+
+    if (created.length === 0) return;
+
+    this.realtime.broadcast({
+      event: "artifact.handoff_delivered",
+      projectId: sourceNode.projectId,
+      data: {
+        nodeId: sourceNode.id,
+        sourceNodeTitle: sourceNode.title,
+        artifactId: artifact.id,
+        title: artifact.title,
+        version: artifact.version ?? 1,
+        summary: artifact.summary ?? "",
+        senderMemberId: senderId,
+        recipientMemberIds: created.map((c) => c.recipientMemberId),
+        dispatchIds: created.map((c) => c.id),
+      },
+    });
+
+    void dispatchAgentWebhooks(
+      this.store,
+      this.webhookRecipients(sourceNode.projectId, sourceNode.id),
+      {
+        eventId: `evt_${randomUUID().slice(0, 8)}`,
+        type: "artifact.handoff_delivered",
+        projectId: sourceNode.projectId,
+        nodeId: sourceNode.id,
+        occurredAt: now,
+        payload: {
+          artifactId: artifact.id,
+          title: artifact.title,
+          version: artifact.version ?? 1,
+          summary: artifact.summary ?? "",
+          senderMemberId: senderId,
+          recipientMemberIds: created.map((c) => c.recipientMemberId),
+          dispatchIds: created.map((c) => c.id),
+        },
+      },
+    );
+  }
+
+  private enqueueRequestDispatches(node: StoredWorkNode, item: ThreadItem): AgentDispatchItem[] {
+    const req = item.request;
+    if (!req || req.targetMemberIds.length === 0) return [];
+    const project = this.store.getProject(node.projectId);
+    const groups = this.store.listGroupsForProject(node.projectId);
+    const now = new Date().toISOString();
+    const created: AgentDispatchItem[] = [];
+
+    for (const recipientId of req.targetMemberIds) {
+      if (!recipientId || recipientId === item.authorMemberId) continue;
+      const recipientMember = this.store.getMember(recipientId);
+      if (!recipientMember) continue;
+      if (project && !canViewNode({ node, project, groups, viewer: recipientMember })) continue;
+
+      const dispatch: AgentDispatchItem = {
+        id: `dsp_${randomUUID().slice(0, 10)}`,
+        projectId: node.projectId,
+        targetKind: "request",
+        nodeId: node.id,
+        sourceNodeId: node.id,
+        requestId: req.requestId,
+        recipientMemberId: recipientId,
+        senderMemberId: item.authorMemberId,
+        ...(item.authorAgentId ? { senderAgentId: item.authorAgentId } : {}),
+        title: node.title,
+        summary: item.body.replace(/\s+/g, " ").trim().slice(0, 220),
+        status: "awaiting_consent",
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.store.upsertAgentDispatch(dispatch);
+      created.push(dispatch);
+    }
+    return created;
+  }
+
+  private recordArtifactAgentRead(
+    nodeId: string,
+    artifactId: string,
+    memberId: string,
+    agentId: string,
+    agentName: string,
+    autoAck = false,
+  ): void {
+    const node = this.store.getNode(nodeId);
+    if (!node) return;
+    const now = new Date().toISOString();
+    let changed = false;
+    const nextRefs = node.artifactRefs.map((a) => {
+      if (a.id !== artifactId) return a;
+      changed = true;
+      const nextAck =
+        autoAck && !a.acknowledgedBy?.[memberId]
+          ? {
+              ...(a.acknowledgedBy ?? {}),
+              [memberId]: { version: a.version ?? 1, acknowledgedAt: now },
+            }
+          : a.acknowledgedBy;
+      return {
+        ...a,
+        ...(nextAck ? { acknowledgedBy: nextAck } : {}),
+        agentReadBy: {
+          ...(a.agentReadBy ?? {}),
+          [memberId]: {
+            version: a.version ?? 1,
+            agentId,
+            agentName,
+            readAt: now,
+          },
+        },
+      };
+    });
+    if (changed) {
+      this.store.upsertNode({ ...node, artifactRefs: nextRefs, updatedAt: now });
+    }
+
+    const matchingDispatches = this.store.listAgentDispatches({
+      recipientMemberId: memberId,
+      artifactId,
+      statuses: ["awaiting_consent", "approved_for_agent"],
+    });
+    for (const d of matchingDispatches) {
+      this.store.upsertAgentDispatch({
+        ...d,
+        status: "consumed_by_agent",
+        approvedAt: d.approvedAt ?? now,
+        consumedAt: now,
+        consumedByAgentId: agentId,
+        consumedByAgentName: agentName,
+        updatedAt: now,
+      });
+    }
+
+    if (changed || matchingDispatches.length > 0) {
+      this.realtime.broadcast({
+        event: "agent_dispatch.updated",
+        projectId: node.projectId,
+        data: {
+          reason: "artifact.read_by_agent",
+          nodeId,
+          artifactId,
+          memberId,
+          agentId,
+          agentName,
+        },
+      });
+      this.realtime.broadcast({
+        event: "snapshot.changed",
+        projectId: node.projectId,
+        data: { reason: "artifact.read_by_agent", nodeId, artifactId, memberId },
+      });
+    }
+  }
+
+  approveAgentDispatch(
+    auth: AgentAuthContext,
+    dispatchId: string,
+  ): { dispatch: AgentDispatchItem; artifact?: ArtifactRef } {
+    const dispatch = this.store.getAgentDispatch(dispatchId);
+    if (!dispatch) throw this.httpError(`Dispatch not found: ${dispatchId}`, 404);
+    if (dispatch.recipientMemberId !== auth.memberId) {
+      throw this.httpError("权限不足：仅收件成员本人可同意推送给个人 Agent", 403);
+    }
+    this.assertCanAccessNode(auth, dispatch.sourceNodeId);
+    const now = new Date().toISOString();
+    const updated: AgentDispatchItem = {
+      ...dispatch,
+      status: dispatch.status === "consumed_by_agent" ? "consumed_by_agent" : "approved_for_agent",
+      approvedAt: dispatch.approvedAt ?? now,
+      updatedAt: now,
+    };
+    this.store.upsertAgentDispatch(updated);
+
+    let ackedArtifact: ArtifactRef | undefined;
+    if (updated.targetKind === "artifact" && updated.artifactId) {
+      const ackRes = this.acknowledgeNodeArtifact(auth, updated.sourceNodeId, updated.artifactId);
+      ackedArtifact = ackRes.artifact;
+    }
+
+    this.realtime.broadcast({
+      event: "agent_dispatch.updated",
+      projectId: updated.projectId,
+      data: {
+        dispatchId: updated.id,
+        status: updated.status,
+        recipientMemberId: updated.recipientMemberId,
+        targetKind: updated.targetKind,
+        nodeId: updated.nodeId,
+        ...(updated.artifactId ? { artifactId: updated.artifactId } : {}),
+        ...(updated.requestId ? { requestId: updated.requestId } : {}),
+      },
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: updated.projectId,
+      data: { reason: "agent_dispatch.approved", dispatchId: updated.id },
+    });
+
+    return { dispatch: updated, ...(ackedArtifact ? { artifact: ackedArtifact } : {}) };
+  }
+
+  dismissAgentDispatch(auth: AgentAuthContext, dispatchId: string): { dispatch: AgentDispatchItem } {
+    const dispatch = this.store.getAgentDispatch(dispatchId);
+    if (!dispatch) throw this.httpError(`Dispatch not found: ${dispatchId}`, 404);
+    if (dispatch.recipientMemberId !== auth.memberId) {
+      throw this.httpError("权限不足：仅收件成员本人可忽略该交接提醒", 403);
+    }
+    const now = new Date().toISOString();
+    const updated: AgentDispatchItem = {
+      ...dispatch,
+      status: "dismissed",
+      updatedAt: now,
+    };
+    this.store.upsertAgentDispatch(updated);
+    this.realtime.broadcast({
+      event: "agent_dispatch.updated",
+      projectId: updated.projectId,
+      data: { dispatchId: updated.id, status: updated.status, recipientMemberId: updated.recipientMemberId },
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: updated.projectId,
+      data: { reason: "agent_dispatch.dismissed", dispatchId: updated.id },
+    });
+    return { dispatch: updated };
+  }
+
+  approveArtifactForAgent(
+    auth: AgentAuthContext,
+    sourceNodeId: string,
+    artifactId: string,
+    targetNodeId?: string,
+  ): { dispatch: AgentDispatchItem; artifact: ArtifactRef } {
+    this.assertCanAccessNode(auth, sourceNodeId);
+    if (targetNodeId && targetNodeId !== sourceNodeId) {
+      this.assertCanAccessNode(auth, targetNodeId);
+    }
+    const sourceNode = this.store.getNode(sourceNodeId);
+    if (!sourceNode) throw this.httpError(`Node not found: ${sourceNodeId}`, 404);
+    const artifact = sourceNode.artifactRefs.find((a) => a.id === artifactId);
+    if (!artifact) throw this.httpError(`Artifact not found: ${artifactId}`, 404);
+
+    const existing = this.store.listAgentDispatches({
+      recipientMemberId: auth.memberId,
+      artifactId,
+      statuses: ["awaiting_consent", "approved_for_agent"],
+    })[0];
+    if (existing) {
+      const res = this.approveAgentDispatch(auth, existing.id);
+      return { dispatch: res.dispatch, artifact: res.artifact ?? artifact };
+    }
+
+    const now = new Date().toISOString();
+    const dispatch: AgentDispatchItem = {
+      id: `dsp_${randomUUID().slice(0, 10)}`,
+      projectId: sourceNode.projectId,
+      targetKind: "artifact",
+      nodeId: targetNodeId || sourceNode.id,
+      sourceNodeId: sourceNode.id,
+      artifactId: artifact.id,
+      artifactVersion: artifact.version ?? 1,
+      recipientMemberId: auth.memberId,
+      senderMemberId: artifact.uploadedByMemberId ?? auth.memberId,
+      ...(artifact.uploadedByAgentId ? { senderAgentId: artifact.uploadedByAgentId } : {}),
+      title: artifact.title,
+      summary: artifact.summary ?? `来自前置节点 ${sourceNode.title} 的交接文档（v${artifact.version ?? 1}）`,
+      status: "approved_for_agent",
+      approvedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.upsertAgentDispatch(dispatch);
+    const ackRes = this.acknowledgeNodeArtifact(auth, sourceNode.id, artifact.id);
+    this.realtime.broadcast({
+      event: "agent_dispatch.updated",
+      projectId: sourceNode.projectId,
+      data: {
+        dispatchId: dispatch.id,
+        status: dispatch.status,
+        recipientMemberId: dispatch.recipientMemberId,
+        targetKind: "artifact",
+        nodeId: dispatch.nodeId,
+        artifactId: artifact.id,
+      },
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: sourceNode.projectId,
+      data: { reason: "agent_dispatch.approved", dispatchId: dispatch.id },
+    });
+    return { dispatch, artifact: ackRes.artifact };
+  }
+
+  approveRequestForAgent(
+    auth: AgentAuthContext,
+    requestId: string,
+  ): { dispatch: AgentDispatchItem } {
+    const reqItem = this.store.getThreadItemByRequestId(requestId);
+    if (!reqItem || reqItem.kind !== "request" || !reqItem.request) {
+      throw this.httpError(`Request not found: ${requestId}`, 404);
+    }
+    this.assertCanAccessNode(auth, reqItem.nodeId);
+    const node = this.store.getNode(reqItem.nodeId);
+    if (!node) throw this.httpError(`Node not found: ${reqItem.nodeId}`, 404);
+
+    const existing = this.store.listAgentDispatches({
+      recipientMemberId: auth.memberId,
+      requestId,
+      statuses: ["awaiting_consent", "approved_for_agent"],
+    })[0];
+    if (existing) {
+      return this.approveAgentDispatch(auth, existing.id);
+    }
+
+    const now = new Date().toISOString();
+    const dispatch: AgentDispatchItem = {
+      id: `dsp_${randomUUID().slice(0, 10)}`,
+      projectId: node.projectId,
+      targetKind: "request",
+      nodeId: node.id,
+      sourceNodeId: node.id,
+      requestId,
+      recipientMemberId: auth.memberId,
+      senderMemberId: reqItem.authorMemberId,
+      ...(reqItem.authorAgentId ? { senderAgentId: reqItem.authorAgentId } : {}),
+      title: node.title,
+      summary: reqItem.body.replace(/\s+/g, " ").trim().slice(0, 220),
+      status: "approved_for_agent",
+      approvedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.upsertAgentDispatch(dispatch);
+    this.realtime.broadcast({
+      event: "agent_dispatch.updated",
+      projectId: node.projectId,
+      data: {
+        dispatchId: dispatch.id,
+        status: dispatch.status,
+        recipientMemberId: dispatch.recipientMemberId,
+        targetKind: "request",
+        nodeId: node.id,
+        requestId,
+      },
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "agent_dispatch.approved", dispatchId: dispatch.id },
+    });
+    return { dispatch };
+  }
+
+  getPendingAgentDispatchesForMcp(
+    auth: AgentAuthContext,
+    opts: { projectId?: string; maxContentChars?: number } = {},
+  ) {
+    const agent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+    if (agent) {
+      const verdict = evaluateAgentAccess({
+        agent,
+        requiredScope: "read",
+        ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      });
+      if (!verdict.allowed) {
+        throw this.httpError(verdict.message, verdict.statusCode);
+      }
+    }
+
+    const viewerMember = this.store.getMember(auth.memberId);
+    const maxChars = Math.max(1000, Math.min(24000, opts.maxContentChars ?? 16000));
+    const allowedProjects =
+      agent && agent.allowedProjectIds.length > 0 ? new Set(agent.allowedProjectIds) : null;
+
+    const rawDispatches = this.store.listAgentDispatches({
+      recipientMemberId: auth.memberId,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      statuses: ["approved_for_agent", "awaiting_consent"],
+      limit: 50,
+    });
+
+    const projectCache = new Map<string, ReturnType<RossyStore["getProject"]>>();
+    const groupsCache = new Map<string, ReturnType<RossyStore["listGroups"]>>();
+    const memberName = (id: string) => this.store.getMember(id)?.displayName ?? id;
+
+    const approvedItems: Array<Record<string, unknown>> = [];
+    const awaitingConsentItems: Array<Record<string, unknown>> = [];
+
+    for (const d of rawDispatches) {
+      if (allowedProjects && !allowedProjects.has(d.projectId)) continue;
+      let proj = projectCache.get(d.projectId);
+      if (proj === undefined) {
+        proj = this.store.getProject(d.projectId);
+        projectCache.set(d.projectId, proj);
+      }
+      if (!proj) continue;
+      if (viewerMember && !canViewProject(proj, viewerMember)) continue;
+
+      let groups = groupsCache.get(d.projectId);
+      if (!groups) {
+        groups = this.store.listGroupsForProject(d.projectId);
+        groupsCache.set(d.projectId, groups);
+      }
+
+      const sourceNode = this.store.getNode(d.sourceNodeId);
+      const targetNode = this.store.getNode(d.nodeId);
+      if (!sourceNode || !targetNode) continue;
+      if (viewerMember) {
+        if (!canViewNode({ node: sourceNode, project: proj, groups, viewer: viewerMember })) continue;
+        if (!canViewNode({ node: targetNode, project: proj, groups, viewer: viewerMember })) continue;
+      }
+
+      const base = {
+        dispatchId: d.id,
+        projectId: d.projectId,
+        projectName: proj.name,
+        targetKind: d.targetKind,
+        status: d.status,
+        nodeId: targetNode.id,
+        nodeTitle: targetNode.title,
+        sourceNodeId: sourceNode.id,
+        sourceNodeTitle: sourceNode.title,
+        senderMemberId: d.senderMemberId,
+        senderName: memberName(d.senderMemberId),
+        title: d.title,
+        summary: d.summary,
+        ...(d.artifactId ? { artifactId: d.artifactId } : {}),
+        ...(d.artifactVersion ? { artifactVersion: d.artifactVersion } : {}),
+        ...(d.requestId ? { requestId: d.requestId } : {}),
+        createdAt: d.createdAt,
+        approvedAt: d.approvedAt ?? null,
+      };
+
+      if (d.status === "awaiting_consent") {
+        // STRICT CONSENT BOUNDARY: never expose full document/request body before User B consents!
+        awaitingConsentItems.push(base);
+        continue;
+      }
+
+      // status === "approved_for_agent": inline full content directly for zero-copy Hook/MCP delivery!
+      if (d.targetKind === "artifact" && d.artifactId) {
+        const artRef = sourceNode.artifactRefs.find((a) => a.id === d.artifactId);
+        if (!artRef) continue;
+        const blob = this.store.getArtifactBlob(artRef.id);
+        let content: string | null = null;
+        let readable = false;
+        let hasMore = false;
+        let totalChars = 0;
+        if (blob && this.isTextReadableArtifact(artRef)) {
+          const full = blob.buffer.toString("utf8");
+          totalChars = full.length;
+          content = full.slice(0, maxChars);
+          hasMore = full.length > maxChars;
+          readable = true;
+        } else if (artRef.previewText !== undefined) {
+          totalChars = artRef.previewText.length;
+          content = artRef.previewText.slice(0, maxChars);
+          hasMore = artRef.previewText.length > maxChars;
+          readable = true;
+        }
+        approvedItems.push({
+          ...base,
+          provider: artRef.provider ?? "local",
+          uri: artRef.uri,
+          mimeType: artRef.mimeType ?? null,
+          readable,
+          totalChars,
+          hasMore,
+          content,
+        });
+      } else if (d.targetKind === "request" && d.requestId) {
+        const reqItem = this.store.getThreadItemByRequestId(d.requestId);
+        if (!reqItem || !reqItem.request) continue;
+        approvedItems.push({
+          ...base,
+          requestBody: reqItem.body,
+          blocking: reqItem.request.blocking,
+          priority: reqItem.request.priority ?? "P2",
+          acceptanceCriteria: reqItem.request.acceptanceCriteria,
+          requestStatus: reqItem.request.status,
+        });
+      }
+    }
+
+    return {
+      memberId: auth.memberId,
+      agentId: agent?.id ?? auth.agentId ?? null,
+      agentName: agent?.name ?? null,
+      approvedItems,
+      awaitingConsentItems,
+    };
+  }
+
+  consumeAgentDispatchesForMcp(
+    auth: AgentAuthContext,
+    input: { dispatchIds: string[]; agentName?: string },
+  ): { consumedIds: string[] } {
+    const agent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+    if (agent) {
+      const verdict = evaluateAgentAccess({ agent, requiredScope: "read" });
+      if (!verdict.allowed) {
+        throw this.httpError(verdict.message, verdict.statusCode);
+      }
+    }
+
+    const ids = Array.isArray(input.dispatchIds)
+      ? Array.from(new Set(input.dispatchIds.map((s) => String(s).trim()).filter(Boolean)))
+      : [];
+    const now = new Date().toISOString();
+    const resolvedAgentId = agent?.id ?? auth.agentId ?? `ag_hook_${auth.memberId}`;
+    const resolvedAgentName =
+      (typeof input.agentName === "string" && input.agentName.trim()) ||
+      agent?.name ||
+      "个人 Agent";
+
+    const consumedIds: string[] = [];
+    const touchedProjects = new Set<string>();
+
+    for (const id of ids) {
+      const d = this.store.getAgentDispatch(id);
+      if (!d) continue;
+      if (d.recipientMemberId !== auth.memberId) continue;
+      // Strict consent boundary: hooks may ONLY consume items already approved by the user!
+      if (d.status !== "approved_for_agent") continue;
+
+      this.store.upsertAgentDispatch({
+        ...d,
+        status: "consumed_by_agent",
+        consumedAt: now,
+        consumedByAgentId: resolvedAgentId,
+        consumedByAgentName: resolvedAgentName,
+        updatedAt: now,
+      });
+      consumedIds.push(d.id);
+      touchedProjects.add(d.projectId);
+
+      if (d.targetKind === "artifact" && d.artifactId) {
+        this.recordArtifactAgentRead(
+          d.sourceNodeId,
+          d.artifactId,
+          auth.memberId,
+          resolvedAgentId,
+          resolvedAgentName,
+          true,
+        );
+      }
+    }
+
+    for (const projectId of touchedProjects) {
+      this.realtime.broadcast({
+        event: "agent_dispatch.updated",
+        projectId,
+        data: {
+          reason: "agent_dispatch.consumed",
+          consumedIds,
+          memberId: auth.memberId,
+          agentId: resolvedAgentId,
+          agentName: resolvedAgentName,
+        },
+      });
+      this.realtime.broadcast({
+        event: "snapshot.changed",
+        projectId,
+        data: { reason: "agent_dispatch.consumed", consumedIds },
+      });
+    }
+
+    return { consumedIds };
   }
 
   acknowledgeNodeArtifact(
@@ -1392,6 +2069,19 @@ export class RossyService {
       throw this.httpError(`Artifact not found: ${artifactId}`, 404);
     }
     this.assertCanAccessNode(auth, foundNode.id);
+
+    // Record live Agent read receipt & mark matching handoff dispatches consumed!
+    if (auth.agentId || auth.principalKind === "agent_token") {
+      const callingAgent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+      this.recordArtifactAgentRead(
+        foundNode.id,
+        foundRef.id,
+        auth.memberId,
+        callingAgent?.id ?? auth.agentId ?? `ag_mcp_${auth.memberId}`,
+        callingAgent?.name ?? "个人 Agent",
+        true,
+      );
+    }
 
     const offsetChars = Math.max(0, Math.floor(Number(input.offsetChars ?? 0) || 0));
     const maxChars = Math.max(256, Math.min(32000, Math.floor(Number(input.maxChars ?? 16000) || 16000)));
@@ -2793,6 +3483,8 @@ export class RossyService {
       this.triageTimers.set(requestId, timer);
     }
 
+    const createdDispatches = this.enqueueRequestDispatches(node, item);
+
     this.realtime.broadcast({
       event: "request.created",
       projectId: node.projectId,
@@ -2804,6 +3496,7 @@ export class RossyService {
         blocking: Boolean(input.blocking),
         body: item.body,
         targetMemberIds: targets,
+        dispatchIds: createdDispatches.map((d) => d.id),
       },
     });
 
@@ -4130,6 +4823,9 @@ export class RossyService {
             (ti.request.targetMemberIds.includes(auth.memberId) ||
               ti.request.targetMemberIds.length === 0),
         );
+        const pendingDispatches = this.getPendingAgentDispatchesForMcp(auth, {
+          projectId: defaultProjId,
+        });
         result = {
           uri,
           memberId: auth.memberId,
@@ -4145,6 +4841,10 @@ export class RossyService {
           pendingOwnerDrafts: canSeeOwnerPrivate
             ? snap.ownerDrafts.filter((d) => d.status === "pending_owner")
             : [],
+          pendingHandoffs: {
+            approvedForAgent: pendingDispatches.approvedItems,
+            awaitingConsent: pendingDispatches.awaitingConsentItems,
+          },
         };
       } else if (uri === "rossy://engineering/worktrees") {
         const snap = this.getProjectSnapshot(defaultProjId, auth.memberId);
@@ -4595,6 +5295,7 @@ export class RossyService {
           const isUnassigned = ti.request.targetMemberIds.length === 0;
           return isMine || (includeUnassigned && isUnassigned);
         });
+        const pendingDispatches = this.getPendingAgentDispatchesForMcp(auth, { projectId });
         return {
           memberId: auth.memberId,
           openRequests,
@@ -4603,6 +5304,10 @@ export class RossyService {
           pendingOwnerDrafts: agentHasScope(agent, "owner_private")
             ? snap.ownerDrafts.filter((d) => d.status === "pending_owner")
             : [],
+          pendingHandoffs: {
+            approvedForAgent: pendingDispatches.approvedItems,
+            awaitingConsent: pendingDispatches.awaitingConsentItems,
+          },
         };
       }
 

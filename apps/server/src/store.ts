@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_AGENT_SCOPES,
+  type AgentDispatchItem,
+  type AgentDispatchStatus,
+  type AgentDispatchTargetKind,
   type AgentExecutionMode,
   type AgentExecutionRun,
   type AgentExecutionStatus,
@@ -443,6 +446,35 @@ export class RossyStore {
         finished_at TEXT,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS agent_dispatches (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        target_kind TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        source_node_id TEXT NOT NULL,
+        artifact_id TEXT,
+        artifact_version INTEGER,
+        request_id TEXT,
+        recipient_member_id TEXT NOT NULL,
+        sender_member_id TEXT NOT NULL,
+        sender_agent_id TEXT,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        approved_at TEXT,
+        consumed_at TEXT,
+        consumed_by_agent_id TEXT,
+        consumed_by_agent_name TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_dispatches_recipient
+        ON agent_dispatches (recipient_member_id, status, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_agent_dispatches_project
+        ON agent_dispatches (project_id, recipient_member_id, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS graph_changesets (
         id TEXT PRIMARY KEY,
@@ -2430,5 +2462,128 @@ export class RossyStore {
       detail: JSON.parse(String(r.detail_json ?? "{}")) as Record<string, unknown>,
       createdAt: String(r.created_at),
     }));
+  }
+
+  // ---- Agent Dispatches (Consent -> Hook/MCP Delivery -> Read Receipt) ----
+
+  private mapAgentDispatch(r: Record<string, unknown>): AgentDispatchItem {
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      targetKind: String(r.target_kind) as AgentDispatchTargetKind,
+      nodeId: String(r.node_id),
+      sourceNodeId: String(r.source_node_id),
+      ...(r.artifact_id ? { artifactId: String(r.artifact_id) } : {}),
+      ...(r.artifact_version !== null && r.artifact_version !== undefined
+        ? { artifactVersion: Number(r.artifact_version) }
+        : {}),
+      ...(r.request_id ? { requestId: String(r.request_id) } : {}),
+      recipientMemberId: String(r.recipient_member_id),
+      senderMemberId: String(r.sender_member_id),
+      ...(r.sender_agent_id ? { senderAgentId: String(r.sender_agent_id) } : {}),
+      title: String(r.title),
+      summary: String(r.summary ?? ""),
+      status: String(r.status) as AgentDispatchStatus,
+      ...(r.approved_at ? { approvedAt: String(r.approved_at) } : {}),
+      ...(r.consumed_at ? { consumedAt: String(r.consumed_at) } : {}),
+      ...(r.consumed_by_agent_id ? { consumedByAgentId: String(r.consumed_by_agent_id) } : {}),
+      ...(r.consumed_by_agent_name ? { consumedByAgentName: String(r.consumed_by_agent_name) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  upsertAgentDispatch(item: AgentDispatchItem): AgentDispatchItem {
+    this.db
+      .prepare(
+        `INSERT INTO agent_dispatches (
+           id, project_id, target_kind, node_id, source_node_id,
+           artifact_id, artifact_version, request_id,
+           recipient_member_id, sender_member_id, sender_agent_id,
+           title, summary, status,
+           approved_at, consumed_at, consumed_by_agent_id, consumed_by_agent_name,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           node_id = excluded.node_id,
+           title = excluded.title,
+           summary = excluded.summary,
+           status = excluded.status,
+           approved_at = excluded.approved_at,
+           consumed_at = excluded.consumed_at,
+           consumed_by_agent_id = excluded.consumed_by_agent_id,
+           consumed_by_agent_name = excluded.consumed_by_agent_name,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        item.id,
+        item.projectId,
+        item.targetKind,
+        item.nodeId,
+        item.sourceNodeId,
+        item.artifactId ?? null,
+        item.artifactVersion ?? null,
+        item.requestId ?? null,
+        item.recipientMemberId,
+        item.senderMemberId,
+        item.senderAgentId ?? null,
+        item.title,
+        item.summary,
+        item.status,
+        item.approvedAt ?? null,
+        item.consumedAt ?? null,
+        item.consumedByAgentId ?? null,
+        item.consumedByAgentName ?? null,
+        item.createdAt,
+        item.updatedAt,
+      );
+    return item;
+  }
+
+  getAgentDispatch(id: string): AgentDispatchItem | null {
+    const row = this.db
+      .prepare("SELECT * FROM agent_dispatches WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapAgentDispatch(row) : null;
+  }
+
+  listAgentDispatches(filter: {
+    recipientMemberId?: string;
+    projectId?: string;
+    artifactId?: string;
+    requestId?: string;
+    statuses?: AgentDispatchStatus[];
+    limit?: number;
+  }): AgentDispatchItem[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.recipientMemberId) {
+      clauses.push("recipient_member_id = ?");
+      params.push(filter.recipientMemberId);
+    }
+    if (filter.projectId) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.artifactId) {
+      clauses.push("artifact_id = ?");
+      params.push(filter.artifactId);
+    }
+    if (filter.requestId) {
+      clauses.push("request_id = ?");
+      params.push(filter.requestId);
+    }
+    if (filter.statuses && filter.statuses.length > 0) {
+      clauses.push(`status IN (${filter.statuses.map(() => "?").join(", ")})`);
+      params.push(...filter.statuses);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(200, filter.limit ?? 100));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM agent_dispatches ${where} ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(...params, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgentDispatch(r));
   }
 }

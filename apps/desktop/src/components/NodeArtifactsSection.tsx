@@ -2,6 +2,7 @@ import {
   ArrowDownToLine,
   Bot,
   Check,
+  Copy,
   ExternalLink,
   Eye,
   FilePlus2,
@@ -515,6 +516,7 @@ export function UpstreamHandoffsSection({
 }) {
   const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
   const [ackingId, setAckingId] = useState<string | null>(null);
+  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
 
   useEffect(() => {
     setPreviewArtifactId(null);
@@ -524,7 +526,7 @@ export function UpstreamHandoffsSection({
 
   const activePreview =
     entries.find((e) => e.artifact.id === previewArtifactId)?.artifact ?? null;
-  const unackedCount = entries.filter((e) => !e.acknowledgedByMe).length;
+  const unackedCount = entries.filter((e) => !e.acknowledgedByMe && !e.agentReadByMe).length;
 
   async function handleAck(entry: UpstreamHandoffEntry) {
     setAckingId(entry.artifact.id);
@@ -539,14 +541,29 @@ export function UpstreamHandoffsSection({
     }
   }
 
-  async function handleCopyAgentPrompt(entry: UpstreamHandoffEntry) {
+  async function handleConsentAndPushToAgent(entry: UpstreamHandoffEntry) {
+    setDispatchingId(entry.artifact.id);
+    try {
+      await rossyApi.dispatchArtifactToAgent(entry.sourceNode.id, entry.artifact.id, node.id);
+      onToast(
+        `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 插件将在下次对话自动直读 ${entry.artifact.title}）`,
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDispatchingId(null);
+    }
+  }
+
+  async function handleCopyFallbackPrompt(entry: UpstreamHandoffEntry) {
     const prompt = buildAgentReadArtifactPrompt({
       sourceNodeTitle: entry.sourceNode.title,
       targetNodeTitle: node.title,
       artifact: entry.artifact,
     });
     const ok = await copyTextToClipboard(prompt);
-    onToast(ok ? "已复制 Agent 读取指令，粘贴给你的个人 Agent 即可直接读取" : "复制失败，请手动复制");
+    onToast(ok ? "已复制备用读取指令（给未装插件的 Agent 使用）" : "复制失败，请手动复制");
   }
 
   return (
@@ -570,8 +587,17 @@ export function UpstreamHandoffsSection({
 
       <div className="space-y-2">
         {entries.map((entry) => {
-          const { artifact, sourceNode, version, acknowledgedByMe, priorAckVersion, hasNewerVersionSinceAck } =
-            entry;
+          const {
+            artifact,
+            sourceNode,
+            version,
+            acknowledgedByMe,
+            priorAckVersion,
+            hasNewerVersionSinceAck,
+            agentReadByMe,
+            dispatchStatus,
+            consumedByAgentName,
+          } = entry;
           const isOpen = previewArtifactId === artifact.id;
           const previewable = canPreviewInline(artifact);
           const extLink = isExternalLink(artifact);
@@ -581,6 +607,8 @@ export function UpstreamHandoffsSection({
             : "";
           const viaAgent =
             artifact.uploadedByAgentId && agentName ? agentName(artifact.uploadedByAgentId) : "";
+          const isReadByAgent = Boolean(agentReadByMe || dispatchStatus === "consumed_by_agent");
+          const isApprovedQueued = !isReadByAgent && dispatchStatus === "approved_for_agent";
 
           return (
             <div
@@ -606,12 +634,28 @@ export function UpstreamHandoffsSection({
                           已更新（上次签收 v{priorAckVersion}）
                         </span>
                       )}
-                      {acknowledgedByMe && (
+                      {isReadByAgent ? (
+                        <span
+                          data-testid={`agent-read-badge-${artifact.id}`}
+                          className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done"
+                        >
+                          <Bot className="h-3 w-3" />
+                          已由 {consumedByAgentName || "个人 Agent"} 读取
+                        </span>
+                      ) : isApprovedQueued ? (
+                        <span
+                          data-testid={`agent-queued-badge-${artifact.id}`}
+                          className="inline-flex items-center gap-0.5 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait"
+                        >
+                          <Bot className="h-3 w-3" />
+                          已同意 · 待 Agent 直读
+                        </span>
+                      ) : acknowledgedByMe ? (
                         <span className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
                           <Check className="h-3 w-3" />
                           已签收
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-ink-3">
                       <button
@@ -674,24 +718,38 @@ export function UpstreamHandoffsSection({
                 )}
                 <button
                   type="button"
-                  onClick={() => void handleCopyAgentPrompt(entry)}
-                  title="复制让个人 Agent 通过 MCP 读取这份交接文档的提示词"
-                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                  onClick={() => void handleCopyFallbackPrompt(entry)}
+                  title="备用：复制读取指令给未安装插件的 Agent"
+                  aria-label="复制备用读取指令"
+                  className="inline-flex items-center rounded-btn border border-rule bg-surface p-1 text-ink-3 hover:bg-sunken hover:text-ink"
                 >
-                  <Bot className="h-3.5 w-3.5" />
-                  让 Agent 读取
+                  <Copy className="h-3.5 w-3.5" />
                 </button>
-                {!acknowledgedByMe && (
-                  <button
-                    type="button"
-                    disabled={ackingId === artifact.id}
-                    onClick={() => void handleAck(entry)}
-                    className="ml-auto inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    {ackingId === artifact.id ? "签收中…" : "签收"}
-                  </button>
-                )}
+                <div className="ml-auto flex items-center gap-1.5">
+                  {!acknowledgedByMe && !isReadByAgent && !isApprovedQueued && (
+                    <button
+                      type="button"
+                      disabled={ackingId === artifact.id}
+                      onClick={() => void handleAck(entry)}
+                      className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {ackingId === artifact.id ? "签收中…" : "仅签收"}
+                    </button>
+                  )}
+                  {!isReadByAgent && !isApprovedQueued && (
+                    <button
+                      type="button"
+                      data-testid={`consent-push-agent-${artifact.id}`}
+                      disabled={dispatchingId === artifact.id}
+                      onClick={() => void handleConsentAndPushToAgent(entry)}
+                      className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      {dispatchingId === artifact.id ? "推送中…" : "同意并推给 Agent"}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           );
