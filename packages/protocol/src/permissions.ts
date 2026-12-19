@@ -93,6 +93,7 @@ export function requiredScopeForRestRoute(
     path === "/health" ||
     path === "/api/v1/auth/status" ||
     path === "/api/v1/skills/rossy-collab" ||
+    path === "/api/v1/plugins/rossy-mcp.mjs" ||
     path === "/api/v1/plugins/rossy-hook.mjs" ||
     path === "/api/v1/plugins/install-rossy-plugin.mjs"
   ) {

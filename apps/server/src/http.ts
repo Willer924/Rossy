@@ -47,6 +47,19 @@ function resolveSkillFilePath(): string | null {
   return null;
 }
 
+function resolveMcpCliFilePath(): string | null {
+  const candidates = [
+    resolve(SERVER_SRC_DIR, "../../../packages/mcp-server/dist/rossy-mcp.mjs"),
+    resolve(process.cwd(), "packages/mcp-server/dist/rossy-mcp.mjs"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function resolveHookCliFilePath(): string | null {
   const candidates = [
     resolve(SERVER_SRC_DIR, "../../../packages/mcp-server/dist/rossy-hook.mjs"),
@@ -468,6 +481,25 @@ export function createRossyHttpServer(
           download ? 'attachment; filename="SKILL.md"' : 'inline; filename="SKILL.md"',
         );
         res.end(markdown);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/plugins/rossy-mcp.mjs") {
+        const mcpPath = resolveMcpCliFilePath();
+        if (!mcpPath) {
+          reply(404, { error: "rossy-mcp.mjs 未构建" });
+          return;
+        }
+        const script = readFileSync(mcpPath, "utf8");
+        const download = url.searchParams.get("download") === "1";
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/javascript; charset=utf-8");
+        res.setHeader("cache-control", "public, max-age=300");
+        res.setHeader(
+          "content-disposition",
+          download ? 'attachment; filename="rossy-mcp.mjs"' : 'inline; filename="rossy-mcp.mjs"',
+        );
+        res.end(script);
         return;
       }
 
