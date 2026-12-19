@@ -382,12 +382,17 @@ export const rossyApi = {
   addNodeArtifact: (
     nodeId: string,
     input: {
-      mode: "link" | "file";
+      mode: "link" | "file" | "markdown" | "text";
       title: string;
       uri?: string;
       fileName?: string;
       mimeType?: string;
       contentBase64?: string;
+      content?: string;
+      role?: "handoff" | "reference" | "working_draft";
+      logicalKey?: string;
+      summary?: string;
+      handoffToMemberIds?: string[];
       uploadedByMemberId: string;
     },
   ) =>
@@ -397,6 +402,12 @@ export const rossyApi = {
         method: "POST",
         body: JSON.stringify(input),
       },
+    ),
+
+  acknowledgeNodeArtifact: (nodeId: string, artifactId: string) =>
+    apiJson<{ node: { id: string }; artifact: ArtifactRef }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}/ack`,
+      { method: "POST" },
     ),
 
   removeNodeArtifact: (nodeId: string, artifactId: string) =>

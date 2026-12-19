@@ -31,6 +31,7 @@ export function requiredScopeForMcpTool(
     case "rossy_search_workspace":
     case "rossy_check_file_conflicts":
     case "rossy_get_graph_context":
+    case "rossy_read_artifact":
       return "read";
     case "rossy_get_owner_drafts":
       return "owner_private";
@@ -39,6 +40,7 @@ export function requiredScopeForMcpTool(
     case "rossy_claim_or_assign":
       return args.mode === "recommend" ? "read" : "write_collab";
     case "rossy_report_progress":
+    case "rossy_publish_artifact":
       return "write_progress";
     case "rossy_propose_graph_changes":
       return "write_graph";

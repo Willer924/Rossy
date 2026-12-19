@@ -42,12 +42,16 @@ import {
   wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
 import {
+  selectLatestActiveArtifacts,
+  selectUpstreamHandoffArtifacts,
+} from "../utils/handoff";
+import {
   AssigneePickerPopover,
   type AssigneePickerAnchor,
 } from "./AssigneePickerPopover";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
-import { NodeArtifactsSection } from "./NodeArtifactsSection";
+import { NodeArtifactsSection, UpstreamHandoffsSection } from "./NodeArtifactsSection";
 import { NodeExecutionSection } from "./NodeExecutionSection";
 import { PredecessorPicker } from "./PredecessorPicker";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
@@ -1175,6 +1179,9 @@ export function RightInspector({
     blocked: "已阻塞",
     completed: "已完成",
   };
+  const agentName = (id: string) => snapshot.agents.find((a) => a.id === id)?.name ?? id;
+  const activeNodeArtifacts = selectLatestActiveArtifacts(node.artifactRefs);
+  const upstreamHandoffs = selectUpstreamHandoffArtifacts(snapshot, node, currentMemberId);
   const nodeRunCount = (snapshot.agentRuns ?? []).filter((r) => r.nodeId === node.id).length;
   const tabs: Array<{ id: FocusTab; label: string }> = [
     { id: "stream", label: `讨论（${nodeItems.length}）` },
@@ -1186,8 +1193,8 @@ export function RightInspector({
       id: "context",
       label:
         node.track === "engineering"
-          ? `执行与分支（${nodeWorktrees.length + node.artifactRefs.length + nodeRunCount}）`
-          : `执行与交付（${node.artifactRefs.length + nodeRunCount}）`,
+          ? `执行与分支（${nodeWorktrees.length + activeNodeArtifacts.length + upstreamHandoffs.length + nodeRunCount}）`
+          : `执行与交付（${activeNodeArtifacts.length + upstreamHandoffs.length + nodeRunCount}）`,
     },
   ];
 
@@ -1585,11 +1592,22 @@ export function RightInspector({
                 </div>
               </div>
             )}
-            {node.track === "general" && node.artifactRefs.length > 0 && (
+            {upstreamHandoffs.length > 0 && (
+              <UpstreamHandoffsSection
+                node={node}
+                entries={upstreamHandoffs}
+                memberName={memberName}
+                agentName={agentName}
+                onSelectNode={onSelectNode}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            )}
+            {node.track === "general" && activeNodeArtifacts.length > 0 && (
               <div className="flex items-center justify-between gap-2 rounded-card border border-rule bg-surface px-3 py-2 text-caption">
                 <span className="min-w-0 truncate text-ink-2">
-                  已关联 {node.artifactRefs.length} 份交付物：
-                  <span className="font-medium text-ink">{node.artifactRefs[0]!.title}</span>
+                  已关联 {activeNodeArtifacts.length} 份交付文档：
+                  <span className="font-medium text-ink">{activeNodeArtifacts[0]!.title}</span>
                 </span>
                 <button
                   type="button"
@@ -2248,10 +2266,25 @@ export function RightInspector({
               </section>
             )}
 
+            {upstreamHandoffs.length > 0 && (
+              <div className="py-4">
+                <UpstreamHandoffsSection
+                  node={node}
+                  entries={upstreamHandoffs}
+                  memberName={memberName}
+                  agentName={agentName}
+                  onSelectNode={onSelectNode}
+                  onRefresh={onRefresh}
+                  onToast={onToast}
+                />
+              </div>
+            )}
+
             <NodeArtifactsSection
               node={node}
               currentMemberId={currentMemberId}
               memberName={memberName}
+              agentName={agentName}
               onRefresh={onRefresh}
               onToast={onToast}
             />

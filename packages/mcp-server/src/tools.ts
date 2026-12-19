@@ -600,6 +600,103 @@ export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "rossy_publish_artifact",
+    description:
+      "Publish or update a handoff document / deliverable on a WorkNode (UTF-8 Markdown/text body, base64 file, or external Feishu/Notion/Figma link with executive summary). Reusing the same logicalKey automatically bumps version (v1 -> v2) and routes the latest handoff to all downstream dependent nodes and their Agents.",
+    annotations: {
+      title: "Publish Handoff Document / Artifact",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string", description: "Target WorkNode ID owning this deliverable." },
+        mode: {
+          type: "string",
+          enum: ["markdown", "text", "link", "file"],
+          default: "markdown",
+          description:
+            "Use 'markdown' (recommended for AI-authored specs/PRDs/reports) or 'text' with `content`, 'link' with `uri` + `summary` for Feishu/Notion/Figma, or 'file' with `contentBase64`.",
+        },
+        title: { type: "string", description: "Human-readable document title (e.g., 登录错误码规范.md)." },
+        fileName: {
+          type: "string",
+          description: "Optional file name with extension (.md, .txt, .csv, .json, .pdf, .png).",
+        },
+        content: {
+          type: "string",
+          description: "UTF-8 Markdown or plain-text document body (required for mode='markdown' or 'text').",
+        },
+        contentBase64: {
+          type: "string",
+          description: "Base64 file payload (required for mode='file', max 10 MB).",
+        },
+        uri: {
+          type: "string",
+          description: "External http(s) URL such as Feishu / Notion / Figma (required for mode='link').",
+        },
+        role: {
+          type: "string",
+          enum: ["handoff", "reference", "working_draft"],
+          default: "handoff",
+          description: "Mark 'handoff' so downstream dependent nodes automatically surface this document.",
+        },
+        logicalKey: {
+          type: "string",
+          description:
+            "Stable key identifying the same logical document across revisions (e.g., 'login-error-codes.md') so updates increment v1 -> v2 instead of duplicating.",
+        },
+        summary: {
+          type: "string",
+          description: "2-4 sentence executive summary or key changes for downstream members and Agents.",
+        },
+        handoffToMemberIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit recipient member IDs (defaults to owners of downstream nodes).",
+        },
+      },
+      required: ["nodeId", "title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_read_artifact",
+    description:
+      "Read the full UTF-8 content (paginated by characters) and handoff metadata/summary of a Rossy artifact by artifactId. Use this whenever a node's upstreamHandoffArtifacts or artifacts list points to a deliverable you need to inspect.",
+    annotations: {
+      title: "Read Handoff Document / Artifact Content",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        artifactId: { type: "string", description: "Artifact ID (e.g. art_xxxxxxxxxx)." },
+        offsetChars: {
+          type: "integer",
+          minimum: 0,
+          default: 0,
+          description: "Character offset for paginated reads of long documents.",
+        },
+        maxChars: {
+          type: "integer",
+          minimum: 256,
+          maximum: 32000,
+          default: 16000,
+          description: "Maximum characters returned in this page (default 16000, max 32000).",
+        },
+      },
+      required: ["artifactId"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export const ROSSY_MCP_RESOURCES: McpResourceDefinition[] = [
@@ -631,7 +728,7 @@ export const ROSSY_MCP_RESOURCE_TEMPLATES: McpResourceTemplateDefinition[] = [
     uriTemplate: "rossy://nodes/{nodeId}/context",
     name: "Single Node Full Context Bundle",
     description:
-      "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
+      "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, upstreamHandoffArtifacts from prerequisite nodes, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
     mimeType: "application/json",
   },
 ];

@@ -553,6 +553,99 @@ var ROSSY_MCP_TOOLS = [
       required: ["projectId", "summary", "ops", "perOpConfidence"],
       additionalProperties: false
     }
+  },
+  {
+    name: "rossy_publish_artifact",
+    description: "Publish or update a handoff document / deliverable on a WorkNode (UTF-8 Markdown/text body, base64 file, or external Feishu/Notion/Figma link with executive summary). Reusing the same logicalKey automatically bumps version (v1 -> v2) and routes the latest handoff to all downstream dependent nodes and their Agents.",
+    annotations: {
+      title: "Publish Handoff Document / Artifact",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string", description: "Target WorkNode ID owning this deliverable." },
+        mode: {
+          type: "string",
+          enum: ["markdown", "text", "link", "file"],
+          default: "markdown",
+          description: "Use 'markdown' (recommended for AI-authored specs/PRDs/reports) or 'text' with `content`, 'link' with `uri` + `summary` for Feishu/Notion/Figma, or 'file' with `contentBase64`."
+        },
+        title: { type: "string", description: "Human-readable document title (e.g., \u767B\u5F55\u9519\u8BEF\u7801\u89C4\u8303.md)." },
+        fileName: {
+          type: "string",
+          description: "Optional file name with extension (.md, .txt, .csv, .json, .pdf, .png)."
+        },
+        content: {
+          type: "string",
+          description: "UTF-8 Markdown or plain-text document body (required for mode='markdown' or 'text')."
+        },
+        contentBase64: {
+          type: "string",
+          description: "Base64 file payload (required for mode='file', max 10 MB)."
+        },
+        uri: {
+          type: "string",
+          description: "External http(s) URL such as Feishu / Notion / Figma (required for mode='link')."
+        },
+        role: {
+          type: "string",
+          enum: ["handoff", "reference", "working_draft"],
+          default: "handoff",
+          description: "Mark 'handoff' so downstream dependent nodes automatically surface this document."
+        },
+        logicalKey: {
+          type: "string",
+          description: "Stable key identifying the same logical document across revisions (e.g., 'login-error-codes.md') so updates increment v1 -> v2 instead of duplicating."
+        },
+        summary: {
+          type: "string",
+          description: "2-4 sentence executive summary or key changes for downstream members and Agents."
+        },
+        handoffToMemberIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit recipient member IDs (defaults to owners of downstream nodes)."
+        }
+      },
+      required: ["nodeId", "title"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_read_artifact",
+    description: "Read the full UTF-8 content (paginated by characters) and handoff metadata/summary of a Rossy artifact by artifactId. Use this whenever a node's upstreamHandoffArtifacts or artifacts list points to a deliverable you need to inspect.",
+    annotations: {
+      title: "Read Handoff Document / Artifact Content",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        artifactId: { type: "string", description: "Artifact ID (e.g. art_xxxxxxxxxx)." },
+        offsetChars: {
+          type: "integer",
+          minimum: 0,
+          default: 0,
+          description: "Character offset for paginated reads of long documents."
+        },
+        maxChars: {
+          type: "integer",
+          minimum: 256,
+          maximum: 32e3,
+          default: 16e3,
+          description: "Maximum characters returned in this page (default 16000, max 32000)."
+        }
+      },
+      required: ["artifactId"],
+      additionalProperties: false
+    }
   }
 ];
 var ROSSY_MCP_RESOURCES = [
@@ -579,7 +672,7 @@ var ROSSY_MCP_RESOURCE_TEMPLATES = [
   {
     uriTemplate: "rossy://nodes/{nodeId}/context",
     name: "Single Node Full Context Bundle",
-    description: "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
+    description: "One-shot compact context for a specific WorkNode: derived status, upstream/downstream neighbors, upstreamHandoffArtifacts from prerequisite nodes, attached & shared sub-nodes, GitHub PR/Worktree status, and recent thread items.",
     mimeType: "application/json"
   }
 ];
@@ -667,10 +760,11 @@ function buildPromptMessages(name, args) {
           content: {
             type: "text",
             text: `\u8BF7\u4E3A\u8282\u70B9 ${nodeId} \u6267\u884C Rossy \u5B8C\u5DE5\u4E0E\u63A5\u529B\u6D41\u7A0B\uFF1A
-1. \u8BFB\u53D6\u8D44\u6E90 rossy://nodes/${nodeId}/context \u83B7\u53D6\u5B8C\u6574\u4E0A\u4E0B\u6587\u3001\u9A8C\u6536\u6807\u51C6\u4E0E\u5F53\u524D threadVersion\u3002
-2. \u82E5\u4E3A\u7814\u53D1\u8F68\u8282\u70B9\uFF0C\u5148\u8C03\u7528 rossy_check_file_conflicts \u786E\u8BA4\u65E0\u70ED\u70B9\u51B2\u7A81\uFF0C\u5E76\u901A\u8FC7 rossy_report_progress \u540C\u6B65\u6700\u65B0 Worktree \u4E0E GitHub PR / CI \u72B6\u6001\u3002
-3. \u9010\u6761\u6838\u5BF9\u9A8C\u6536\u6807\u51C6\u4E0E\u5BA2\u89C2\u8BC1\u636E\uFF0C\u8C03\u7528 rossy_submit_reply \u63D0\u4EA4\u5B8C\u5DE5\u6C47\u62A5\uFF1B\u5982\u6709\u62FF\u4E0D\u51C6\u7684\u7EC6\u8282\u5199\u5165 questionsForOwner\uFF0C\u6D89\u53CA\u9AD8\u98CE\u9669\u5199\u5165 riskFlags\u3002
-4. \u5982\u9700\u62C6\u51FA\u4E0B\u6E38\u5B50\u9879\uFF0C\u52A1\u5FC5\u4F7F\u7528 rossy_create_or_link_subrequest \u5E76\u63D0\u4F9B groundedInEventIds\uFF0C\u82E5\u547D\u4E2D\u76F8\u4F3C\u9879\u4F18\u5148\u5171\u4EAB\u6302\u8F7D\u3002`
+1. \u8BFB\u53D6\u8D44\u6E90 rossy://nodes/${nodeId}/context \u83B7\u53D6\u5B8C\u6574\u4E0A\u4E0B\u6587\u3001\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF08upstreamHandoffArtifacts\uFF09\u3001\u9A8C\u6536\u6807\u51C6\u4E0E\u5F53\u524D threadVersion\uFF1B\u5982\u6709\u53EF\u8BFB\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF0C\u5148\u8C03\u7528 rossy_read_artifact \u9605\u8BFB\u8981\u70B9\u3002
+2. \u82E5\u4EA7\u51FA\u4E86\u7ED9\u4E0B\u6E38\u7684 Markdown \u89C4\u8303\u3001\u63A5\u53E3\u6587\u6863\u6216\u4E91\u6587\u6863\u94FE\u63A5\uFF0C\u8C03\u7528 rossy_publish_artifact\uFF08role="handoff" + logicalKey + summary\uFF09\u4EA4\u4ED8\u7ED9\u4E0B\u6E38\u8282\u70B9\u3002
+3. \u82E5\u4E3A\u7814\u53D1\u8F68\u8282\u70B9\uFF0C\u5148\u8C03\u7528 rossy_check_file_conflicts \u786E\u8BA4\u65E0\u70ED\u70B9\u51B2\u7A81\uFF0C\u5E76\u901A\u8FC7 rossy_report_progress \u540C\u6B65\u6700\u65B0 Worktree \u4E0E GitHub PR / CI \u72B6\u6001\u3002
+4. \u9010\u6761\u6838\u5BF9\u9A8C\u6536\u6807\u51C6\u4E0E\u5BA2\u89C2\u8BC1\u636E\uFF0C\u8C03\u7528 rossy_submit_reply \u63D0\u4EA4\u5B8C\u5DE5\u6C47\u62A5\uFF1B\u5982\u6709\u62FF\u4E0D\u51C6\u7684\u7EC6\u8282\u5199\u5165 questionsForOwner\uFF0C\u6D89\u53CA\u9AD8\u98CE\u9669\u5199\u5165 riskFlags\u3002
+5. \u5982\u9700\u62C6\u51FA\u4E0B\u6E38\u5B50\u9879\uFF0C\u52A1\u5FC5\u4F7F\u7528 rossy_create_or_link_subrequest \u5E76\u63D0\u4F9B groundedInEventIds\uFF0C\u82E5\u547D\u4E2D\u76F8\u4F3C\u9879\u4F18\u5148\u5171\u4EAB\u6302\u8F7D\u3002`
           }
         }
       ]
@@ -747,7 +841,7 @@ async function handleJsonRpcRequest(req, options = {}) {
           },
           serverInfo: {
             name: "rossy-mcp-server",
-            version: "0.2.0"
+            version: "0.4.0"
           }
         }
       };

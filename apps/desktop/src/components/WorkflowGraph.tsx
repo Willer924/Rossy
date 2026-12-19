@@ -596,7 +596,10 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
               <span className="inline-flex min-w-0 max-w-[186px] items-center gap-1.5 rounded-tag bg-pill-doc px-2 py-0.5 text-pill-doc-ink">
                 <FileText className="h-3 w-3 shrink-0 opacity-75" />
                 <span className="truncate">
-                  {workNode.artifactRefs[0]?.title ?? "非研发交付"}
+                  {([...workNode.artifactRefs]
+                    .reverse()
+                    .find((a) => a.status !== "superseded") ?? workNode.artifactRefs[0])?.title ??
+                    "非研发交付"}
                 </span>
               </span>
               <span className="shrink-0 font-mono text-ink-3">

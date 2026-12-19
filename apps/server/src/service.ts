@@ -44,6 +44,7 @@ import {
   type AgentScope,
   type ArtifactProvider,
   type ArtifactRef,
+  type ArtifactRole,
   type AuthenticatedUser,
   type AutonomyLevel,
   type DerivedNodeState,
@@ -987,14 +988,139 @@ export class RossyService {
    * P1 Non-Dev Deliverables: attaches a cloud doc URL or an uploaded file (<= 10MB, safe MIME
    * whitelist) to a node. File bytes live on disk outside SQLite; access is guarded per-node.
    */
+  private normalizeArtifactLogicalKey(raw?: string, fallback?: string): string {
+    const base = (raw?.trim() || fallback?.trim() || "deliverable")
+      .toLowerCase()
+      .replace(/\s+/g, "-")
+      .slice(0, 80);
+    return base || "deliverable";
+  }
+
+  private deriveArtifactSummary(text: string): string {
+    const lines = text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("```") && !/^[-=_]{3,}$/.test(l));
+    const meaningful = lines
+      .map((l) => l.replace(/^#+\s*/, "").replace(/^[-*]\s+/, "").trim())
+      .filter(Boolean);
+    const joined = meaningful.slice(0, 2).join("；");
+    return joined.length > 180 ? `${joined.slice(0, 179)}…` : joined;
+  }
+
+  private isTextReadableArtifact(art: ArtifactRef): boolean {
+    if (art.previewText !== undefined) return true;
+    if (!art.uri.startsWith("/api/v1/artifacts/")) return false;
+    return Boolean(
+      art.mimeType?.startsWith("text/") ||
+        art.mimeType?.includes("json") ||
+        /\.(md|txt|csv|json)$/i.test(art.title),
+    );
+  }
+
+  private formatHandoffArtifactDigest(
+    art: ArtifactRef,
+    sourceNode: { id: string; title: string },
+    viewerMemberId?: string,
+    priorRevisions?: ArtifactRef[],
+  ) {
+    const ackRecord = viewerMemberId ? art.acknowledgedBy?.[viewerMemberId] : undefined;
+    let priorAckVersion: number | null = null;
+    if (viewerMemberId && priorRevisions) {
+      for (const prev of priorRevisions) {
+        const rec = prev.acknowledgedBy?.[viewerMemberId];
+        if (rec && (priorAckVersion === null || rec.version > priorAckVersion)) {
+          priorAckVersion = rec.version;
+        }
+      }
+    }
+    return {
+      artifactId: art.id,
+      sourceNodeId: sourceNode.id,
+      sourceNodeTitle: sourceNode.title,
+      title: art.title,
+      kind: art.kind,
+      role: art.role ?? "handoff",
+      status: art.status ?? "delivered",
+      version: art.version ?? 1,
+      logicalKey: art.logicalKey ?? art.title,
+      provider: art.provider ?? "local",
+      uri: art.uri,
+      summary: art.summary ?? "",
+      uploadedByMemberId: art.uploadedByMemberId ?? null,
+      uploadedByAgentId: art.uploadedByAgentId ?? null,
+      readableViaMcp: this.isTextReadableArtifact(art),
+      acknowledgedByViewer: Boolean(ackRecord),
+      priorAcknowledgedVersion: priorAckVersion,
+      updatedAt: art.updatedAt,
+    };
+  }
+
+  private collectUpstreamHandoffArtifacts(
+    snap: ProjectSnapshot,
+    node: EnrichedWorkNode,
+    viewerMemberId?: string,
+  ) {
+    const nodeById = new Map(snap.nodes.map((n) => [n.id, n]));
+    const out: Array<ReturnType<RossyService["formatHandoffArtifactDigest"]>> = [];
+    for (const depId of node.dependsOn) {
+      const upstream = nodeById.get(depId);
+      if (!upstream) continue;
+      const byKey = new Map<string, ArtifactRef[]>();
+      for (const art of upstream.artifactRefs) {
+        if (art.role === "working_draft" || art.status === "draft") continue;
+        const key = art.logicalKey ?? art.title;
+        const list = byKey.get(key) ?? [];
+        list.push(art);
+        byKey.set(key, list);
+      }
+      for (const [, revisions] of byKey) {
+        const active = revisions.filter((a) => a.status !== "superseded");
+        const latest = (active.length > 0 ? active : revisions).sort(
+          (a, b) => (b.version ?? 1) - (a.version ?? 1) || b.updatedAt.localeCompare(a.updatedAt),
+        )[0];
+        if (!latest) continue;
+        out.push(
+          this.formatHandoffArtifactDigest(
+            latest,
+            { id: upstream.id, title: upstream.title },
+            viewerMemberId,
+            revisions.filter((r) => r.id !== latest.id),
+          ),
+        );
+      }
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  private deriveCleanBlockingNodeTitle(rawBody: string): string {
+    const firstLine =
+      rawBody
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => l.length > 0) ?? rawBody.trim();
+    const stripped = firstLine
+      .replace(/^(?:@[^\s@，,：:、]+[\s，,：:、]*)+/, "")
+      .trim();
+    const candidate = (stripped || firstLine).slice(0, 36).replace(/[，,、；;：:。！？!?\-\s]+$/, "");
+    return candidate || "待处理阻塞请求";
+  }
+
   addNodeArtifact(input: {
     nodeId: string;
-    mode: "link" | "file";
+    mode: "link" | "file" | "markdown" | "text";
     title: string;
     uri?: string;
     fileName?: string;
     mimeType?: string;
     contentBase64?: string;
+    content?: string;
+    role?: ArtifactRole;
+    logicalKey?: string;
+    summary?: string;
+    handoffToMemberIds?: string[];
     uploadedByMemberId: string;
     uploadedByAgentId?: string;
   }): { node: StoredWorkNode; artifact: ArtifactRef } {
@@ -1002,6 +1128,33 @@ export class RossyService {
     if (!node) throw this.httpError(`Node not found: ${input.nodeId}`, 404);
     const now = new Date().toISOString();
     const artifactId = `art_${randomUUID().slice(0, 10)}`;
+    const role: ArtifactRole = input.role ?? "handoff";
+    const summaryClean = input.summary?.trim() ? input.summary.trim().slice(0, 500) : undefined;
+    const projectForWs = this.store.getProject(node.projectId);
+    const wsId = projectForWs?.workspaceId ?? "ws_default";
+    const wsMemberIds = new Set(this.store.listMembers(wsId).map((m) => m.id));
+    const validTargets = Array.isArray(input.handoffToMemberIds)
+      ? Array.from(new Set(input.handoffToMemberIds.filter((id) => wsMemberIds.has(id))))
+      : [];
+
+    const resolveVersionAndSupersede = (
+      existingRefs: ArtifactRef[],
+      logicalKey: string,
+    ): { nextRefs: ArtifactRef[]; nextVersion: number } => {
+      let maxVersion = 0;
+      const nextRefs = existingRefs.map((a) => {
+        const existingKey = this.normalizeArtifactLogicalKey(a.logicalKey, a.title);
+        if (existingKey === logicalKey) {
+          const v = a.version ?? 1;
+          if (v > maxVersion) maxVersion = v;
+          if (a.status !== "superseded") {
+            return { ...a, logicalKey: existingKey, version: v, status: "superseded" as const };
+          }
+        }
+        return a;
+      });
+      return { nextRefs, nextVersion: maxVersion + 1 };
+    };
 
     if (input.mode === "link") {
       const rawUri = (input.uri ?? "").trim();
@@ -1016,19 +1169,27 @@ export class RossyService {
       }
       const provider = this.detectArtifactProvider(rawUri);
       const title = input.title.trim() || parsedUrl.hostname;
+      const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, title);
+      const { nextRefs, nextVersion } = resolveVersionAndSupersede(node.artifactRefs, logicalKey);
       const artifact: ArtifactRef = {
         id: artifactId,
         kind: provider === "figma" ? "design" : "url",
         title,
         uri: rawUri,
         provider,
+        role,
+        status: "delivered",
+        logicalKey,
+        version: nextVersion,
+        ...(summaryClean ? { summary: summaryClean } : {}),
+        ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
         uploadedByMemberId: input.uploadedByMemberId,
         ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
         updatedAt: now,
       };
       const updated: StoredWorkNode = {
         ...node,
-        artifactRefs: [...node.artifactRefs, artifact],
+        artifactRefs: [...nextRefs, artifact],
         updatedAt: now,
       };
       this.store.upsertNode(updated);
@@ -1040,7 +1201,7 @@ export class RossyService {
       return { node: updated, artifact };
     }
 
-    // Uploaded binary / text deliverable (strict whitelist; HTML/SVG/JS forbidden against XSS)
+    // Uploaded binary / text / markdown deliverable (strict whitelist; HTML/SVG/JS forbidden against XSS)
     const ALLOWED_EXT_MIME: Record<string, string> = {
       ".md": "text/markdown; charset=utf-8",
       ".txt": "text/plain; charset=utf-8",
@@ -1052,7 +1213,18 @@ export class RossyService {
       ".webp": "image/webp",
       ".pdf": "application/pdf",
     };
-    const rawName = (input.fileName ?? input.title ?? "deliverable.txt").trim();
+
+    let rawName = (input.fileName ?? input.title ?? "").trim();
+    if (input.mode === "markdown") {
+      if (!rawName) rawName = "handoff.md";
+      if (!/\.(md|txt|json|csv)$/i.test(rawName)) rawName = `${rawName}.md`;
+    } else if (input.mode === "text") {
+      if (!rawName) rawName = "handoff.txt";
+      if (!/\.(md|txt|json|csv)$/i.test(rawName)) rawName = `${rawName}.txt`;
+    } else if (!rawName) {
+      rawName = "deliverable.txt";
+    }
+
     const safeFileName = rawName.replace(/[/\\?%*:|"<>]/g, "_").slice(0, 120) || "deliverable.txt";
     const dotIdx = safeFileName.lastIndexOf(".");
     const ext = dotIdx >= 0 ? safeFileName.slice(dotIdx).toLowerCase() : "";
@@ -1063,37 +1235,63 @@ export class RossyService {
         400,
       );
     }
-    const base64 = (input.contentBase64 ?? "").trim();
-    if (!base64) {
-      throw this.httpError("文件内容不能为空", 400);
+
+    let buffer: Buffer;
+    if (input.mode === "markdown" || input.mode === "text") {
+      const textBody = input.content ?? "";
+      if (!textBody.trim()) {
+        throw this.httpError("文档正文不能为空", 400);
+      }
+      buffer = Buffer.from(textBody, "utf8");
+    } else {
+      const base64 = (input.contentBase64 ?? "").trim();
+      if (!base64) {
+        throw this.httpError("文件内容不能为空", 400);
+      }
+      buffer = Buffer.from(base64, "base64");
     }
-    const buffer = Buffer.from(base64, "base64");
+
     const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
     if (buffer.length === 0 || buffer.length > MAX_ARTIFACT_BYTES) {
       throw this.httpError("单个交付物文件需小于 10 MB", 413);
     }
 
     let previewText: string | undefined;
+    let derivedSummary: string | undefined = summaryClean;
     if (ext === ".md" || ext === ".txt" || ext === ".csv" || ext === ".json") {
-      previewText = buffer.toString("utf8").slice(0, 16000);
+      const utf8 = buffer.toString("utf8");
+      previewText = utf8.slice(0, 16000);
+      if (!derivedSummary) {
+        const autoSum = this.deriveArtifactSummary(utf8);
+        if (autoSum) derivedSummary = autoSum;
+      }
     }
+
+    const title = input.title.trim() || safeFileName;
+    const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, safeFileName);
+    const { nextRefs, nextVersion } = resolveVersionAndSupersede(node.artifactRefs, logicalKey);
 
     const artifact: ArtifactRef = {
       id: artifactId,
       kind: this.inferArtifactKindFromExt(ext, "local"),
-      title: input.title.trim() || safeFileName,
+      title,
       uri: `/api/v1/artifacts/${artifactId}/content`,
       mimeType: canonicalMime,
       sizeBytes: buffer.length,
       provider: "local",
+      role,
+      status: "delivered",
+      logicalKey,
+      version: nextVersion,
+      ...(derivedSummary ? { summary: derivedSummary } : {}),
+      ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
       uploadedByMemberId: input.uploadedByMemberId,
       ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
       ...(previewText !== undefined ? { previewText } : {}),
       updatedAt: now,
     };
 
-    const projectForQuota = this.store.getProject(node.projectId);
-    this.enforceUploadQuota(projectForQuota?.workspaceId ?? "ws_default", buffer.length);
+    this.enforceUploadQuota(wsId, buffer.length);
 
     const updated = this.store.transaction(() => {
       this.store.saveArtifactBlob(
@@ -1112,7 +1310,7 @@ export class RossyService {
       );
       const nextNode: StoredWorkNode = {
         ...node,
-        artifactRefs: [...node.artifactRefs, artifact],
+        artifactRefs: [...nextRefs, artifact],
         updatedAt: now,
       };
       this.store.upsertNode(nextNode);
@@ -1125,6 +1323,145 @@ export class RossyService {
       data: { reason: "artifact.added", nodeId: node.id, artifactId },
     });
     return { node: updated, artifact };
+  }
+
+  acknowledgeNodeArtifact(
+    auth: AgentAuthContext,
+    nodeId: string,
+    artifactId: string,
+  ): { node: StoredWorkNode; artifact: ArtifactRef } {
+    this.assertCanAccessNode(auth, nodeId);
+    const node = this.store.getNode(nodeId);
+    if (!node) throw this.httpError(`Node not found: ${nodeId}`, 404);
+    const target = node.artifactRefs.find((a) => a.id === artifactId);
+    if (!target) throw this.httpError(`Artifact not found: ${artifactId}`, 404);
+    const now = new Date().toISOString();
+    let updatedArtifact: ArtifactRef = target;
+    const nextRefs = node.artifactRefs.map((a) => {
+      if (a.id !== artifactId) return a;
+      updatedArtifact = {
+        ...a,
+        acknowledgedBy: {
+          ...(a.acknowledgedBy ?? {}),
+          [auth.memberId]: {
+            version: a.version ?? 1,
+            acknowledgedAt: now,
+          },
+        },
+      };
+      return updatedArtifact;
+    });
+    const updatedNode: StoredWorkNode = {
+      ...node,
+      artifactRefs: nextRefs,
+      updatedAt: now,
+    };
+    this.store.upsertNode(updatedNode);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: { reason: "artifact.acknowledged", nodeId: node.id, artifactId, memberId: auth.memberId },
+    });
+    return { node: updatedNode, artifact: updatedArtifact };
+  }
+
+  readArtifactForMcp(
+    auth: AgentAuthContext,
+    input: { artifactId: string; offsetChars?: number; maxChars?: number },
+  ) {
+    const artifactId = input.artifactId.trim();
+    if (!artifactId) throw this.httpError("缺少 artifactId", 400);
+
+    // Locate artifact strictly within caller's workspace & verify node visibility (multi-tenant + group_only safe).
+    const viewerWsId = this.resolveWorkspaceIdForMember(auth.memberId);
+    const projects = this.store.listProjectsForWorkspace(viewerWsId);
+    let foundNode: StoredWorkNode | null = null;
+    let foundRef: ArtifactRef | null = null;
+    for (const p of projects) {
+      for (const n of this.store.listNodes(p.id)) {
+        const hit = n.artifactRefs.find((a) => a.id === artifactId);
+        if (hit) {
+          foundNode = n;
+          foundRef = hit;
+          break;
+        }
+      }
+      if (foundRef) break;
+    }
+    if (!foundNode || !foundRef) {
+      throw this.httpError(`Artifact not found: ${artifactId}`, 404);
+    }
+    this.assertCanAccessNode(auth, foundNode.id);
+
+    const offsetChars = Math.max(0, Math.floor(Number(input.offsetChars ?? 0) || 0));
+    const maxChars = Math.max(256, Math.min(32000, Math.floor(Number(input.maxChars ?? 16000) || 16000)));
+    const baseMeta = {
+      artifactId: foundRef.id,
+      nodeId: foundNode.id,
+      nodeTitle: foundNode.title,
+      projectId: foundNode.projectId,
+      title: foundRef.title,
+      kind: foundRef.kind,
+      role: foundRef.role ?? "handoff",
+      status: foundRef.status ?? "delivered",
+      version: foundRef.version ?? 1,
+      logicalKey: foundRef.logicalKey ?? foundRef.title,
+      provider: foundRef.provider ?? "local",
+      uri: foundRef.uri,
+      mimeType: foundRef.mimeType ?? null,
+      sizeBytes: foundRef.sizeBytes ?? null,
+      summary: foundRef.summary ?? "",
+      uploadedByMemberId: foundRef.uploadedByMemberId ?? null,
+      uploadedByAgentId: foundRef.uploadedByAgentId ?? null,
+      updatedAt: foundRef.updatedAt,
+    };
+
+    const blob = this.store.getArtifactBlob(artifactId);
+    if (blob) {
+      if (this.isTextReadableArtifact(foundRef)) {
+        const fullText = blob.buffer.toString("utf8");
+        const slice = fullText.slice(offsetChars, offsetChars + maxChars);
+        const nextOffset = offsetChars + slice.length;
+        return {
+          ...baseMeta,
+          readable: true,
+          totalChars: fullText.length,
+          offsetChars,
+          returnedChars: slice.length,
+          hasMore: nextOffset < fullText.length,
+          nextOffsetChars: nextOffset < fullText.length ? nextOffset : null,
+          content: slice,
+        };
+      }
+      return {
+        ...baseMeta,
+        readable: false,
+        content: null,
+        note: "该交付物为二进制文件（图片或 PDF），请结合 summary 摘要理解，或提示成员在 Rossy 界面预览。",
+      };
+    }
+
+    if (foundRef.previewText !== undefined) {
+      const slice = foundRef.previewText.slice(offsetChars, offsetChars + maxChars);
+      const nextOffset = offsetChars + slice.length;
+      return {
+        ...baseMeta,
+        readable: true,
+        totalChars: foundRef.previewText.length,
+        offsetChars,
+        returnedChars: slice.length,
+        hasMore: nextOffset < foundRef.previewText.length,
+        nextOffsetChars: nextOffset < foundRef.previewText.length ? nextOffset : null,
+        content: slice,
+      };
+    }
+
+    return {
+      ...baseMeta,
+      readable: false,
+      content: null,
+      note: "该交付物为外部云文档链接，请结合 summary 摘要理解；如需查看全文可提示成员直接打开 uri。",
+    };
   }
 
   removeNodeArtifact(nodeId: string, artifactId: string): StoredWorkNode {
@@ -3673,6 +4010,23 @@ export class RossyService {
       const el = this.store.getElicitation(args.elicitationId);
       if (el) pushNode(el.nodeId);
     }
+    if (typeof args.artifactId === "string" && args.artifactId.trim()) {
+      const targetArtId = args.artifactId.trim();
+      const blob = this.store.getArtifactBlob(targetArtId);
+      if (blob) {
+        pushNode(blob.meta.nodeId);
+      } else {
+        const viewerWsId = this.resolveWorkspaceIdForMember(auth.memberId);
+        for (const p of this.store.listProjectsForWorkspace(viewerWsId)) {
+          for (const n of this.store.listNodes(p.id)) {
+            if (n.artifactRefs.some((a) => a.id === targetArtId)) {
+              pushNode(n.id);
+              break;
+            }
+          }
+        }
+      }
+    }
     const explicitProjectId =
       typeof args.projectId === "string" && args.projectId ? args.projectId : undefined;
     const projectIds = new Set(derived.map((d) => d.projectId));
@@ -3828,6 +4182,7 @@ export class RossyService {
             sharedParents: getAllParentIds(n),
           })),
           upstream: upstream.map((n) => ({ id: n.id, title: n.title, status: n.derivedState.status })),
+          upstreamHandoffArtifacts: this.collectUpstreamHandoffArtifacts(snap, node, auth.memberId),
           downstream: downstream.map((n) => ({ id: n.id, title: n.title, status: n.derivedState.status })),
           worktrees,
           conflicts,
@@ -4083,6 +4438,7 @@ export class RossyService {
               ? items.slice(-15)
               : items;
 
+        const focusNode = nodeId ? snap.nodes.find((n) => n.id === nodeId) : undefined;
         return {
           projectId,
           detailLevel,
@@ -4090,6 +4446,24 @@ export class RossyService {
           members: snap.members,
           openElicitations: snap.elicitations.filter((e) => e.status === "open"),
           items: trimmedItems,
+          ...(focusNode
+            ? {
+                nodeArtifacts: focusNode.artifactRefs
+                  .filter((a) => a.status !== "superseded")
+                  .map((a) =>
+                    this.formatHandoffArtifactDigest(
+                      a,
+                      { id: focusNode.id, title: focusNode.title },
+                      auth.memberId,
+                    ),
+                  ),
+                upstreamHandoffArtifacts: this.collectUpstreamHandoffArtifacts(
+                  snap,
+                  focusNode,
+                  auth.memberId,
+                ),
+              }
+            : {}),
         };
       }
 
@@ -4418,6 +4792,66 @@ export class RossyService {
         });
       }
 
+      case "rossy_publish_artifact": {
+        const nodeId = String(args.nodeId ?? "").trim();
+        if (!nodeId) throw this.httpError("缺少 nodeId", 400);
+        this.assertCanAccessNode(auth, nodeId);
+        const rawMode = String(args.mode ?? "markdown");
+        const mode: "link" | "file" | "markdown" | "text" =
+          rawMode === "link" || rawMode === "file" || rawMode === "text" ? rawMode : "markdown";
+        const role: ArtifactRole | undefined =
+          args.role === "handoff" || args.role === "reference" || args.role === "working_draft"
+            ? args.role
+            : "handoff";
+        const res = this.addNodeArtifact({
+          nodeId,
+          mode,
+          title: String(args.title ?? ""),
+          ...(typeof args.uri === "string" ? { uri: args.uri } : {}),
+          ...(typeof args.fileName === "string" ? { fileName: args.fileName } : {}),
+          ...(typeof args.content === "string" ? { content: args.content } : {}),
+          ...(typeof args.contentBase64 === "string" ? { contentBase64: args.contentBase64 } : {}),
+          role,
+          ...(typeof args.logicalKey === "string" ? { logicalKey: args.logicalKey } : {}),
+          ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(Array.isArray(args.handoffToMemberIds)
+            ? { handoffToMemberIds: args.handoffToMemberIds.map(String) }
+            : {}),
+          uploadedByMemberId: auth.memberId,
+          ...(auth.agentId ? { uploadedByAgentId: auth.agentId } : {}),
+        });
+        const downstreamNodes = this.store
+          .listNodes(res.node.projectId)
+          .filter((n) => n.dependsOn.includes(res.node.id));
+        return {
+          status: "delivered",
+          artifact: {
+            id: res.artifact.id,
+            title: res.artifact.title,
+            role: res.artifact.role ?? "handoff",
+            version: res.artifact.version ?? 1,
+            logicalKey: res.artifact.logicalKey ?? res.artifact.title,
+            uri: res.artifact.uri,
+            summary: res.artifact.summary ?? "",
+            sizeBytes: res.artifact.sizeBytes ?? null,
+            updatedAt: res.artifact.updatedAt,
+          },
+          downstreamNodeIds: downstreamNodes.map((n) => n.id),
+          hint:
+            downstreamNodes.length > 0
+              ? `文档已交接至 ${downstreamNodes.length} 个下游节点，下游成员与个人 Agent 可直接读取。`
+              : "文档已挂载到当前节点；后续依赖此节点的下游任务会自动收到该交接文档。",
+        };
+      }
+
+      case "rossy_read_artifact": {
+        return this.readArtifactForMcp(auth, {
+          artifactId: String(args.artifactId ?? ""),
+          ...(typeof args.offsetChars === "number" ? { offsetChars: args.offsetChars } : {}),
+          ...(typeof args.maxChars === "number" ? { maxChars: args.maxChars } : {}),
+        });
+      }
+
       default:
         throw new Error(`Unknown MCP tool: ${toolName}`);
     }
@@ -4440,7 +4874,7 @@ export class RossyService {
             resources: { subscribe: true, listChanged: false },
             prompts: { listChanged: false },
           },
-          serverInfo: { name: "rossy-sync-mcp", version: "0.2.0" },
+          serverInfo: { name: "rossy-sync-mcp", version: "0.4.0" },
         },
       };
     }
@@ -6159,7 +6593,7 @@ export class RossyService {
     const perOpConfidence: number[] = [];
 
     const firstLine = reqItem.body.split("\n")[0]?.trim() || reqItem.body.trim();
-    const cleanTitle = firstLine.slice(0, 40) || "待处理阻塞请求";
+    const cleanTitle = this.deriveCleanBlockingNodeTitle(reqItem.body);
 
     if (bestMatch && bestMatch.score >= REQUEST_MATCH_THRESHOLD) {
       const wouldCycle = wouldCreateDependencyCycle(allNodes, node.id, [
@@ -6584,6 +7018,8 @@ export class RossyService {
       parentId: string | null;
       dependsOn: string[];
       relatedTo: string[];
+      artifacts: Array<ReturnType<RossyService["formatHandoffArtifactDigest"]>>;
+      upstreamHandoffArtifacts: Array<ReturnType<RossyService["formatHandoffArtifactDigest"]>>;
     }>;
     truncated: boolean;
     guidance: string;
@@ -6651,6 +7087,12 @@ export class RossyService {
         parentId: n.parentId ?? null,
         dependsOn: n.dependsOn.filter((id) => visibleIds.has(id)),
         relatedTo: (n.relatedTo ?? []).filter((id) => visibleIds.has(id)),
+        artifacts: n.artifactRefs
+          .filter((a) => a.status !== "superseded")
+          .map((a) =>
+            this.formatHandoffArtifactDigest(a, { id: n.id, title: n.title }, auth.memberId),
+          ),
+        upstreamHandoffArtifacts: this.collectUpstreamHandoffArtifacts(snap, n, auth.memberId),
       })),
       truncated,
       guidance: "节点 = 可独立验收或需跨人交接的交付物；不确定是否阻塞时用 related。",

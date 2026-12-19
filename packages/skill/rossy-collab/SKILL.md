@@ -3,9 +3,9 @@ name: rossy-collab
 description: Collaborate on shared team projects through Rossy across heterogeneous agents (Codex, Antigravity, WorkBuddy, OpenClaw, LangGraph). Use when reading team comments/requests, silently voting on request ownership, creating or shared-linking grounded sub-requests, reporting live progress/worktrees/GitHub PR status, or submitting member-reviewed replies and follow-up requests.
 ---
 
-# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.3）
+# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.4）
 
-当你挂载了 `rossy-mcp-server`（15 个意图级工具 + 4 类资源 + 4 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+当你挂载了 `rossy-mcp-server`（17 个意图级工具 + 4 类资源 + 4 个原生 Prompt）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
 
 ## 1. 先读聚合资源与多维检索，不浪费上下文
 - 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
@@ -55,3 +55,13 @@ description: Collaborate on shared team projects through Rossy across heterogene
 4. 给别人填写 `suggestedOwnerMemberIds` 时，对方会收到待认领邀请，不会被直接强塞为负责人。
 5. 提案被拒绝或降级后，阅读返回的 `hint` 调整，不要原样重复提交；同一件事一小时内最多提一次。
 6. 如果只是需要别人先完成某件事，优先发一条阻塞请求（`rossy_submit_request`，`blocking: true`），Rossy 会自动在图上连线；只有在需要一次规划多个节点或整理全局依赖时才使用 `rossy_propose_graph_changes`。
+
+## 7. 文档交接协议（AI 文档自动交付与上游直读）
+- **开工前先读上游交接文档**：
+  - 调用 `rossy_get_graph_context`、`rossy_read_feed(nodeId=...)` 或读取 `rossy://nodes/{nodeId}/context` 时，检查返回里的 `upstreamHandoffArtifacts`（来自所有前置依赖节点的最新交接文档）。
+  - 凡是 `readableViaMcp: true` 的文档（如上游 AI 写的 Markdown 规范、接口契约、CSV、JSON），直接调用 `rossy_read_artifact(artifactId)` 读完正文后再开始编码或撰写，不要凭猜测对接。
+- **完工时主动交付交接文档**：
+  - 当你撰写了 PRD、接口契约、错误码规范、设计说明或验收清单等需要下游承接的文档时，调用 `rossy_publish_artifact` 挂载到当前节点：
+    - AI 生成的 Markdown/文本优先用 `mode: "markdown"` 直接传 `content` 正文（支持跨端在线预览与下游 Agent 直读）；
+    - 公司飞书 / Notion / Figma 等外部链接用 `mode: "link"` 传 `uri`，并**务必填写 `summary`**（2–4 句关键结论），方便无飞书登录态的下游 Agent 也能对齐核心约定；
+    - 修订同一份文档时复用相同的 `logicalKey`（如 `login-error-codes.md`），Rossy 会自动递增版本号（`v1 -> v2`）并通知下游成员。

@@ -1312,7 +1312,7 @@ export function createRossyHttpServer(
         return;
       }
 
-      // ---- Node Artifacts (Non-Dev Deliverables & Cloud Docs) ----
+      // ---- Node Artifacts (Non-Dev Deliverables, AI Handoff Docs & Cloud Links) ----
       const addArtifactMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts$/.exec(path);
       if (method === "POST" && addArtifactMatch) {
         const auth = resolveAuth(req, service);
@@ -1320,10 +1320,16 @@ export function createRossyHttpServer(
         service.assertCanAccessNode(auth, nodeId);
         // Allow up to 15 MB JSON body ONLY for base64 file uploads (10 MB raw limit enforced inside).
         const body = await readJsonBody(req, 15 * 1024 * 1024);
-        const mode = body.mode === "file" ? "file" : "link";
+        const rawMode = String(body.mode ?? "link");
+        const mode: "link" | "file" | "markdown" | "text" =
+          rawMode === "file" || rawMode === "markdown" || rawMode === "text" ? rawMode : "link";
         const uploadedByAgentId =
           typeof body.uploadedByAgentId === "string" || auth.principalKind === "agent_token"
             ? service.resolveActingAgentId(auth, body.uploadedByAgentId)
+            : undefined;
+        const role =
+          body.role === "handoff" || body.role === "reference" || body.role === "working_draft"
+            ? body.role
             : undefined;
         const result = service.addNodeArtifact({
           nodeId,
@@ -1333,10 +1339,27 @@ export function createRossyHttpServer(
           ...(typeof body.fileName === "string" ? { fileName: body.fileName } : {}),
           ...(typeof body.mimeType === "string" ? { mimeType: body.mimeType } : {}),
           ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+          ...(typeof body.content === "string" ? { content: body.content } : {}),
+          ...(role ? { role } : {}),
+          ...(typeof body.logicalKey === "string" ? { logicalKey: body.logicalKey } : {}),
+          ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          ...(Array.isArray(body.handoffToMemberIds)
+            ? { handoffToMemberIds: body.handoffToMemberIds.map(String) }
+            : {}),
           uploadedByMemberId: effectiveActorMemberId(auth, service, body.uploadedByMemberId),
           ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
         });
         reply(201, result);
+        return;
+      }
+
+      const ackArtifactMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts\/([^/]+)\/ack$/.exec(path);
+      if (method === "POST" && ackArtifactMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(ackArtifactMatch[1]!);
+        const artifactId = decodeURIComponent(ackArtifactMatch[2]!);
+        const result = service.acknowledgeNodeArtifact(auth, nodeId, artifactId);
+        reply(200, result);
         return;
       }
 
@@ -1356,13 +1379,14 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service, { queryToken: url.searchParams.get("token") });
         const artifactId = decodeURIComponent(getArtifactMatch[1]!);
         const { buffer, mimeType, fileName } = service.readArtifactContent(auth, artifactId);
+        const disposition = url.searchParams.get("download") === "1" ? "attachment" : "inline";
         res.statusCode = 200;
         res.setHeader("content-type", mimeType);
         res.setHeader("x-content-type-options", "nosniff");
         res.setHeader("cache-control", "private, max-age=60");
         res.setHeader(
           "content-disposition",
-          `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          `${disposition}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
         );
         res.end(buffer);
         return;

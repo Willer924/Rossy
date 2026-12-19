@@ -64,7 +64,7 @@ function buildPromptMessages(
           role: "user",
           content: {
             type: "text",
-            text: `请为节点 ${nodeId} 执行 Rossy 完工与接力流程：\n1. 读取资源 rossy://nodes/${nodeId}/context 获取完整上下文、验收标准与当前 threadVersion。\n2. 若为研发轨节点，先调用 rossy_check_file_conflicts 确认无热点冲突，并通过 rossy_report_progress 同步最新 Worktree 与 GitHub PR / CI 状态。\n3. 逐条核对验收标准与客观证据，调用 rossy_submit_reply 提交完工汇报；如有拿不准的细节写入 questionsForOwner，涉及高风险写入 riskFlags。\n4. 如需拆出下游子项，务必使用 rossy_create_or_link_subrequest 并提供 groundedInEventIds，若命中相似项优先共享挂载。`,
+            text: `请为节点 ${nodeId} 执行 Rossy 完工与接力流程：\n1. 读取资源 rossy://nodes/${nodeId}/context 获取完整上下文、上游交接文档（upstreamHandoffArtifacts）、验收标准与当前 threadVersion；如有可读上游交接文档，先调用 rossy_read_artifact 阅读要点。\n2. 若产出了给下游的 Markdown 规范、接口文档或云文档链接，调用 rossy_publish_artifact（role="handoff" + logicalKey + summary）交付给下游节点。\n3. 若为研发轨节点，先调用 rossy_check_file_conflicts 确认无热点冲突，并通过 rossy_report_progress 同步最新 Worktree 与 GitHub PR / CI 状态。\n4. 逐条核对验收标准与客观证据，调用 rossy_submit_reply 提交完工汇报；如有拿不准的细节写入 questionsForOwner，涉及高风险写入 riskFlags。\n5. 如需拆出下游子项，务必使用 rossy_create_or_link_subrequest 并提供 groundedInEventIds，若命中相似项优先共享挂载。`,
           },
         },
       ],
@@ -147,7 +147,7 @@ export async function handleJsonRpcRequest(
           },
           serverInfo: {
             name: "rossy-mcp-server",
-            version: "0.2.0",
+            version: "0.4.0",
           },
         },
       };

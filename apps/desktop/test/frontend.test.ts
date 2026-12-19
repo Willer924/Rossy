@@ -13,6 +13,11 @@ import {
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
 import { isLocalServerUrl } from "../src/authStorage.ts";
+import {
+  buildAgentReadArtifactPrompt,
+  selectLatestActiveArtifacts,
+  selectUpstreamHandoffArtifacts,
+} from "../src/utils/handoff.ts";
 import { getDesktopDeviceLabel } from "../src/utils/platform.ts";
 import {
   isChangeSetActionableForMember,
@@ -683,4 +688,79 @@ test("isLocalServerUrl and getDesktopDeviceLabel distinguish local vs remote clo
   assert.equal(isLocalServerUrl("http://203.0.113.10:4310"), false);
   assert.equal(getDesktopDeviceLabel(false), "Rossy Web Companion");
   assert.match(getDesktopDeviceLabel(true), /^Rossy Desktop \((macOS|Windows|Linux)\)$/);
+});
+
+test("selectUpstreamHandoffArtifacts aggregates versioned handoffs, ack states, and update flags", () => {
+  const upstreamNode = makeNode({
+    id: "n_spec",
+    title: "确认登录错误码规范",
+    ownerMemberIds: ["m_liu"],
+    artifactRefs: [
+      {
+        id: "art_v1",
+        kind: "doc",
+        title: "登录错误码规范.md",
+        uri: "/api/v1/artifacts/art_v1/content",
+        role: "handoff",
+        status: "superseded",
+        logicalKey: "login-errors.md",
+        version: 1,
+        summary: "初版规范",
+        acknowledgedBy: {
+          m_willer: { version: 1, acknowledgedAt: "2026-12-19T01:00:00Z" },
+        },
+        updatedAt: "2026-12-19T01:00:00Z",
+      },
+      {
+        id: "art_v2",
+        kind: "doc",
+        title: "登录错误码规范.md",
+        uri: "/api/v1/artifacts/art_v2/content",
+        role: "handoff",
+        status: "delivered",
+        logicalKey: "login-errors.md",
+        version: 2,
+        summary: "统一返回 INVALID_CREDENTIALS",
+        updatedAt: "2026-12-19T02:00:00Z",
+      },
+      {
+        id: "art_draft",
+        kind: "doc",
+        title: "内部草稿.md",
+        uri: "/api/v1/artifacts/art_draft/content",
+        role: "working_draft",
+        status: "draft",
+        logicalKey: "internal.md",
+        version: 1,
+        updatedAt: "2026-12-19T02:05:00Z",
+      },
+    ],
+  });
+  const downstreamNode = makeNode({
+    id: "n_impl",
+    title: "联调登录接口",
+    dependsOn: ["n_spec"],
+    ownerMemberIds: ["m_willer"],
+  });
+  const snapshot = makeSnapshot([upstreamNode, downstreamNode]);
+
+  const active = selectLatestActiveArtifacts(upstreamNode.artifactRefs);
+  assert.equal(active.length, 2);
+  assert.equal(active.find((a) => a.logicalKey === "login-errors.md")?.id, "art_v2");
+
+  const handoffs = selectUpstreamHandoffArtifacts(snapshot, downstreamNode, "m_willer");
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0]?.artifact.id, "art_v2");
+  assert.equal(handoffs[0]?.version, 2);
+  assert.equal(handoffs[0]?.acknowledgedByMe, false);
+  assert.equal(handoffs[0]?.priorAckVersion, 1);
+  assert.equal(handoffs[0]?.hasNewerVersionSinceAck, true);
+
+  const prompt = buildAgentReadArtifactPrompt({
+    sourceNodeTitle: upstreamNode.title,
+    targetNodeTitle: downstreamNode.title,
+    artifact: handoffs[0]!.artifact,
+  });
+  assert.match(prompt, /rossy_read_artifact\(artifactId="art_v2"\)/);
+  assert.match(prompt, /v2/);
 });

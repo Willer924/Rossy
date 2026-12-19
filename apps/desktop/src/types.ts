@@ -134,6 +134,15 @@ export type ArtifactProvider =
   | "local"
   | "web";
 
+export type ArtifactRole = "handoff" | "reference" | "working_draft";
+
+export type ArtifactStatus = "draft" | "delivered" | "superseded";
+
+export interface ArtifactAckRecord {
+  version: number;
+  acknowledgedAt: string;
+}
+
 export interface ArtifactRef {
   id: string;
   kind: string;
@@ -142,6 +151,13 @@ export interface ArtifactRef {
   mimeType?: string;
   sizeBytes?: number;
   provider?: ArtifactProvider;
+  role?: ArtifactRole;
+  status?: ArtifactStatus;
+  logicalKey?: string;
+  version?: number;
+  summary?: string;
+  handoffToMemberIds?: string[];
+  acknowledgedBy?: Record<string, ArtifactAckRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   previewText?: string;

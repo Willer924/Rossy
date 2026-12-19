@@ -1,6 +1,10 @@
 import {
+  ArrowDownToLine,
+  Bot,
+  Check,
   ExternalLink,
   Eye,
+  FilePlus2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
@@ -9,9 +13,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { nativeBridge, rossyApi } from "../api";
 import type { ArtifactProvider, ArtifactRef, EnrichedWorkNode } from "../types";
+import { copyTextToClipboard } from "../utils/clipboard";
+import {
+  buildAgentReadArtifactPrompt,
+  selectLatestActiveArtifacts,
+  type UpstreamHandoffEntry,
+} from "../utils/handoff";
 import { ConfirmDialog } from "./ui/Dialog";
 
 const PROVIDER_LABELS: Record<ArtifactProvider, string> = {
@@ -20,7 +30,7 @@ const PROVIDER_LABELS: Record<ArtifactProvider, string> = {
   gdocs: "Google Docs",
   figma: "Figma",
   yuque: "语雀",
-  local: "附件",
+  local: "文档",
   web: "文档链接",
 };
 
@@ -111,51 +121,214 @@ function canPreviewInline(art: ArtifactRef): boolean {
   );
 }
 
-function MarkdownPreview({ text }: { text: string }) {
+function iconForArtifact(art: ArtifactRef) {
+  if (isCsvArtifact(art) || art.kind === "sheet") {
+    return <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
+  }
+  if (isImageArtifact(art)) {
+    return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
+  }
+  if (isExternalLink(art)) {
+    return <Link2 className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
+  }
+  return <FileText className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
+}
+
+async function triggerArtifactDownload(art: ArtifactRef, onToast: (msg: string) => void) {
+  try {
+    if (isServerContentUri(art)) {
+      const { blob } = await rossyApi.fetchArtifactBlob(art.uri);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = art.title || "deliverable.md";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onToast(`已下载 ${art.title}`);
+      return;
+    }
+    if (art.previewText !== undefined) {
+      const blob = new Blob([art.previewText], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = art.title.endsWith(".md") ? art.title : `${art.title}.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onToast(`已下载 ${art.title}`);
+    }
+  } catch (err) {
+    onToast(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return (
+        <code
+          key={i}
+          className="rounded-tag bg-sunken px-1 py-0.5 font-mono text-caption text-ink"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      return (
+        <strong key={i} className="font-semibold text-ink">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
+
+function parseTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((c) => c.trim());
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const cells = parseTableCells(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+export function MarkdownPreview({ text }: { text: string }) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: Array<
+    | { type: "code"; lang: string; content: string }
+    | { type: "table"; header: string[]; rows: string[][] }
+    | { type: "line"; text: string }
+  > = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      const lang = trimmed.slice(3).trim();
+      const buf: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i]!.trim().startsWith("```")) {
+        buf.push(lines[i]!);
+        i += 1;
+      }
+      blocks.push({ type: "code", lang, content: buf.join("\n") });
+      continue;
+    }
+
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparatorLine(lines[i + 1]!)
+    ) {
+      const header = parseTableCells(line);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i]!.trim().includes("|") && lines[i]!.trim().length > 0) {
+        rows.push(parseTableCells(lines[i]!));
+        i += 1;
+      }
+      i -= 1;
+      blocks.push({ type: "table", header, rows });
+      continue;
+    }
+
+    blocks.push({ type: "line", text: line });
+  }
+
   return (
     <div className="space-y-1.5 text-body text-ink">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
+      {blocks.map((block, idx) => {
+        if (block.type === "code") {
+          return (
+            <pre
+              key={idx}
+              className="overflow-x-auto rounded-tag border border-rule bg-sunken p-2.5 font-mono text-caption text-ink"
+            >
+              <code>{block.content}</code>
+            </pre>
+          );
+        }
+        if (block.type === "table") {
+          return (
+            <div key={idx} className="overflow-x-auto rounded-tag border border-rule bg-surface">
+              <table className="w-full border-collapse text-left text-caption">
+                <thead className="bg-sunken">
+                  <tr>
+                    {block.header.map((col, ci) => (
+                      <th
+                        key={ci}
+                        className="whitespace-nowrap border-b border-rule px-2.5 py-1.5 font-semibold text-ink"
+                      >
+                        {renderInlineMarkdown(col)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-rule">
+                  {block.rows.map((r, ri) => (
+                    <tr key={ri} className="hover:bg-paper">
+                      {block.header.map((_, ci) => (
+                        <td key={ci} className="px-2.5 py-1.5 text-ink-2">
+                          {renderInlineMarkdown(r[ci] ?? "")}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        const trimmed = block.text.trim();
         if (!trimmed) return <div key={idx} className="h-1" />;
         if (trimmed.startsWith("### ")) {
           return (
             <div key={idx} className="pt-1 text-body font-semibold text-ink">
-              {trimmed.slice(4)}
+              {renderInlineMarkdown(trimmed.slice(4))}
             </div>
           );
         }
         if (trimmed.startsWith("## ")) {
           return (
             <div key={idx} className="pt-1.5 text-section font-semibold text-ink">
-              {trimmed.slice(3)}
+              {renderInlineMarkdown(trimmed.slice(3))}
             </div>
           );
         }
         if (trimmed.startsWith("# ")) {
           return (
             <div key={idx} className="text-section font-semibold text-ink">
-              {trimmed.slice(2)}
+              {renderInlineMarkdown(trimmed.slice(2))}
             </div>
           );
         }
         if (trimmed.startsWith("> ")) {
           return (
             <div key={idx} className="rounded-tag bg-sunken px-2.5 py-1.5 text-caption text-ink-2">
-              {trimmed.slice(2)}
+              {renderInlineMarkdown(trimmed.slice(2))}
             </div>
           );
         }
         if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
           return (
             <div key={idx} className="pl-2 text-body text-ink-2">
-              {trimmed}
+              {renderInlineMarkdown(trimmed)}
             </div>
           );
         }
         return (
           <p key={idx} className="whitespace-pre-wrap text-body text-ink-2">
-            {line}
+            {renderInlineMarkdown(block.text)}
           </p>
         );
       })}
@@ -200,45 +373,15 @@ function CsvTablePreview({ text }: { text: string }) {
   );
 }
 
-export function NodeArtifactsSection({
-  node,
-  currentMemberId,
-  memberName,
-  onRefresh,
-  onToast,
-}: {
-  node: EnrichedWorkNode;
-  currentMemberId: string;
-  memberName: (id: string) => string;
-  onRefresh: () => void;
-  onToast: (msg: string) => void;
-}) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [composerMode, setComposerMode] = useState<"closed" | "link">("closed");
-  const [linkTitle, setLinkTitle] = useState("");
-  const [linkUrl, setLinkUrl] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
-
-  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
+function useArtifactPreviewLoader(activePreview: ArtifactRef | null) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
-  const [pendingDeleteArt, setPendingDeleteArt] = useState<ArtifactRef | null>(null);
-
-  const activePreview = node.artifactRefs.find((a) => a.id === previewArtifactId) ?? null;
-
-  // Reset preview cleanly when switching nodes.
-  useEffect(() => {
-    setPreviewArtifactId(null);
-    setComposerMode("closed");
-  }, [node.id]);
 
   useEffect(() => {
     let cancelled = false;
     let createdBlobUrl: string | null = null;
-    // B-13 fix: always reset previewLoading when switching artifacts
     setPreviewLoading(false);
     setPreviewError(null);
     setPreviewText(null);
@@ -246,12 +389,22 @@ export function NodeArtifactsSection({
 
     if (!activePreview) return;
 
-    if (activePreview.previewText !== undefined && !isImageArtifact(activePreview) && !isPdfArtifact(activePreview)) {
+    if (
+      activePreview.previewText !== undefined &&
+      !isImageArtifact(activePreview) &&
+      !isPdfArtifact(activePreview) &&
+      !isServerContentUri(activePreview)
+    ) {
       setPreviewText(activePreview.previewText);
       return;
     }
 
-    if (!isServerContentUri(activePreview)) return;
+    if (!isServerContentUri(activePreview)) {
+      if (activePreview.previewText !== undefined) {
+        setPreviewText(activePreview.previewText);
+      }
+      return;
+    }
 
     setPreviewLoading(true);
     void rossyApi
@@ -268,7 +421,11 @@ export function NodeArtifactsSection({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setPreviewError(err instanceof Error ? err.message : String(err));
+          if (activePreview.previewText !== undefined) {
+            setPreviewText(activePreview.previewText);
+          } else {
+            setPreviewError(err instanceof Error ? err.message : String(err));
+          }
         }
       })
       .finally(() => {
@@ -280,6 +437,330 @@ export function NodeArtifactsSection({
       if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
   }, [activePreview]);
+
+  return { previewLoading, previewError, previewText, previewBlobUrl };
+}
+
+function InlineArtifactPreviewCard({
+  artifact,
+  onClose,
+}: {
+  artifact: ArtifactRef;
+  onClose: () => void;
+}) {
+  const { previewLoading, previewError, previewText, previewBlobUrl } =
+    useArtifactPreviewLoader(artifact);
+
+  return (
+    <div className="mt-2.5 rounded-card border border-rule bg-surface p-3.5">
+      <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-rule pb-2">
+        <span className="truncate text-body font-semibold text-ink">
+          预览：{artifact.title}
+          {artifact.version ? ` (v${artifact.version})` : ""}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭预览"
+          className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {previewLoading && <p className="text-caption text-ink-3">正在加载预览…</p>}
+      {previewError && <p className="text-caption text-collide">{previewError}</p>}
+      {!previewLoading && !previewError && previewBlobUrl && isImageArtifact(artifact) && (
+        <img
+          src={previewBlobUrl}
+          alt={artifact.title}
+          className="max-h-72 w-full rounded-tag border border-rule object-contain"
+        />
+      )}
+      {!previewLoading && !previewError && previewBlobUrl && isPdfArtifact(artifact) && (
+        <iframe
+          src={previewBlobUrl}
+          title={artifact.title}
+          className="h-80 w-full rounded-tag border border-rule"
+        />
+      )}
+      {!previewLoading && !previewError && previewText !== null && (
+        isCsvArtifact(artifact) ? (
+          <CsvTablePreview text={previewText} />
+        ) : (
+          <div className="max-h-72 overflow-y-auto pr-1">
+            <MarkdownPreview text={previewText} />
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+export function UpstreamHandoffsSection({
+  node,
+  entries,
+  memberName,
+  agentName,
+  onSelectNode,
+  onRefresh,
+  onToast,
+}: {
+  node: EnrichedWorkNode;
+  entries: UpstreamHandoffEntry[];
+  memberName: (id: string) => string;
+  agentName?: (id: string) => string;
+  onSelectNode: (nodeId: string) => void;
+  onRefresh: () => void;
+  onToast: (msg: string) => void;
+}) {
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
+  const [ackingId, setAckingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreviewArtifactId(null);
+  }, [node.id]);
+
+  if (entries.length === 0) return null;
+
+  const activePreview =
+    entries.find((e) => e.artifact.id === previewArtifactId)?.artifact ?? null;
+  const unackedCount = entries.filter((e) => !e.acknowledgedByMe).length;
+
+  async function handleAck(entry: UpstreamHandoffEntry) {
+    setAckingId(entry.artifact.id);
+    try {
+      await rossyApi.acknowledgeNodeArtifact(entry.sourceNode.id, entry.artifact.id);
+      onToast(`已签收 ${entry.artifact.title}（v${entry.version}）`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAckingId(null);
+    }
+  }
+
+  async function handleCopyAgentPrompt(entry: UpstreamHandoffEntry) {
+    const prompt = buildAgentReadArtifactPrompt({
+      sourceNodeTitle: entry.sourceNode.title,
+      targetNodeTitle: node.title,
+      artifact: entry.artifact,
+    });
+    const ok = await copyTextToClipboard(prompt);
+    onToast(ok ? "已复制 Agent 读取指令，粘贴给你的个人 Agent 即可直接读取" : "复制失败，请手动复制");
+  }
+
+  return (
+    <section
+      data-testid="upstream-handoffs-section"
+      className="rounded-card border border-rule bg-surface p-3"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-body font-semibold text-ink">
+            上游交接文档（{entries.length}）
+          </span>
+          {unackedCount > 0 && (
+            <span className="rounded-full bg-wait-soft px-2 py-0.5 text-caption font-medium text-wait">
+              {unackedCount} 份待签收
+            </span>
+          )}
+        </div>
+        <span className="text-caption text-ink-3">自动来自前置节点</span>
+      </div>
+
+      <div className="space-y-2">
+        {entries.map((entry) => {
+          const { artifact, sourceNode, version, acknowledgedByMe, priorAckVersion, hasNewerVersionSinceAck } =
+            entry;
+          const isOpen = previewArtifactId === artifact.id;
+          const previewable = canPreviewInline(artifact);
+          const extLink = isExternalLink(artifact);
+          const downloadable = isServerContentUri(artifact) || artifact.previewText !== undefined;
+          const authorLabel = artifact.uploadedByMemberId
+            ? memberName(artifact.uploadedByMemberId)
+            : "";
+          const viaAgent =
+            artifact.uploadedByAgentId && agentName ? agentName(artifact.uploadedByAgentId) : "";
+
+          return (
+            <div
+              key={artifact.id}
+              data-testid={`upstream-handoff-${artifact.id}`}
+              className={`rounded-tag border bg-paper p-2.5 ${
+                isOpen ? "border-ink" : "border-rule"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-start gap-2">
+                  <span className="pt-0.5">{iconForArtifact(artifact)}</span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-body font-medium text-ink">
+                        {artifact.title}
+                      </span>
+                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
+                        v{version}
+                      </span>
+                      {hasNewerVersionSinceAck && priorAckVersion !== null && (
+                        <span className="rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
+                          已更新（上次签收 v{priorAckVersion}）
+                        </span>
+                      )}
+                      {acknowledgedByMe && (
+                        <span className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
+                          <Check className="h-3 w-3" />
+                          已签收
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-ink-3">
+                      <button
+                        type="button"
+                        onClick={() => onSelectNode(sourceNode.id)}
+                        className="truncate text-ink-2 hover:text-ink hover:underline"
+                      >
+                        来自 {sourceNode.title}
+                      </button>
+                      {authorLabel && (
+                        <span>
+                          {authorLabel}
+                          {viaAgent ? `（经 ${viaAgent}）` : ""}
+                        </span>
+                      )}
+                    </div>
+                    {artifact.summary && (
+                      <p className="mt-1 line-clamp-2 text-caption text-ink-2">
+                        {artifact.summary}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {previewable && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewArtifactId(isOpen ? null : artifact.id)}
+                    className={`inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-caption font-medium ${
+                      isOpen
+                        ? "border-ink bg-ink text-ink-fg"
+                        : "border-rule bg-surface text-ink hover:bg-sunken"
+                    }`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {isOpen ? "收起" : "预览"}
+                  </button>
+                )}
+                {downloadable && (
+                  <button
+                    type="button"
+                    onClick={() => void triggerArtifactDownload(artifact, onToast)}
+                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                  >
+                    <ArrowDownToLine className="h-3.5 w-3.5" />
+                    下载
+                  </button>
+                )}
+                {extLink && (
+                  <button
+                    type="button"
+                    onClick={() => void nativeBridge.openExternalUrl(artifact.uri)}
+                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    打开
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAgentPrompt(entry)}
+                  title="复制让个人 Agent 通过 MCP 读取这份交接文档的提示词"
+                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  让 Agent 读取
+                </button>
+                {!acknowledgedByMe && (
+                  <button
+                    type="button"
+                    disabled={ackingId === artifact.id}
+                    onClick={() => void handleAck(entry)}
+                    className="ml-auto inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {ackingId === artifact.id ? "签收中…" : "签收"}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {activePreview && (
+        <InlineArtifactPreviewCard
+          artifact={activePreview}
+          onClose={() => setPreviewArtifactId(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+export function NodeArtifactsSection({
+  node,
+  currentMemberId,
+  memberName,
+  agentName,
+  onRefresh,
+  onToast,
+}: {
+  node: EnrichedWorkNode;
+  currentMemberId: string;
+  memberName: (id: string) => string;
+  agentName?: (id: string) => string;
+  onRefresh: () => void;
+  onToast: (msg: string) => void;
+}) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [composerMode, setComposerMode] = useState<"closed" | "link" | "markdown">("closed");
+  const [linkTitle, setLinkTitle] = useState("");
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkSummary, setLinkSummary] = useState("");
+  const [mdTitle, setMdTitle] = useState("");
+  const [mdSummary, setMdSummary] = useState("");
+  const [mdBody, setMdBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
+  const [pendingDeleteArt, setPendingDeleteArt] = useState<ArtifactRef | null>(null);
+
+  const latestActiveArtifacts = useMemo(
+    () => selectLatestActiveArtifacts(node.artifactRefs),
+    [node.artifactRefs],
+  );
+  const supersededArtifacts = useMemo(
+    () =>
+      node.artifactRefs
+        .filter((a) => a.status === "superseded")
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [node.artifactRefs],
+  );
+  const visibleArtifacts = showHistory
+    ? [...latestActiveArtifacts, ...supersededArtifacts]
+    : latestActiveArtifacts;
+
+  const activePreview = node.artifactRefs.find((a) => a.id === previewArtifactId) ?? null;
+
+  // Reset preview cleanly when switching nodes.
+  useEffect(() => {
+    setPreviewArtifactId(null);
+    setComposerMode("closed");
+    setShowHistory(false);
+  }, [node.id]);
 
   async function uploadFile(file: File) {
     if (file.size > 10 * 1024 * 1024) {
@@ -302,9 +783,10 @@ export function NodeArtifactsSection({
         fileName: file.name,
         mimeType: file.type || undefined,
         contentBase64,
+        role: "handoff",
         uploadedByMemberId: currentMemberId,
       });
-      onToast(`已上传 ${res.artifact.title}`);
+      onToast(`已交付 ${res.artifact.title}（v${res.artifact.version ?? 1}）`);
       setPreviewArtifactId(res.artifact.id);
       onRefresh();
     } catch (err) {
@@ -322,12 +804,41 @@ export function NodeArtifactsSection({
         mode: "link",
         title: linkTitle.trim() || linkUrl.trim(),
         uri: linkUrl.trim(),
+        ...(linkSummary.trim() ? { summary: linkSummary.trim() } : {}),
+        role: "handoff",
         uploadedByMemberId: currentMemberId,
       });
       setLinkTitle("");
       setLinkUrl("");
+      setLinkSummary("");
       setComposerMode("closed");
       onToast(`已关联 ${res.artifact.title}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAddMarkdown() {
+    if (!mdTitle.trim() || !mdBody.trim()) return;
+    setBusy(true);
+    try {
+      const res = await rossyApi.addNodeArtifact(node.id, {
+        mode: "markdown",
+        title: mdTitle.trim(),
+        content: mdBody,
+        ...(mdSummary.trim() ? { summary: mdSummary.trim() } : {}),
+        role: "handoff",
+        uploadedByMemberId: currentMemberId,
+      });
+      setMdTitle("");
+      setMdSummary("");
+      setMdBody("");
+      setComposerMode("closed");
+      setPreviewArtifactId(res.artifact.id);
+      onToast(`已交付 ${res.artifact.title}（v${res.artifact.version ?? 1}）`);
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -350,13 +861,6 @@ export function NodeArtifactsSection({
     }
   }
 
-  function iconFor(art: ArtifactRef) {
-    if (isCsvArtifact(art) || art.kind === "sheet") return <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
-    if (isImageArtifact(art)) return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
-    if (isExternalLink(art)) return <Link2 className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
-  }
-
   return (
     <section
       className={`py-5 ${dragActive ? "rounded-card bg-sunken px-2" : ""}`}
@@ -372,11 +876,11 @@ export function NodeArtifactsSection({
         if (file) void uploadFile(file);
       }}
     >
-      <div className="mb-2.5 flex items-center justify-between gap-2">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-section font-semibold text-ink">
-          交付物和文档（{node.artifactRefs.length}）
+          本节点交付文档（{latestActiveArtifacts.length}）
         </h3>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -388,6 +892,15 @@ export function NodeArtifactsSection({
               e.target.value = "";
             }}
           />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setComposerMode((m) => (m === "markdown" ? "closed" : "markdown"))}
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            写交接稿
+          </button>
           <button
             type="button"
             disabled={busy}
@@ -409,6 +922,47 @@ export function NodeArtifactsSection({
         </div>
       </div>
 
+      {composerMode === "markdown" && (
+        <div className="mb-3 space-y-2 rounded-card border border-rule bg-surface p-3">
+          <input
+            value={mdTitle}
+            onChange={(e) => setMdTitle(e.target.value)}
+            placeholder="文档标题（例如：登录错误码规范.md；同名再发自动升版本号）"
+            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+          />
+          <input
+            value={mdSummary}
+            onChange={(e) => setMdSummary(e.target.value)}
+            placeholder="交接摘要（可选，2 句话概括核心结论或本次变更）"
+            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+          />
+          <textarea
+            value={mdBody}
+            onChange={(e) => setMdBody(e.target.value)}
+            rows={5}
+            placeholder="粘贴或输入 Markdown 正文（支持表格与代码块，下游成员与个人 Agent 可直接读取）"
+            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setComposerMode("closed")}
+              className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink-2 hover:bg-sunken"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy || !mdTitle.trim() || !mdBody.trim()}
+              onClick={() => void handleAddMarkdown()}
+              className="rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+            >
+              保存并交付下游
+            </button>
+          </div>
+        </div>
+      )}
+
       {composerMode === "link" && (
         <div className="mb-3 space-y-2 rounded-card border border-rule bg-surface p-3">
           <input
@@ -422,6 +976,12 @@ export function NodeArtifactsSection({
             onChange={(e) => setLinkUrl(e.target.value)}
             placeholder="粘贴飞书 / Notion / Google Docs / Figma / 语雀链接（https://...）"
             className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+          />
+          <input
+            value={linkSummary}
+            onChange={(e) => setLinkSummary(e.target.value)}
+            placeholder="交接摘要（推荐填写关键结论，方便下游成员和 Agent 不跳外链也能对齐）"
+            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <div className="flex justify-end gap-2">
             <button
@@ -443,35 +1003,66 @@ export function NodeArtifactsSection({
         </div>
       )}
 
-      {node.artifactRefs.length === 0 ? (
+      {visibleArtifacts.length === 0 ? (
         <p className="text-caption text-ink-3">
-          还没有交付物。拖入 .md / .csv / 图片 / .pdf 文件，或贴入飞书 / Notion / Figma 链接即可在此预览。
+          还没有交付文档。拖入 .md / .csv / 图片 / .pdf 文件、写交接稿，或由个人 Agent 通过 MCP 直接交接；下游依赖节点会自动收到。
         </p>
       ) : (
         <div className="space-y-2">
-          {node.artifactRefs.map((art) => {
+          {visibleArtifacts.map((art) => {
             const previewable = canPreviewInline(art);
             const extLink = isExternalLink(art);
+            const downloadable = isServerContentUri(art) || art.previewText !== undefined;
             const isOpen = previewArtifactId === art.id;
+            const isSuperseded = art.status === "superseded";
             const providerLabel = art.provider ? PROVIDER_LABELS[art.provider] : undefined;
             const sizeLabel = formatBytes(art.sizeBytes);
+            const ackCount = Object.keys(art.acknowledgedBy ?? {}).length;
+            const viaAgent =
+              art.uploadedByAgentId && agentName ? agentName(art.uploadedByAgentId) : "";
+
             return (
               <div
                 key={art.id}
                 className={`rounded-card border bg-surface p-3 ${
                   isOpen ? "border-ink" : "border-rule"
-                }`}
+                } ${isSuperseded ? "opacity-65" : ""}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-start gap-2">
-                    <span className="pt-0.5">{iconFor(art)}</span>
+                    <span className="pt-0.5">{iconForArtifact(art)}</span>
                     <div className="min-w-0">
-                      <div className="truncate text-body font-medium text-ink">{art.title}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-body font-medium text-ink">{art.title}</span>
+                        {art.version && (
+                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
+                            v{art.version}
+                          </span>
+                        )}
+                        {isSuperseded && (
+                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-caption text-ink-3">
+                            历史版本
+                          </span>
+                        )}
+                        {!isSuperseded && ackCount > 0 && (
+                          <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
+                            {ackCount} 人已签收
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption text-ink-3">
                         {providerLabel && <span>{providerLabel}</span>}
                         {sizeLabel && <span className="font-mono">{sizeLabel}</span>}
-                        {art.uploadedByMemberId && <span>{memberName(art.uploadedByMemberId)}</span>}
+                        {art.uploadedByMemberId && (
+                          <span>
+                            {memberName(art.uploadedByMemberId)}
+                            {viaAgent ? `（经 ${viaAgent}）` : ""}
+                          </span>
+                        )}
                       </div>
+                      {art.summary && (
+                        <p className="mt-1 line-clamp-2 text-caption text-ink-2">{art.summary}</p>
+                      )}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -487,6 +1078,17 @@ export function NodeArtifactsSection({
                       >
                         <Eye className="h-3.5 w-3.5" />
                         {isOpen ? "收起" : "预览"}
+                      </button>
+                    )}
+                    {downloadable && (
+                      <button
+                        type="button"
+                        title="下载文档"
+                        aria-label="下载文档"
+                        onClick={() => void triggerArtifactDownload(art, onToast)}
+                        className="rounded-btn border border-rule bg-surface p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+                      >
+                        <ArrowDownToLine className="h-3.5 w-3.5" />
                       </button>
                     )}
                     {extLink && (
@@ -514,51 +1116,25 @@ export function NodeArtifactsSection({
               </div>
             );
           })}
+          {supersededArtifacts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className="text-caption text-ink-3 hover:text-ink hover:underline"
+            >
+              {showHistory
+                ? "收起历史版本"
+                : `显示历史版本（${supersededArtifacts.length}）`}
+            </button>
+          )}
         </div>
       )}
 
-      {/* Inline native preview box inside the Right Inspector */}
       {activePreview && (
-        <div className="mt-3 rounded-card border border-rule bg-surface p-3.5">
-          <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-rule pb-2">
-            <span className="truncate text-body font-semibold text-ink">
-              预览：{activePreview.title}
-            </span>
-            <button
-              type="button"
-              onClick={() => setPreviewArtifactId(null)}
-              aria-label="关闭预览"
-              className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {previewLoading && <p className="text-caption text-ink-3">正在加载预览…</p>}
-          {previewError && <p className="text-caption text-collide">{previewError}</p>}
-          {!previewLoading && !previewError && previewBlobUrl && isImageArtifact(activePreview) && (
-            <img
-              src={previewBlobUrl}
-              alt={activePreview.title}
-              className="max-h-72 w-full rounded-tag border border-rule object-contain"
-            />
-          )}
-          {!previewLoading && !previewError && previewBlobUrl && isPdfArtifact(activePreview) && (
-            <iframe
-              src={previewBlobUrl}
-              title={activePreview.title}
-              className="h-80 w-full rounded-tag border border-rule"
-            />
-          )}
-          {!previewLoading && !previewError && previewText !== null && (
-            isCsvArtifact(activePreview) ? (
-              <CsvTablePreview text={previewText} />
-            ) : (
-              <div className="max-h-72 overflow-y-auto pr-1">
-                <MarkdownPreview text={previewText} />
-              </div>
-            )
-          )}
-        </div>
+        <InlineArtifactPreviewCard
+          artifact={activePreview}
+          onClose={() => setPreviewArtifactId(null)}
+        />
       )}
 
       <ConfirmDialog

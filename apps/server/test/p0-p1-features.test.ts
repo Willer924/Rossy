@@ -270,3 +270,267 @@ test("P1 Artifacts: cloud links, file uploads, XSS guard, group_only isolation &
     await close();
   }
 });
+
+test("AI Document Handoff Loop: MCP publish -> version bump -> upstream routing -> paginated read -> ack -> group_only guard", async () => {
+  const { baseUrl, close } = await startStrictServer();
+  try {
+    const aliceToken = await login(baseUrl, "alice@rossy.local");
+    const bobToken = await login(baseUrl, "bob@rossy.local");
+    const zhouToken = await login(baseUrl, "zhou@rossy.local");
+
+    // 1. Create upstream (Alice) and downstream (Bob depends on upstream)
+    const upRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "确认登录错误码规范",
+        description: "上游文档输出",
+        track: "general",
+        priority: "P1",
+        dependsOn: [],
+        ownerMemberIds: ["m_alice"],
+      }),
+    });
+    assert.equal(upRes.status, 201);
+    const { node: upNode } = (await upRes.json()) as { node: { id: string } };
+
+    const downRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "联调登录接口与错误码处理",
+        description: "承接上游规范",
+        track: "engineering",
+        priority: "P1",
+        dependsOn: [upNode.id],
+        ownerMemberIds: ["m_bob"],
+      }),
+    });
+    assert.equal(downRes.status, 201);
+    const { node: downNode } = (await downRes.json()) as { node: { id: string } };
+
+    // 2. Register personal agents for Alice (upstream) and Bob (downstream)
+    const regAliceAgent = await fetch(`${baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ kind: "workbuddy", name: "Alice WorkBuddy", transport: "mcp_http" }),
+    });
+    assert.equal(regAliceAgent.status, 201);
+    const aliceAgent = (await regAliceAgent.json()) as {
+      agent: { id: string; token: string };
+    };
+
+    const regBobAgent = await fetch(`${baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({ kind: "codex", name: "Bob Codex", transport: "mcp_http" }),
+    });
+    assert.equal(regBobAgent.status, 201);
+    const bobAgent = (await regBobAgent.json()) as {
+      agent: { id: string; token: string };
+    };
+
+    async function callMcp(token: string, agentId: string, method: string, params: Record<string, unknown>) {
+      const res = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+          "x-rossy-agent-id": agentId,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      const json = (await res.json()) as {
+        result?: { content?: Array<{ text: string }>; contents?: Array<{ text: string }>; isError?: boolean };
+        error?: { message: string };
+      };
+      return { status: res.status, json };
+    }
+
+    // 3. Alice's Agent publishes v1 Markdown handoff doc via rossy_publish_artifact
+    const v1Markdown = [
+      "# 登录错误码规范 v1",
+      "",
+      "| 错误码 | 文案 |",
+      "| --- | --- |",
+      "| INVALID_CREDENTIALS | 账号或密码错误 |",
+      "",
+      "详见后续补充。",
+    ].join("\n");
+    const pubV1 = await callMcp(aliceAgent.agent.token, aliceAgent.agent.id, "tools/call", {
+      name: "rossy_publish_artifact",
+      arguments: {
+        nodeId: upNode.id,
+        mode: "markdown",
+        title: "登录错误码规范.md",
+        logicalKey: "login-errors.md",
+        summary: "约定统一返回 INVALID_CREDENTIALS 错误码。",
+        content: v1Markdown,
+        role: "handoff",
+      },
+    });
+    assert.equal(pubV1.status, 200);
+    assert.notEqual(pubV1.json.result?.isError, true);
+    const pubV1Data = JSON.parse(pubV1.json.result!.content![0]!.text) as {
+      status: string;
+      artifact: { id: string; version: number; logicalKey: string };
+      downstreamNodeIds: string[];
+    };
+    assert.equal(pubV1Data.status, "delivered");
+    assert.equal(pubV1Data.artifact.version, 1);
+    assert.ok(pubV1Data.downstreamNodeIds.includes(downNode.id));
+
+    // 4. Bob's Agent sees upstreamHandoffArtifacts automatically in graph context & node context resource
+    const ctxCall = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
+      name: "rossy_get_graph_context",
+      arguments: { projectId: "proj_rossy_q1", focusNodeId: downNode.id },
+    });
+    const ctxData = JSON.parse(ctxCall.json.result!.content![0]!.text) as {
+      nodes: Array<{
+        id: string;
+        upstreamHandoffArtifacts: Array<{
+          artifactId: string;
+          version: number;
+          readableViaMcp: boolean;
+          summary: string;
+        }>;
+      }>;
+    };
+    const downCtx = ctxData.nodes.find((n) => n.id === downNode.id);
+    assert.ok(downCtx);
+    assert.equal(downCtx.upstreamHandoffArtifacts.length, 1);
+    assert.equal(downCtx.upstreamHandoffArtifacts[0]?.artifactId, pubV1Data.artifact.id);
+    assert.equal(downCtx.upstreamHandoffArtifacts[0]?.readableViaMcp, true);
+
+    const resRead = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "resources/read", {
+      uri: `rossy://nodes/${downNode.id}/context`,
+    });
+    const nodeResData = JSON.parse(resRead.json.result!.contents![0]!.text) as {
+      upstreamHandoffArtifacts: Array<{ artifactId: string }>;
+    };
+    assert.equal(nodeResData.upstreamHandoffArtifacts[0]?.artifactId, pubV1Data.artifact.id);
+
+    // 5. Bob's Agent reads full Markdown content via rossy_read_artifact (including pagination)
+    const readFull = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
+      name: "rossy_read_artifact",
+      arguments: { artifactId: pubV1Data.artifact.id, offsetChars: 0, maxChars: 256 },
+    });
+    const readData = JSON.parse(readFull.json.result!.content![0]!.text) as {
+      readable: boolean;
+      version: number;
+      content: string;
+      hasMore: boolean;
+    };
+    assert.equal(readData.readable, true);
+    assert.equal(readData.version, 1);
+    assert.equal(readData.hasMore, false);
+    assert.ok(readData.content.includes("INVALID_CREDENTIALS"));
+
+    // 6. Bob acknowledges v1 -> Alice publishes v2 -> Bob sees v2 unacked with priorAcknowledgedVersion = 1
+    const ackRes = await fetch(
+      `${baseUrl}/api/v1/nodes/${upNode.id}/artifacts/${pubV1Data.artifact.id}/ack`,
+      { method: "POST", headers: { authorization: `Bearer ${bobToken}` } },
+    );
+    assert.equal(ackRes.status, 200);
+
+    const pubV2 = await callMcp(aliceAgent.agent.token, aliceAgent.agent.id, "tools/call", {
+      name: "rossy_publish_artifact",
+      arguments: {
+        nodeId: upNode.id,
+        mode: "markdown",
+        title: "登录错误码规范.md",
+        logicalKey: "login-errors.md",
+        summary: "v2 新增 RATE_LIMITED 限流提示。",
+        content: `${v1Markdown}\n| RATE_LIMITED | 请求过于频繁 |\n`,
+        role: "handoff",
+      },
+    });
+    const pubV2Data = JSON.parse(pubV2.json.result!.content![0]!.text) as {
+      artifact: { id: string; version: number };
+    };
+    assert.equal(pubV2Data.artifact.version, 2);
+
+    const feedRes = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
+      name: "rossy_read_feed",
+      arguments: { projectId: "proj_rossy_q1", nodeId: downNode.id },
+    });
+    const feedData = JSON.parse(feedRes.json.result!.content![0]!.text) as {
+      upstreamHandoffArtifacts: Array<{
+        artifactId: string;
+        version: number;
+        acknowledgedByViewer: boolean;
+        priorAcknowledgedVersion: number | null;
+      }>;
+    };
+    assert.equal(feedData.upstreamHandoffArtifacts.length, 1);
+    assert.equal(feedData.upstreamHandoffArtifacts[0]?.artifactId, pubV2Data.artifact.id);
+    assert.equal(feedData.upstreamHandoffArtifacts[0]?.version, 2);
+    assert.equal(feedData.upstreamHandoffArtifacts[0]?.acknowledgedByViewer, false);
+    assert.equal(feedData.upstreamHandoffArtifacts[0]?.priorAcknowledgedVersion, 1);
+
+    // 7. group_only privacy guard: Zhou cannot read private group artifact via rossy_read_artifact
+    const privRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({
+        projectId: "proj_rossy_q1",
+        title: "仅小组可见内部方案",
+        description: "保密",
+        track: "general",
+        dependsOn: [],
+        ownerMemberIds: ["m_bob"],
+        groupIds: ["grp_auth_sync"],
+        groupVisibility: "group_only",
+      }),
+    });
+    const { node: privNode } = (await privRes.json()) as { node: { id: string } };
+    const pubPriv = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
+      name: "rossy_publish_artifact",
+      arguments: {
+        nodeId: privNode.id,
+        mode: "markdown",
+        title: "机密交接.md",
+        content: "# 机密正文\n禁止组外读取",
+      },
+    });
+    const privArtId = (JSON.parse(pubPriv.json.result!.content![0]!.text) as { artifact: { id: string } }).artifact.id;
+
+    const regZhouAgent = await fetch(`${baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${zhouToken}` },
+      body: JSON.stringify({ kind: "workbuddy", name: "Zhou Agent", transport: "mcp_http" }),
+    });
+    const zhouAgent = (await regZhouAgent.json()) as { agent: { id: string; token: string } };
+    const zhouRead = await callMcp(zhouAgent.agent.token, zhouAgent.agent.id, "tools/call", {
+      name: "rossy_read_artifact",
+      arguments: { artifactId: privArtId },
+    });
+    assert.equal(zhouRead.json.result?.isError, true);
+
+    // 8. Clean blocking-request auto-materialized node title strips @mention & trailing punctuation
+    const blockReqRes = await fetch(`${baseUrl}/api/v1/nodes/${downNode.id}/requests`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+      body: JSON.stringify({
+        authorMemberId: "m_bob",
+        body: "@周敏 请确认灰度发布时间窗口，",
+        targetMemberIds: ["m_zhou"],
+        blocking: true,
+        priority: "P1",
+      }),
+    });
+    assert.equal(blockReqRes.status, 201);
+    const snapRes = await fetch(`${baseUrl}/api/v1/projects/proj_rossy_q1/snapshot?viewerMemberId=m_bob`, {
+      headers: { authorization: `Bearer ${bobToken}` },
+    });
+    const snap = (await snapRes.json()) as { nodes: Array<{ title: string; pendingOwnerMemberIds?: string[] }> };
+    const createdMat = snap.nodes.find((n) => (n.pendingOwnerMemberIds ?? []).includes("m_zhou"));
+    assert.ok(createdMat);
+    assert.equal(createdMat.title, "请确认灰度发布时间窗口");
+  } finally {
+    await close();
+  }
+});

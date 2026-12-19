@@ -117,6 +117,15 @@ export type ArtifactProvider =
   | "local"
   | "web";
 
+export type ArtifactRole = "handoff" | "reference" | "working_draft";
+
+export type ArtifactStatus = "draft" | "delivered" | "superseded";
+
+export interface ArtifactAckRecord {
+  version: number;
+  acknowledgedAt: string;
+}
+
 export interface ArtifactRef {
   id: string;
   kind: "git_pr" | "git_commit" | "doc" | "sheet" | "slide" | "design" | "file" | "url";
@@ -125,6 +134,17 @@ export interface ArtifactRef {
   mimeType?: string;
   sizeBytes?: number;
   provider?: ArtifactProvider;
+  role?: ArtifactRole;
+  status?: ArtifactStatus;
+  /** Stable key grouping multiple revisions (v1 -> v2 -> v3) of the same deliverable. */
+  logicalKey?: string;
+  version?: number;
+  /** Concise executive summary / key changes for human & downstream Agent handoff. */
+  summary?: string;
+  /** Optional explicit handoff target members (defaults to downstream node owners when omitted). */
+  handoffToMemberIds?: string[];
+  /** Per-member acknowledgment log for this artifact version. */
+  acknowledgedBy?: Record<string, ArtifactAckRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   /** Optional inline UTF-8 preview snippet for text/markdown/csv deliverables. */
