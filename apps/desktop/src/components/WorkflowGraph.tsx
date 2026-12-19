@@ -1723,8 +1723,6 @@ function SpatialWorkflowCanvas({
     [snapshot.nodes, visibilityMap],
   );
 
-  const selectedWorkNode = snapshot.nodes.find((n) => n.id === selectedNodeId);
-
   return (
     <div
       ref={containerRef}
@@ -1902,38 +1900,6 @@ function SpatialWorkflowCanvas({
           />
         )}
       </ReactFlow>
-
-      {/* Top-left: what the canvas is showing */}
-      <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-2">
-        <div className="pointer-events-auto inline-flex items-center gap-2 rounded-btn border border-rule bg-surface px-3 py-1 text-caption text-ink-2">
-          {selectedWorkNode ? (
-            <span>
-              聚焦 <span className="font-medium text-ink">{selectedWorkNode.title}</span>
-            </span>
-          ) : activeGroup && activeGroupTokens ? (
-            <span className="inline-flex items-center gap-1.5">
-              <GroupSwatch color={activeGroupTokens.spine} />
-              <span className="font-medium text-ink">{activeGroup.name}</span>
-              <span>{groupLens.primaryIds.size} 个节点</span>
-            </span>
-          ) : (
-            <span>全部节点</span>
-          )}
-        </div>
-        {(selectedWorkNode || activeGroup) && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedEdgeId(null);
-              onSelectNode(null);
-              onSelectGroup(null);
-            }}
-            className="pointer-events-auto rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
-          >
-            {selectedWorkNode ? "看全部" : "退出小组视图"}
-          </button>
-        )}
-      </div>
 
       {/* Top-center floating pill: pending GraphChangeSets awaiting review */}
       {!selectedDepEdge &&
