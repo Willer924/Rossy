@@ -59,7 +59,7 @@ jobs:
             bundles: nsis,msi
     runs-on: ${{ matrix.os }}
     env:
-      VITE_DEFAULT_SERVER_URL: ${{ github.event.inputs.default_server_url || vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
+      VITE_DEFAULT_SERVER_URL: ${{ github.event.inputs.default_server_url || vars.ROSSY_DEFAULT_SERVER_URL || 'https://getrossy.me' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

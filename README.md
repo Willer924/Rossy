@@ -7,6 +7,7 @@
     Rossy 把 <strong>本人同意后零复制直读文档交接</strong>、<strong>AI 幽灵建图提案</strong>、<strong>双轨实时依赖画布</strong> 与 <strong>群机器人推送</strong> 收拢在同一个空间工作台里。
   </p>
   <p>
+    <a href="https://getrossy.me"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
     <img src="https://img.shields.io/badge/MCP-v0.5%20(17%20Tools)-c4452b.svg" alt="MCP v0.5" />
@@ -70,7 +71,7 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 
 ### 方式 1：推荐路径 — 45 秒跑通 Web 体验 + 个人 Agent 插件
 
-1. 打开你的 Rossy 网页端（或下载 [GitHub Releases](https://github.com/Willer924/Rossy/releases) 中的 macOS / Windows 桌面端）完成注册；
+1. 直接打开公测体验云端 **[https://getrossy.me](https://getrossy.me)**（或下载 [GitHub Releases](https://github.com/Willer924/Rossy/releases) 中的 macOS / Windows 桌面端）30 秒完成邮箱注册；
 2. 点击顶部引导条的 **1. 接入个人 Agent**，选择你正在使用的客户端，复制专属一行安装命令在终端执行：
 
 | 客户端 | 支持能力 | 一行安装命令模板（推荐在设置页一键生成含令牌命令） |
