@@ -26,6 +26,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build MCP & Hook bundles
+        run: npm run mcp:build
+
       - name: Run UI token guard
         run: npm run lint:ui
 

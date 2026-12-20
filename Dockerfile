@@ -12,7 +12,7 @@ COPY apps/desktop/package.json ./apps/desktop/
 RUN npm ci
 COPY packages ./packages
 COPY apps/desktop ./apps/desktop
-RUN npm --workspace @rossy/desktop run build
+RUN npm run mcp:build && npm --workspace @rossy/desktop run build
 
 # Stage 2: Lightweight Production Sync Server + Web Companion
 FROM ${NODE_IMAGE} AS runtime
@@ -30,9 +30,11 @@ ENV NODE_ENV=production \
 COPY package.json ./
 COPY packages/protocol ./packages/protocol
 COPY packages/mcp-server ./packages/mcp-server
+COPY packages/plugins ./packages/plugins
 COPY packages/skill ./packages/skill
 COPY apps/server ./apps/server
 COPY deploy/docker-entrypoint.sh /usr/local/bin/rossy-entrypoint.sh
+COPY --from=web-builder /build/packages/mcp-server/dist ./packages/mcp-server/dist
 COPY --from=web-builder /build/apps/desktop/dist ./web
 
 RUN chmod +x /usr/local/bin/rossy-entrypoint.sh \

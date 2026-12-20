@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
@@ -649,10 +650,15 @@ test("Consent-first handoff dispatch: awaiting_consent hides body, approval deli
     assert.equal(bobApprove.status, 200);
 
     // 6. Real bundled rossy-hook.mjs subprocess for WorkBuddy pulls approved body AND writes read receipt!
+    const repoRoot = new URL("../../../", import.meta.url);
+    const bundledHookUrl = new URL("packages/mcp-server/dist/rossy-hook.mjs", repoRoot);
+    const hookEntry = existsSync(bundledHookUrl)
+      ? "packages/mcp-server/dist/rossy-hook.mjs"
+      : "packages/mcp-server/src/hook.ts";
     const runHookAsync = (args: string[], stdinText: string) =>
       new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-        const child = spawn(process.execPath, ["packages/mcp-server/dist/rossy-hook.mjs", ...args], {
-          cwd: new URL("../../../", import.meta.url),
+        const child = spawn(process.execPath, [hookEntry, ...args], {
+          cwd: repoRoot,
           env: {
             ...process.env,
             ROSSY_SERVER_URL: baseUrl,
