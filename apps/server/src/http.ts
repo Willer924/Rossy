@@ -569,6 +569,13 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "GET" && path === "/api/v1/auth/invite-preview") {
+        authRateLimiter.checkAndRecord(`invite-preview:${remoteIp}`);
+        const code = (url.searchParams.get("code") ?? "").trim();
+        reply(200, service.previewInvite(code));
+        return;
+      }
+
       if (method === "POST" && path === "/api/v1/auth/bootstrap") {
         authRateLimiter.checkAndRecord(`bootstrap:${remoteIp}`);
         const body = await readJsonBody(req);

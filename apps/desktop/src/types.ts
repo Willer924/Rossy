@@ -70,6 +70,16 @@ export interface AuthStatusResponse {
   }>;
 }
 
+export interface InvitePreviewResponse {
+  valid: boolean;
+  code: string;
+  workspaceName?: string;
+  role?: WorkspaceRole;
+  projectCount?: number;
+  expiresAt?: string;
+  reason?: string;
+}
+
 export interface SavedAccountProfile {
   id: string;
   serverUrl: string;

@@ -396,3 +396,82 @@ test("Solo simulated teammate handoff creates consent dispatch + ghost changeset
     await srv.close();
   }
 });
+
+test("Public invite preview validates code, reveals target workspace name, and flags revoked/missing codes", async () => {
+  const srv = await startTestServer();
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName: "林晨",
+        email: "linchen@example.com",
+        password: "password1234",
+        workspaceName: "产品研发协作空间",
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const reg = (await regRes.json()) as {
+      sessionToken: string;
+      project: { id: string };
+    };
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${reg.sessionToken}`,
+    };
+
+    const invRes = await fetch(`${srv.baseUrl}/api/v1/workspace/invites`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        role: "member",
+        projectIds: [reg.project.id],
+        maxUses: 5,
+      }),
+    });
+    assert.equal(invRes.status, 201);
+    const { invite } = (await invRes.json()) as { invite: { code: string } };
+
+    // 1. Valid invite preview works unauthenticated
+    const okRes = await fetch(
+      `${srv.baseUrl}/api/v1/auth/invite-preview?code=${encodeURIComponent(invite.code)}`,
+    );
+    assert.equal(okRes.status, 200);
+    const okData = (await okRes.json()) as {
+      valid: boolean;
+      code: string;
+      workspaceName?: string;
+      role?: string;
+      projectCount?: number;
+    };
+    assert.equal(okData.valid, true);
+    assert.equal(okData.code, invite.code);
+    assert.equal(okData.workspaceName, "产品研发协作空间");
+    assert.equal(okData.role, "member");
+    assert.equal(okData.projectCount, 1);
+
+    // 2. Unknown code returns valid=false
+    const missRes = await fetch(`${srv.baseUrl}/api/v1/auth/invite-preview?code=INV-DOES-NOT-EXIST`);
+    assert.equal(missRes.status, 200);
+    const missData = (await missRes.json()) as { valid: boolean; reason?: string };
+    assert.equal(missData.valid, false);
+    assert.ok(missData.reason?.includes("未找到"));
+
+    // 3. Revoked invite returns valid=false with revoked reason
+    const revRes = await fetch(
+      `${srv.baseUrl}/api/v1/workspace/invites/${encodeURIComponent(invite.code)}/revoke`,
+      { method: "POST", headers },
+    );
+    assert.equal(revRes.status, 200);
+
+    const afterRevRes = await fetch(
+      `${srv.baseUrl}/api/v1/auth/invite-preview?code=${encodeURIComponent(invite.code)}`,
+    );
+    assert.equal(afterRevRes.status, 200);
+    const afterRevData = (await afterRevRes.json()) as { valid: boolean; reason?: string };
+    assert.equal(afterRevData.valid, false);
+    assert.ok(afterRevData.reason?.includes("作废"));
+  } finally {
+    await srv.close();
+  }
+});

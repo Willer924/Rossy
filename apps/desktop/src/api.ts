@@ -27,6 +27,7 @@ import type {
   GraphOpOverride,
   GroupColor,
   InferredNodeStatus,
+  InvitePreviewResponse,
   LocalGitHubPrEntry,
   LocalWorktreeEntry,
   McpAuditLogEntry,
@@ -126,6 +127,14 @@ export const rossyApi = {
       baseUrl,
       skipAuth: true,
     }),
+
+  previewInvite: (baseUrl: string, code: string) =>
+    apiJson<InvitePreviewResponse>(
+      `/api/v1/auth/invite-preview?code=${encodeURIComponent(code)}`,
+      {},
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
 
   bootstrapWorkspace: (
     baseUrl: string,

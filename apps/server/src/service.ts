@@ -6278,6 +6278,47 @@ export class RossyService {
     return this.issueUserSession(account.memberId, account.workspaceId, input.deviceLabel);
   }
 
+  previewInvite(inviteCode: string): {
+    valid: boolean;
+    code: string;
+    workspaceName?: string;
+    role?: WorkspaceRole;
+    projectCount?: number;
+    expiresAt?: string;
+    reason?: string;
+  } {
+    const code = inviteCode.trim();
+    if (!code) {
+      return { valid: false, code: "", reason: "请输入邀请码或粘贴邀请链接" };
+    }
+    const invite = this.store.getInvite(code);
+    if (!invite) {
+      return { valid: false, code, reason: "未找到该邀请码，请核对后重试" };
+    }
+    if (invite.revokedAt) {
+      return { valid: false, code, reason: "该邀请码已被管理员作废" };
+    }
+    if (Date.parse(invite.expiresAt) <= Date.now()) {
+      return { valid: false, code, reason: "该邀请码已过期，请联系管理员重新生成" };
+    }
+    if (invite.usedCount >= invite.maxUses) {
+      return { valid: false, code, reason: "该邀请码已达到最大使用次数" };
+    }
+    const workspace = this.store.getWorkspace(invite.workspaceId);
+    const projectCount = invite.projectIds.filter((pid) => {
+      const p = this.store.getProject(pid);
+      return Boolean(p && p.workspaceId === invite.workspaceId);
+    }).length;
+    return {
+      valid: true,
+      code: invite.code,
+      workspaceName: workspace?.name ?? "团队协作空间",
+      role: invite.role,
+      projectCount,
+      expiresAt: invite.expiresAt,
+    };
+  }
+
   joinWithInvite(input: {
     inviteCode: string;
     email: string;
