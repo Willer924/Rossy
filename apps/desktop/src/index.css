@@ -242,3 +242,40 @@
   font-family: var(--font-sans);
   font-size: 12px;
 }
+
+/* Login showcase: Swiss dot-grid canvas + subtle living edge dash */
+.rossy-auth-dots {
+  background-color: var(--color-paper);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-ink-3) 30%, transparent) 1.2px,
+    transparent 1.2px
+  );
+  background-size: 24px 24px;
+}
+
+.rossy-auth-glow {
+  background: radial-gradient(
+    circle at 46% 40%,
+    color-mix(in srgb, var(--color-accent-soft) 85%, transparent) 0%,
+    transparent 58%
+  );
+}
+
+@keyframes rossyDashFlow {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.rossy-flow-dash {
+  animation: rossyDashFlow 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rossy-flow-dash {
+    animation: none;
+  }
+}

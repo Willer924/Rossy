@@ -1,14 +1,27 @@
-import { X } from "lucide-react";
+import { Check, Download, Github, Moon, Server, Sparkles, Sun, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import {
+  AntigravityIcon,
+  ClaudeIcon,
+  CodexIcon,
+  DingTalkIcon,
+  FeishuIcon,
+  SlackIcon,
+  WeComIcon,
+  WorkBuddyIcon,
+} from "./BrandIcons";
+import {
   detectDefaultServerUrl,
   isLocalServerUrl,
+  loadDeviceSettings,
   parseInviteInput,
+  saveDeviceSettings,
   upsertSavedProfile,
 } from "../authStorage";
 import type { AuthStatusResponse, SavedAccountProfile } from "../types";
 import { getDesktopDeviceLabel } from "../utils/platform";
+import { applyThemeMode, resolveThemeMode } from "../utils/theme";
 
 type AuthTab = "login" | "register" | "join" | "bootstrap";
 
@@ -19,6 +32,14 @@ function readInviteCodeFromLocation(): string {
     return (sp.get("invite") || sp.get("code") || "").trim();
   } catch {
     return "";
+  }
+}
+
+function formatHostLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return rawUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "") || "getrossy.me";
   }
 }
 
@@ -40,9 +61,13 @@ export function AuthScreen({
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [checking, setChecking] = useState(true);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [showServerEditor, setShowServerEditor] = useState(false);
   const [tab, setTab] = useState<AuthTab>(() => (initialInviteCode ? "join" : "login"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
+    resolveThemeMode(loadDeviceSettings().themeMode ?? "light"),
+  );
 
   // Login form
   const [email, setEmail] = useState("");
@@ -92,10 +117,11 @@ export function AuthScreen({
           ? `连不上服务器：${err.message}。请检查地址，或确认服务器已经启动。`
           : "连不上服务器。请检查地址，或确认服务器已经启动。",
       );
+      setShowServerEditor(true);
     } finally {
       if (seq === probeSeqRef.current) setChecking(false);
     }
-  }, []);
+  }, [initialInviteCode]);
 
   // F19: an invite link pointing at a different server must be explicitly confirmed
   // (phishing guard) instead of silently replacing the server address.
@@ -124,6 +150,14 @@ export function AuthScreen({
       if (timer) clearTimeout(timer);
     };
   }, [status, serverUrl, probeServer]);
+
+  function handleToggleTheme() {
+    const next = resolvedTheme === "dark" ? "light" : "dark";
+    setResolvedTheme(next);
+    applyThemeMode(next);
+    const current = loadDeviceSettings();
+    saveDeviceSettings({ ...current, themeMode: next });
+  }
 
   // Auto-parse invite URL if pasted in invite box (e.g. rossy://join?server=...&code=...)
   function handleInviteChange(val: string) {
@@ -195,7 +229,7 @@ export function AuthScreen({
     }
     if (parsed.serverUrl && parsed.serverUrl !== cleanUrl) {
       setInviteServerPrompt(parsed.serverUrl);
-      setError(`邀请链接指向另一台服务器（${parsed.serverUrl}），确认可信后请先点击上方“切换到这台服务器”`);
+      setError(`邀请链接指向另一台服务器（${parsed.serverUrl}），确认可信后请先点击上方切换到这台服务器`);
       return;
     }
     setBusy(true);
@@ -270,56 +304,474 @@ export function AuthScreen({
     }
   }
 
-  const card = (
-    <div className="relative grid w-full max-w-[880px] overflow-hidden rounded-modal border border-rule bg-paper shadow-modal md:grid-cols-[310px_1fr]">
-      {mode === "modal" && onClose && (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭"
-          className="absolute right-4 top-4 z-10 rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
+  const inputCls =
+    "w-full rounded-btn border border-rule bg-surface px-3 py-2 text-body text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-ink";
+
+  const availableTabs: Array<{ id: AuthTab; label: string; testId?: string }> = [
+    { id: "login", label: "登录", testId: "auth-tab-login" },
+    ...(status?.publicSignupEnabled
+      ? [{ id: "register" as const, label: "免费注册", testId: "auth-tab-register" }]
+      : []),
+    { id: "join", label: "邀请码加入", testId: "auth-tab-join" },
+    ...(!status || (!status.initialized && !status.publicSignupEnabled)
+      ? [{ id: "bootstrap" as const, label: "创建空间" }]
+      : []),
+  ];
+
+  const authFormPanel = (
+    <div className="w-full">
+      <div className="mb-5">
+        <h2 className="text-display font-semibold tracking-tight text-ink">
+          {mode === "modal"
+            ? "添加或切换账号"
+            : tab === "register"
+              ? "免费创建独立空间"
+              : tab === "bootstrap"
+                ? "初始化工作空间"
+                : tab === "join"
+                  ? "用邀请码加入团队"
+                  : "欢迎来到 Rossy"}
+        </h2>
+        <p className="mt-1 text-body text-ink-2">
+          {mode === "modal"
+            ? "登录后保存在本机，可在左下角随时切换多个空间"
+            : tab === "register"
+              ? "30 秒开启专属协作画布，数据与其他团队严格隔离"
+              : tab === "bootstrap"
+                ? "你将成为该私有部署工作空间的管理员"
+                : status?.publicSignupEnabled
+                  ? "登录已有空间，或 30 秒免费创建团队工作流"
+                  : "输入账号密码登录，或粘贴团队邀请码加入"}
+        </p>
+      </div>
+
+      {/* Segmented Mode Switcher */}
+      <div
+        role="tablist"
+        className="mb-5 grid gap-1 rounded-card border border-rule bg-sunken p-1 text-body"
+        style={{ gridTemplateColumns: `repeat(${availableTabs.length}, minmax(0, 1fr))` }}
+      >
+        {availableTabs.map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={item.testId}
+              onClick={() => {
+                setTab(item.id);
+                setError(null);
+              }}
+              className={`rounded-btn px-2 py-1.5 text-center font-medium transition-colors ${
+                active
+                  ? "bg-surface text-ink shadow-card"
+                  : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 rounded-btn border border-collide/40 bg-collide-soft px-3 py-2 text-body text-collide"
         >
-          <X className="h-4 w-4" />
-        </button>
+          {error}
+        </div>
       )}
 
-      {/* Left: product + server */}
-      <div className="flex flex-col justify-between border-b border-rule bg-sunken p-6 md:border-b-0 md:border-r">
-        <div>
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2.5">
-              <img
-                src="/favicon.png"
-                alt="Rossy"
-                className="h-8 w-8 rounded-btn shadow-card ring-1 ring-rule-strong/50"
-              />
-              <span className="text-display font-semibold text-ink">Rossy</span>
-            </span>
-            <span className="text-caption text-ink-3">
-              {isTauriRuntime() ? "桌面端" : "浏览器"}
-            </span>
+      {/* TAB 1: Login */}
+      {tab === "login" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleLogin();
+          }}
+          className="space-y-3.5 text-caption"
+        >
+          <div>
+            <label className="mb-1.5 block font-medium text-ink-2">邮箱</label>
+            <input
+              type="email"
+              required
+              autoFocus={mode === "fullscreen"}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@yourteam.com"
+              className={inputCls}
+            />
           </div>
-          <p className="mt-2 text-body text-ink-2">
-            人和 Agent 在同一张图上分工：谁在做什么，哪件事在等人，谁和谁改到了同一个文件。
-          </p>
+          <div>
+            <label className="mb-1.5 block font-medium text-ink-2">密码</label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="输入密码"
+              className={inputCls}
+            />
+          </div>
 
-          {/* Server Connection Block */}
-          <div className="mt-6 border-t border-rule pt-4">
-            <div className="mb-1.5 flex items-center justify-between text-caption">
-              <label htmlFor="rossy-server-url" className="font-medium text-ink-2">
+          <button
+            type="submit"
+            disabled={busy || !status}
+            className="mt-1.5 w-full rounded-btn bg-ink px-4 py-2.5 text-body font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+          >
+            {busy ? "正在登录…" : "登录进入工作台"}
+          </button>
+
+          {/* Demo Mode: 1-Click Real-Session Login Shortcuts */}
+          {status?.authMode === "demo" &&
+            status.demoAccounts &&
+            status.demoAccounts.length > 0 && (
+              <div className="mt-5 border-t border-rule pt-4">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <span className="text-caption font-medium text-ink-2">体验账号，点击快速登录</span>
+                  <span className="text-caption text-ink-3">
+                    默认密码 <span className="font-mono">{status.demoAccounts[0]?.defaultPassword}</span>
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {status.demoAccounts.map((acc) => (
+                    <button
+                      key={acc.memberId}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleLogin(acc.email, acc.defaultPassword)}
+                      className="flex items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-left hover:bg-sunken disabled:opacity-50"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-body font-medium text-ink">
+                          {acc.displayName}
+                        </div>
+                        <div className="truncate text-caption text-ink-3">{acc.email}</div>
+                      </div>
+                      <span className="shrink-0 text-caption text-ink-3">
+                        {acc.workspaceRole === "admin" ? "管理员" : "成员"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+        </form>
+      )}
+
+      {/* TAB 1.5: Public Self-Registration */}
+      {tab === "register" && status?.publicSignupEnabled && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleRegister();
+          }}
+          className="space-y-3 text-caption"
+        >
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">你的名字</label>
+              <input
+                required
+                value={regName}
+                onChange={(e) => setRegName(e.target.value)}
+                placeholder="例如：Willer"
+                data-testid="reg-display-name"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">邮箱</label>
+              <input
+                type="email"
+                required
+                value={regEmail}
+                onChange={(e) => setRegEmail(e.target.value)}
+                placeholder="you@yourteam.com"
+                data-testid="reg-email"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">密码</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={regPassword}
+                onChange={(e) => setRegPassword(e.target.value)}
+                placeholder="至少 6 位"
+                data-testid="reg-password"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">工作空间名称（可选）</label>
+              <input
+                value={regWsName}
+                onChange={(e) => setRegWsName(e.target.value)}
+                placeholder="留空按昵称自动命名"
+                data-testid="reg-workspace-name"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 rounded-btn border border-rule bg-paper px-3 py-2 text-caption text-ink-2">
+            <input
+              type="checkbox"
+              checked={regStarterNodes}
+              onChange={(e) => setRegStarterNodes(e.target.checked)}
+              className="h-3.5 w-3.5 accent-ink"
+            />
+            <span>预置 3 个双轨入门示例节点（方便快速上手，可随时删除）</span>
+          </label>
+
+          <button
+            type="submit"
+            disabled={busy}
+            data-testid="auth-register-submit"
+            className="mt-1 w-full rounded-btn bg-ink px-4 py-2.5 text-body font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+          >
+            {busy ? "正在创建专属空间…" : "免费创建独立空间"}
+          </button>
+        </form>
+      )}
+
+      {/* TAB 2: Join via Invite Code or rossy://join Link */}
+      {tab === "join" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleJoin();
+          }}
+          className="space-y-3 text-caption"
+        >
+          <div>
+            <label className="mb-1.5 block font-medium text-ink-2">邀请码或邀请链接</label>
+            <input
+              required
+              value={inviteRaw}
+              onChange={(e) => handleInviteChange(e.target.value)}
+              placeholder="INV-DEMO-2026 或 rossy://join?server=…"
+              className={`${inputCls} font-mono`}
+            />
+            {inviteServerPrompt && (
+              <div className="mt-2 rounded-btn border border-wait/40 bg-wait-soft/40 px-3 py-2 text-caption text-ink">
+                <div>
+                  <span className="font-medium text-wait">这个邀请链接指向另一台服务器 </span>
+                  <span className="break-all font-mono">{inviteServerPrompt}</span>
+                  ，当前是 <span className="break-all font-mono">{serverUrl}</span>
+                  。切换后你的邮箱和密码会发到那台服务器，请确认它可信。
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleConfirmInviteServer}
+                  className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                >
+                  切换到这台服务器
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">名字</label>
+              <input
+                required
+                value={joinName}
+                onChange={(e) => setJoinName(e.target.value)}
+                placeholder="例如：设计小张"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">邮箱</label>
+              <input
+                type="email"
+                required
+                value={joinEmail}
+                onChange={(e) => setJoinEmail(e.target.value)}
+                placeholder="zhang@team.com"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">密码</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={joinPassword}
+                onChange={(e) => setJoinPassword(e.target.value)}
+                placeholder="至少 6 位"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">负责方向（可选）</label>
+              <input
+                value={joinKeywords}
+                onChange={(e) => setJoinKeywords(e.target.value)}
+                placeholder="设计、前端、接口"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-1 w-full rounded-btn bg-ink px-4 py-2.5 text-body font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+          >
+            {busy ? "正在加入…" : "加入工作空间"}
+          </button>
+        </form>
+      )}
+
+      {/* TAB 3: Bootstrap a Brand-New Private Workspace */}
+      {tab === "bootstrap" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleBootstrap();
+          }}
+          className="space-y-3 text-caption"
+        >
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">工作空间名称</label>
+              <input
+                required
+                value={wsName}
+                onChange={(e) => setWsName(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">第一个项目</label>
+              <input
+                required
+                value={wsProject}
+                onChange={(e) => setWsProject(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">你的名字</label>
+              <input
+                required
+                value={bootName}
+                onChange={(e) => setBootName(e.target.value)}
+                placeholder="例如：Willer"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">邮箱</label>
+              <input
+                type="email"
+                required
+                value={bootEmail}
+                onChange={(e) => setBootEmail(e.target.value)}
+                placeholder="admin@yourteam.com"
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">密码</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={bootPassword}
+                onChange={(e) => setBootPassword(e.target.value)}
+                placeholder="至少 6 位"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block font-medium text-ink-2">
+                初始化令牌{status?.requiresBootstrapToken ? "（必填）" : "（可选）"}
+              </label>
+              <input
+                required={Boolean(status?.requiresBootstrapToken)}
+                value={bootToken}
+                onChange={(e) => setBootToken(e.target.value)}
+                placeholder="ROSSY_BOOTSTRAP_TOKEN"
+                className={`${inputCls} font-mono`}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-1 w-full rounded-btn bg-ink px-4 py-2.5 text-body font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+          >
+            {busy ? "正在创建…" : "创建工作空间"}
+          </button>
+        </form>
+      )}
+
+      {/* Quiet Collapsible Self-Hosted Server Switcher (hidden by default!) */}
+      <div className="mt-6 border-t border-rule pt-4 text-caption">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-ink-3">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                checking ? "bg-ink-3" : status ? "bg-done" : "bg-collide"
+              }`}
+            />
+            {checking
+              ? "正在连接…"
+              : status
+                ? status.workspace?.name
+                  ? `已连接 · ${status.workspace.name}`
+                  : isLocalServerUrl(serverUrl)
+                    ? "已连接本机服务"
+                    : "已连接云端"
+                : "连接异常"}
+          </span>
+          <button
+            type="button"
+            data-testid="toggle-server-config-btn"
+            onClick={() => setShowServerEditor((v) => !v)}
+            className="inline-flex items-center gap-1 text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
+          >
+            <Server className="h-3 w-3" />
+            {showServerEditor ? "收起服务器设置" : "使用自托管服务器？切换地址"}
+          </button>
+        </div>
+
+        {(showServerEditor || Boolean(serverError)) && (
+          <div className="mt-3 space-y-2 rounded-btn border border-rule bg-paper p-3">
+            <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
+              <label htmlFor="rossy-server-url" className="font-medium">
                 服务器地址
               </label>
-              {checking ? (
-                <span className="text-ink-3">正在连接…</span>
-              ) : status ? (
-                <span className="inline-flex items-center gap-1.5 text-done">
-                  <span className="h-1.5 w-1.5 rounded-full bg-done" />
-                  已连接
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-collide">
-                  <span className="h-1.5 w-1.5 rounded-full bg-collide" />
-                  连不上
+              {status && (
+                <span className="text-ink-3">
+                  {status.authMode === "strict" ? "团队模式" : "本地体验环境"}
+                  {status.publicSignupEnabled ? " · 开放注册" : ""}
                 </span>
               )}
             </div>
@@ -329,7 +781,6 @@ export function AuthScreen({
                 value={serverUrl}
                 onChange={(e) => {
                   setServerUrl(e.target.value);
-                  // B-15 fix: clear stale probe result immediately when user edits server URL
                   setStatus(null);
                   setServerError(null);
                 }}
@@ -339,37 +790,21 @@ export function AuthScreen({
               <button
                 type="button"
                 onClick={() => void probeServer(serverUrl)}
-                className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-1 text-body font-medium text-ink hover:bg-hover"
+                className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-hover"
               >
                 连接
               </button>
             </div>
 
-            {status && (
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
-                {status.workspace && (
-                  <span className="truncate font-medium text-ink">{status.workspace.name}</span>
-                )}
-                <span className={status.authMode === "strict" ? "text-ink-2" : "text-wait"}>
-                  {status.authMode === "strict" ? "团队模式" : "本地体验环境"}
-                </span>
-                {status.publicSignupEnabled && (
-                  <span className="rounded-tag bg-done-soft px-1.5 py-0.5 font-medium text-done">
-                    开放注册
-                  </span>
-                )}
-              </div>
-            )}
-
             {serverError && (
-              <div className="mt-2 text-caption text-collide">
+              <div className="text-caption text-collide">
                 <div>{serverError}</div>
                 {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleStartLocalServer()}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
                     启动本机服务器
                   </button>
@@ -377,485 +812,313 @@ export function AuthScreen({
               </div>
             )}
           </div>
-        </div>
-
-        <ul className="mt-6 space-y-1.5 border-t border-rule pt-4 text-caption text-ink-2">
-          <li>你的登录和你的 Agent 令牌分开管理。等你确认的草稿只有你能看到。</li>
-          <li>可以保存多个账号，在左下角随时切换。</li>
-        </ul>
-      </div>
-
-      {/* Right: auth forms */}
-      <div className="bg-surface p-6">
-        <div className="mb-4">
-          <h2 className="text-title font-semibold text-ink">
-            {mode === "modal"
-              ? "添加账号"
-              : tab === "register"
-                ? "免费注册独立工作空间"
-                : tab === "bootstrap"
-                  ? "创建工作空间"
-                  : tab === "join"
-                    ? "用邀请码加入"
-                    : "登录"}
-          </h2>
-          <p className="mt-0.5 text-caption text-ink-2">
-            {mode === "modal"
-              ? "登录后保存在本机，可在左下角随时切换"
-              : tab === "register"
-                ? "30 秒创建你的专属协作空间，数据与其他团队严格隔离，可随时邀请队友"
-                : tab === "bootstrap"
-                  ? "你将成为工作空间管理员"
-                  : status?.publicSignupEnabled
-                    ? "登录已有账号、免费注册独立空间，或输入邀请码加入团队"
-                    : "输入账号密码，或通过邀请码加入"}
-          </p>
-        </div>
-
-        {/* Mode Switcher Tabs */}
-        <div role="tablist" className="mb-5 flex gap-5 border-b border-rule text-body">
-          <button
-            type="button"
-            onClick={() => {
-              setTab("login");
-              setError(null);
-            }}
-            role="tab"
-            aria-selected={tab === "login"}
-            data-testid="auth-tab-login"
-            className={`-mb-px border-b-2 pb-2 ${
-              tab === "login"
-                ? "border-ink font-medium text-ink"
-                : "border-transparent text-ink-2 hover:text-ink"
-            }`}
-          >
-            登录
-          </button>
-          {status?.publicSignupEnabled && (
-            <button
-              type="button"
-              onClick={() => {
-                setTab("register");
-                setError(null);
-              }}
-              role="tab"
-              aria-selected={tab === "register"}
-              data-testid="auth-tab-register"
-              className={`-mb-px border-b-2 pb-2 ${
-                tab === "register"
-                  ? "border-ink font-medium text-ink"
-                  : "border-transparent text-ink-2 hover:text-ink"
-              }`}
-            >
-              免费注册
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setTab("join");
-              setError(null);
-            }}
-            role="tab"
-            aria-selected={tab === "join"}
-            data-testid="auth-tab-join"
-            className={`-mb-px border-b-2 pb-2 ${
-              tab === "join"
-                ? "border-ink font-medium text-ink"
-                : "border-transparent text-ink-2 hover:text-ink"
-            }`}
-          >
-            用邀请码加入
-          </button>
-          {(!status || (!status.initialized && !status.publicSignupEnabled)) && (
-            <button
-              type="button"
-              onClick={() => {
-                setTab("bootstrap");
-                setError(null);
-              }}
-              role="tab"
-              aria-selected={tab === "bootstrap"}
-              className={`-mb-px border-b-2 pb-2 ${
-                tab === "bootstrap"
-                  ? "border-ink font-medium text-ink"
-                  : "border-transparent text-ink-2 hover:text-ink"
-              }`}
-            >
-              创建工作空间
-            </button>
-          )}
-        </div>
-
-        {error && (
-          <div role="alert" className="mb-4 rounded-tag border border-collide/40 bg-collide-soft px-3 py-2 text-body text-collide">
-            {error}
-          </div>
-        )}
-
-        {/* TAB 1: Login */}
-        {tab === "login" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleLogin();
-            }}
-            className="space-y-3.5 text-caption"
-          >
-            <div>
-              <label className="mb-1 block font-medium text-ink-2">邮箱</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@yourteam.com"
-                className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-medium text-ink-2">密码</label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy || !status}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-            >
-              {busy ? "正在登录…" : "登录"}
-            </button>
-
-            {/* Demo Mode: 1-Click Real-Session Login Shortcuts (Calls real scrypt login!) */}
-            {status?.authMode === "demo" &&
-              status.demoAccounts &&
-              status.demoAccounts.length > 0 && (
-                <div className="mt-6 border-t border-rule pt-4">
-                  <div className="mb-2 flex items-center justify-between gap-3">
-                    <span className="text-caption font-medium text-ink-2">体验账号，点击快速登录</span>
-                    <span className="text-caption text-ink-3">
-                      默认密码 <span className="font-mono">{status.demoAccounts[0]?.defaultPassword}</span>
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {status.demoAccounts.map((acc) => (
-                      <button
-                        key={acc.memberId}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleLogin(acc.email, acc.defaultPassword)}
-                        className="flex items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-left hover:bg-sunken disabled:opacity-50"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-body font-medium text-ink">
-                            {acc.displayName}
-                          </div>
-                          <div className="truncate text-caption text-ink-3">{acc.email}</div>
-                        </div>
-                        <span className="shrink-0 text-caption text-ink-3">
-                          {acc.workspaceRole === "admin" ? "管理员" : "成员"}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-          </form>
-        )}
-
-        {/* TAB 1.5: Public Self-Registration (Isolated Multi-Tenant Workspace) */}
-        {tab === "register" && status?.publicSignupEnabled && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleRegister();
-            }}
-            className="space-y-3 text-caption"
-          >
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">你的名字</label>
-                <input
-                  required
-                  value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
-                  placeholder="例如：Willer"
-                  data-testid="reg-display-name"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">邮箱</label>
-                <input
-                  type="email"
-                  required
-                  value={regEmail}
-                  onChange={(e) => setRegEmail(e.target.value)}
-                  placeholder="you@yourteam.com"
-                  data-testid="reg-email"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">密码</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
-                  placeholder="至少 6 位"
-                  data-testid="reg-password"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">
-                  工作空间名称（可选）
-                </label>
-                <input
-                  value={regWsName}
-                  onChange={(e) => setRegWsName(e.target.value)}
-                  placeholder="留空则按昵称自动命名"
-                  data-testid="reg-workspace-name"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 rounded-tag border border-rule bg-paper px-3 py-2 text-caption text-ink-2">
-              <input
-                type="checkbox"
-                checked={regStarterNodes}
-                onChange={(e) => setRegStarterNodes(e.target.checked)}
-                className="h-3.5 w-3.5 accent-ink"
-              />
-              <span>创建 3 个双轨入门示例节点（方便快速体验，可随时编辑或删除）</span>
-            </label>
-
-            <button
-              type="submit"
-              disabled={busy}
-              data-testid="auth-register-submit"
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-            >
-              {busy ? "正在创建专属空间…" : "免费创建独立空间"}
-            </button>
-          </form>
-        )}
-
-        {/* TAB 2: Join via Invite Code or rossy://join Link */}
-        {tab === "join" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleJoin();
-            }}
-            className="space-y-3 text-caption"
-          >
-            <div>
-              <label className="mb-1 block font-medium text-ink-2">邀请码或邀请链接</label>
-              <input
-                required
-                value={inviteRaw}
-                onChange={(e) => handleInviteChange(e.target.value)}
-                placeholder="INV-DEMO-2026 或 rossy://join?server=…"
-                className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 font-mono text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-              />
-              {inviteServerPrompt && (
-                <div className="mt-2 rounded-tag border border-wait/40 px-3 py-2 text-caption text-ink">
-                  <div>
-                    <span className="font-medium text-wait">这个邀请链接指向另一台服务器 </span>
-                    <span className="break-all font-mono">{inviteServerPrompt}</span>
-                    ，当前是 <span className="break-all font-mono">{serverUrl}</span>
-                    。切换后你的邮箱和密码会发到那台服务器，请确认它可信。
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleConfirmInviteServer}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                  >
-                    切换到这台服务器
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">名字</label>
-                <input
-                  required
-                  value={joinName}
-                  onChange={(e) => setJoinName(e.target.value)}
-                  placeholder="例如：设计小张"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">邮箱</label>
-                <input
-                  type="email"
-                  required
-                  value={joinEmail}
-                  onChange={(e) => setJoinEmail(e.target.value)}
-                  placeholder="zhang@team.com"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">密码</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={joinPassword}
-                  onChange={(e) => setJoinPassword(e.target.value)}
-                  placeholder="至少 6 位"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">
-                  你负责的方向（Agent 据此分派消息）
-                </label>
-                <input
-                  value={joinKeywords}
-                  onChange={(e) => setJoinKeywords(e.target.value)}
-                  placeholder="设计、视觉、Figma"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-            >
-              {busy ? "正在加入…" : "加入"}
-            </button>
-          </form>
-        )}
-
-        {/* TAB 3: Bootstrap a Brand-New Cloud Workspace */}
-        {tab === "bootstrap" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleBootstrap();
-            }}
-            className="space-y-3 text-caption"
-          >
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">工作空间名称</label>
-                <input
-                  required
-                  value={wsName}
-                  onChange={(e) => setWsName(e.target.value)}
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">第一个项目</label>
-                <input
-                  required
-                  value={wsProject}
-                  onChange={(e) => setWsProject(e.target.value)}
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">你的名字</label>
-                <input
-                  required
-                  value={bootName}
-                  onChange={(e) => setBootName(e.target.value)}
-                  placeholder="例如：Willer"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">邮箱</label>
-                <input
-                  type="email"
-                  required
-                  value={bootEmail}
-                  onChange={(e) => setBootEmail(e.target.value)}
-                  placeholder="admin@yourteam.com"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">密码</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={bootPassword}
-                  onChange={(e) => setBootPassword(e.target.value)}
-                  placeholder="至少 6 位"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-ink-2">
-                  初始化令牌{status?.requiresBootstrapToken ? "（必填）" : "（服务器配置了才需要）"}
-                </label>
-                <input
-                  required={Boolean(status?.requiresBootstrapToken)}
-                  value={bootToken}
-                  onChange={(e) => setBootToken(e.target.value)}
-                  placeholder="ROSSY_BOOTSTRAP_TOKEN"
-                  className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 font-mono text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="mt-1 w-full rounded-btn bg-ink px-4 py-2 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-            >
-              {busy ? "正在创建…" : "创建工作空间"}
-            </button>
-          </form>
         )}
       </div>
     </div>
   );
 
+  // Modal mode (inside app: clean compact single-column dialog)
   if (mode === "modal") {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4">
-        {card}
+        <div className="relative w-full max-w-[460px] rounded-modal border border-rule bg-surface p-6 shadow-modal">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭"
+              className="absolute right-4 top-4 rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+          {authFormPanel}
+        </div>
       </div>
     );
   }
 
+  // Fullscreen Option 1: Asymmetric Split Living Canvas Showcase + Calm Auth Panel
   return (
-    <div className="flex min-h-screen w-screen items-center justify-center bg-paper p-6">
-      {card}
+    <div className="grid min-h-screen w-screen bg-surface lg:grid-cols-[1.22fr_0.78fr]">
+      {/* Left Showcase: Swiss Dot-Grid Canvas + Micro Live Workflow Story */}
+      <aside className="rossy-auth-dots relative hidden flex-col justify-between overflow-hidden border-r border-rule px-10 py-8 lg:flex xl:px-14 xl:py-10">
+        <div className="rossy-auth-glow pointer-events-none absolute inset-0 opacity-80" />
+
+        {/* Top Brand Row */}
+        <div className="relative z-10 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/favicon.png"
+              alt="Rossy"
+              className="h-8 w-8 rounded-btn shadow-card ring-1 ring-rule-strong/50"
+            />
+            <span className="text-title font-bold tracking-tight text-ink">Rossy</span>
+            <span className="rounded-tag bg-pill-doc px-2 py-0.5 font-mono text-caption font-medium text-pill-doc-ink">
+              BYOA · MCP v0.5
+            </span>
+          </div>
+          <span className="font-mono text-caption text-ink-3">{formatHostLabel(serverUrl)}</span>
+        </div>
+
+        {/* Centerpiece: 3-Node Zero-Overlap Mini Spatial Canvas */}
+        <div className="relative z-10 mx-auto my-4 h-[356px] w-full max-w-[660px]">
+          <svg
+            viewBox="0 0 660 356"
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            aria-hidden="true"
+          >
+            <defs>
+              <marker
+                id="rossy-auth-arr-accent"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-accent)" />
+              </marker>
+              <marker
+                id="rossy-auth-arr-muted"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-rule-strong)" />
+              </marker>
+            </defs>
+            {/* Card 1 -> Card 2 living handoff curve */}
+            <path
+              d="M 244 74 C 316 74, 314 146, 384 146"
+              fill="none"
+              stroke="var(--color-accent)"
+              strokeWidth="2"
+              strokeDasharray="5 4"
+              className="rossy-flow-dash"
+              markerEnd="url(#rossy-auth-arr-accent)"
+            />
+            {/* Card 2 -> Card 3 Ghost proposal curve */}
+            <path
+              d="M 520 250 C 520 292, 410 294, 306 294"
+              fill="none"
+              stroke="var(--color-rule-strong)"
+              strokeWidth="1.6"
+              strokeDasharray="4 4"
+              markerEnd="url(#rossy-auth-arr-muted)"
+            />
+          </svg>
+
+          {/* Card 1: Product Upstream Handoff (WorkBuddy) */}
+          <div className="absolute left-0 top-3 w-[244px] rounded-card border border-rule bg-surface p-3.5 shadow-card">
+            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
+              <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-2 py-0.5 font-medium text-done">
+                已定稿
+              </span>
+              <div className="flex items-center gap-1">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-blue text-caption font-semibold text-surface">
+                  刘
+                </span>
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-blue bg-surface font-mono text-caption font-semibold text-id-blue">
+                  W
+                </span>
+              </div>
+            </div>
+            <div className="text-body font-semibold text-ink">确认登录错误码与限流文案</div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption text-ink-3">
+              <span className="rounded-tag bg-pill-doc px-1.5 py-0.5 text-pill-doc-ink">
+                登录错误码规范.md · v1
+              </span>
+              <span className="inline-flex items-center gap-1 font-medium text-ink-2">
+                <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0" />
+                WorkBuddy
+              </span>
+            </div>
+          </div>
+
+          {/* Clean Floating Pill positioned ABOVE the curve (zero card overlap) */}
+          <div className="absolute left-[260px] top-[28px] z-20 inline-flex items-center gap-1.5 rounded-full border border-accent/50 bg-surface px-3 py-1 text-caption font-medium text-accent shadow-card">
+            <Sparkles className="h-3 w-3 shrink-0" />
+            <span>同意直读 · 零复制自动注入</span>
+          </div>
+
+          {/* Card 2: Engineering Downstream Active (Codex + Antigravity) */}
+          <div className="absolute right-0 top-[96px] w-[274px] rounded-card border border-accent bg-surface p-3.5 shadow-pop ring-4 ring-accent-soft">
+            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
+              <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 font-medium text-accent">
+                进行中 · P1
+              </span>
+              <div className="flex items-center gap-1">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-teal text-caption font-semibold text-surface">
+                  W
+                </span>
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-teal bg-surface font-mono text-caption font-semibold text-id-teal">
+                  C
+                </span>
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-purple bg-surface font-mono text-caption font-semibold text-id-purple">
+                  A
+                </span>
+              </div>
+            </div>
+            <div className="text-body font-semibold text-ink">联调登录接口与错误码处理</div>
+            <div className="mt-2 flex items-center gap-1.5 rounded-tag bg-done-soft px-2.5 py-1.5 text-caption font-medium text-done">
+              <CodexIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>已由 Willer Codex 自动直读规范文档</span>
+            </div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 font-mono text-caption text-ink-2">
+              <span>feat/login-err · CI 通过</span>
+              <span>65%</span>
+            </div>
+          </div>
+
+          {/* Card 3: Ghost AI Graph Proposal (Antigravity) */}
+          <div className="absolute bottom-3 left-7 w-[272px] rounded-card border border-dashed border-accent bg-surface/90 p-3.5 shadow-card">
+            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
+              <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-2 py-0.5 font-medium text-wait">
+                <Sparkles className="h-3 w-3" />
+                AI 建图提案 · 待确认
+              </span>
+              <span className="inline-flex items-center gap-1 font-medium text-ink-2">
+                <AntigravityIcon className="h-3.5 w-3.5 shrink-0" />
+                Antigravity
+              </span>
+            </div>
+            <div className="text-body font-semibold text-ink">补齐 429 频率限制回归验收节点</div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption">
+              <span className="font-medium text-accent">预览落图</span>
+              <span className="text-ink-3">不经审批不改图</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Editorial Copy + Ecosystem Pills + Trust Footer */}
+        <div className="relative z-10">
+          <h1 className="text-display font-bold tracking-tight text-ink xl:text-[26px] xl:leading-[34px]">
+            人和个人 Agent，在同一张图上协同。
+          </h1>
+          <p className="mt-2.5 max-w-[540px] text-body leading-relaxed text-ink-2">
+            不用统一模型，也不用再手动复制粘贴。上游定稿一键推给你的个人 Agent 零复制直读，依赖变化、代码冲突与建图提案实时同步在一张画布上。
+          </p>
+
+          <div className="mt-4 space-y-2 text-caption">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
+                <AntigravityIcon className="h-4 w-4 shrink-0" />
+                Antigravity
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
+                <CodexIcon className="h-3.5 w-3.5 shrink-0 text-ink" />
+                Codex
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
+                <WorkBuddyIcon className="h-4 w-4 shrink-0" />
+                WorkBuddy
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
+                <ClaudeIcon className="h-4 w-4 shrink-0" />
+                Claude Code
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-0.5 text-ink-3">群推送</span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
+                <FeishuIcon className="h-3.5 w-3.5 shrink-0" />
+                飞书
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
+                <DingTalkIcon className="h-3.5 w-3.5 shrink-0" />
+                钉钉
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
+                <WeComIcon className="h-3.5 w-3.5 shrink-0" />
+                企业微信
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
+                <SlackIcon className="h-3.5 w-3.5 shrink-0" />
+                Slack
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-rule pt-4 text-caption text-ink-3">
+            <span className="inline-flex items-center gap-1">
+              <Check className="h-3.5 w-3.5 text-done" />
+              本人同意才开放文档正文
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Check className="h-3.5 w-3.5 text-done" />
+              个人令牌与草稿严格隔离
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Check className="h-3.5 w-3.5 text-done" />
+              MIT 开源 · 支持 Docker 私有部署
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Column: Clean Breathing Auth Form */}
+      <main className="flex flex-col justify-between bg-surface px-6 py-6 sm:px-10 sm:py-8">
+        {/* Top Utility Row (Mobile logo + Desktop Releases / GitHub / Theme Toggle) */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 lg:invisible">
+            <img
+              src="/favicon.png"
+              alt="Rossy"
+              className="h-7 w-7 rounded-btn shadow-card ring-1 ring-rule-strong/50"
+            />
+            <span className="text-section font-bold text-ink">Rossy</span>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-caption">
+            {!isTauriRuntime() && (
+              <a
+                href="https://github.com/Willer924/Rossy/releases"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-btn px-2.5 py-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>下载桌面端</span>
+              </a>
+            )}
+            <a
+              href="https://github.com/Willer924/Rossy"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-btn px-2.5 py-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+            >
+              <Github className="h-3.5 w-3.5" />
+              <span>GitHub</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              title={resolvedTheme === "dark" ? "切换到暖纸浅色" : "切换到曜石深色"}
+              aria-label={resolvedTheme === "dark" ? "切换到暖纸浅色" : "切换到曜石深色"}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-paper text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Centered Form */}
+        <div className="mx-auto my-8 w-full max-w-[384px]">{authFormPanel}</div>
+
+        {/* Subtle Bottom Hint */}
+        <div className="text-center text-caption text-ink-3">
+          登录后可在 3 分钟内通过单人模拟队友交接体验完整闭环
+        </div>
+      </main>
     </div>
   );
 }

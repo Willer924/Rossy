@@ -1,0 +1,126 @@
+import { useId, type SVGProps } from "react";
+
+type IconProps = SVGProps<SVGSVGElement>;
+
+/** Google Antigravity: ascending gravity arch with four-color Google spectrum */
+export function AntigravityIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  const gradId = useId();
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <defs>
+        <linearGradient id={gradId} x1="3" y1="20" x2="21" y2="4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="38%" stopColor="#34A853" />
+          <stop offset="72%" stopColor="#FBBC05" />
+          <stop offset="100%" stopColor="#EA4335" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M5.2 19.2C7.4 13.1 9.5 4.8 12 4.8C14.5 4.8 16.6 13.1 18.8 19.2C19.2 20.1 18.1 20.8 17.3 20.1C15.4 18.5 13.9 16.9 12 16.9C10.1 16.9 8.6 18.5 6.7 20.1C5.9 20.8 4.8 20.1 5.2 19.2Z"
+        fill={`url(#${gradId})`}
+      />
+      <circle cx="12" cy="12.2" r="2.1" fill="var(--color-surface)" />
+    </svg>
+  );
+}
+
+/** OpenAI Codex: official 6-lobe geometric knot */
+export function CodexIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true" {...props}>
+      <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.896zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5Z" />
+    </svg>
+  );
+}
+
+/** Anthropic Claude Code: warm terracotta starburst */
+export function ClaudeIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <g stroke="#D97757" strokeWidth="2.15" strokeLinecap="round">
+        <line x1="12" y1="2.8" x2="12" y2="21.2" />
+        <line x1="2.8" y1="12" x2="21.2" y2="12" />
+        <line x1="5.5" y1="5.5" x2="18.5" y2="18.5" />
+        <line x1="18.5" y1="5.5" x2="5.5" y2="18.5" />
+        <line x1="8.3" y1="3.7" x2="15.7" y2="20.3" />
+        <line x1="20.3" y1="8.3" x2="3.7" y2="15.7" />
+      </g>
+      <circle cx="12" cy="12" r="2.6" fill="#D97757" />
+    </svg>
+  );
+}
+
+/** Tencent WorkBuddy: vibrant blue collaborative spark badge */
+export function WorkBuddyIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  const gradId = useId();
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <defs>
+        <linearGradient id={gradId} x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1A73FF" />
+          <stop offset="100%" stopColor="#0044CC" />
+        </linearGradient>
+      </defs>
+      <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill={`url(#${gradId})`} />
+      <path
+        d="M6.4 8.2L8.7 15.6L11.2 10.1L13.7 15.6L16.1 8.2"
+        stroke="#FFFFFF"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="17.8" cy="15.2" r="1.4" fill="#67E8F9" />
+    </svg>
+  );
+}
+
+/** Feishu / Lark: iconic dual-tone folded wing */
+export function FeishuIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <path d="M4 5.5L13.2 11.4L9.2 19.2L4 14.5V5.5Z" fill="#00D6B9" />
+      <path d="M13.2 11.4L20.5 7.4L15.4 17.6L9.2 19.2L13.2 11.4Z" fill="#3370FF" />
+      <path d="M4 5.5L14.8 4.4L13.2 11.4L4 5.5Z" fill="#1456F0" />
+    </svg>
+  );
+}
+
+/** DingTalk: iconic winged lightning emblem */
+export function DingTalkIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <circle cx="12" cy="12" r="9.8" fill="#0089FF" />
+      <path
+        d="M7.2 8.2C9.6 9.1 13.8 10.1 16.8 9.8C16.1 11.5 14.9 12.8 13.6 13.4L15.4 13.9L11.1 18.6L11.9 14.8L9.6 14.4C8.4 13.4 7.5 11.2 7.2 8.2Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+}
+
+/** WeCom (企业微信): clean overlapping blue & green bubbles */
+export function WeComIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <path
+        d="M3.2 10.6C3.2 6.8 6.8 3.8 11.2 3.8C15.6 3.8 19.2 6.8 19.2 10.6C19.2 14.4 15.6 17.4 11.2 17.4C10.1 17.4 9.1 17.2 8.1 16.9L4.7 18.7L5.5 15.4C4.1 14.2 3.2 12.5 3.2 10.6Z"
+        fill="#1E80FF"
+      />
+      <circle cx="8.6" cy="10.4" r="1.15" fill="#FFFFFF" />
+      <circle cx="13.4" cy="10.4" r="1.15" fill="#FFFFFF" />
+      <circle cx="17.4" cy="16.2" r="4.2" fill="#07C160" stroke="var(--color-surface)" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+/** Slack: classic four-color octothorpe */
+export function SlackIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <path d="M6.2 14.5a2.1 2.1 0 1 1-2.1-2.1h2.1v2.1zm1 0a2.1 2.1 0 1 1 4.2 0v5.2a2.1 2.1 0 1 1-4.2 0v-5.2z" fill="#E01E5A" />
+      <path d="M9.3 6.2a2.1 2.1 0 1 1 2.1-2.1v2.1H9.3zm0 1a2.1 2.1 0 1 1 0 4.2H4.1a2.1 2.1 0 1 1 0-4.2h5.2z" fill="#36C5F0" />
+      <path d="M17.8 9.3a2.1 2.1 0 1 1 2.1 2.1h-2.1V9.3zm-1 0a2.1 2.1 0 1 1-4.2 0V4.1a2.1 2.1 0 1 1 4.2 0v5.2z" fill="#2EB67D" />
+      <path d="M14.7 17.8a2.1 2.1 0 1 1-2.1 2.1v-2.1h2.1zm0-1a2.1 2.1 0 1 1 0-4.2h5.2a2.1 2.1 0 1 1 0 4.2h-5.2z" fill="#ECB22E" />
+    </svg>
+  );
+}
