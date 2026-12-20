@@ -47,6 +47,7 @@ import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
 import { NodeCreateDialog, type NodeCreatePreset } from "./components/NodeCreateDialog";
+import { OnboardingBar } from "./components/OnboardingBar";
 import { RightInspector } from "./components/RightInspector";
 import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
 import { WorkflowGraph } from "./components/WorkflowGraph";
@@ -183,6 +184,8 @@ export function App() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [sidebarFocusWithin, setSidebarFocusWithin] = useState(false);
+  const [simBusy, setSimBusy] = useState(false);
+  const [onboardingDismissedMap, setOnboardingDismissedMap] = useState<Record<string, boolean>>({});
   const [showFilterPopover, setShowFilterPopover] = useState(false);
   const sidebarHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -1550,6 +1553,65 @@ export function App() {
     (filter.track !== "all" ? 1 : 0) +
     (filter.groupId === "__ungrouped__" ? 1 : 0);
 
+  const activeWorkspaceId = activeProfile?.workspaceId ?? "default";
+  const onboardingDismissed = useMemo(() => {
+    if (onboardingDismissedMap[activeWorkspaceId] !== undefined) {
+      return onboardingDismissedMap[activeWorkspaceId]!;
+    }
+    try {
+      return localStorage.getItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`) === "1";
+    } catch {
+      return false;
+    }
+  }, [activeWorkspaceId, onboardingDismissedMap]);
+
+  const handleDismissOnboarding = useCallback(() => {
+    setOnboardingDismissedMap((prev) => ({ ...prev, [activeWorkspaceId]: true }));
+    try {
+      localStorage.setItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeWorkspaceId]);
+
+  const handleRunSimulation = useCallback(async () => {
+    if (!activeProjectId || simBusy) return;
+    setSimBusy(true);
+    try {
+      const res = await rossyApi.simulateTeammateHandoff(activeProjectId);
+      setActiveTab("workflow");
+      setWorkflowViewMode("map");
+      setInspectorCollapsed(false);
+      refreshWorkspace();
+      setSelectedNodeId(res.downstreamNodeId);
+      showToast(
+        "已触发模拟队友交接与幽灵建图提案：点同意推送后，回个人 Agent 发任意一句即可实测零复制直读",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSimBusy(false);
+    }
+  }, [activeProjectId, refreshWorkspace, showToast, simBusy]);
+
+  const handleClearSimulation = useCallback(async () => {
+    if (!activeProjectId || simBusy) return;
+    setSimBusy(true);
+    try {
+      const res = await rossyApi.clearSimulatedTeammateHandoff(activeProjectId);
+      if (selectedNodeId && res.removedNodeIds.includes(selectedNodeId)) {
+        setSelectedNodeId(null);
+      }
+      setReviewingChangeSetId(null);
+      refreshWorkspace();
+      showToast("已清理全部单人演练数据");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSimBusy(false);
+    }
+  }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy]);
+
   // Visible active filter chips (zero hidden filter state!)
   const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
   if (filter.memberId !== "all") {
@@ -2617,6 +2679,20 @@ export function App() {
               )}
             </header>
 
+            {activeTab === "workflow" && (
+              <OnboardingBar
+                snapshot={snapshot}
+                currentMemberId={currentMemberId}
+                dismissed={onboardingDismissed}
+                simBusy={simBusy}
+                onDismiss={handleDismissOnboarding}
+                onOpenAgentSetup={() => setSettingsSection("my_agents")}
+                onRunSimulation={() => void handleRunSimulation()}
+                onClearSimulation={() => void handleClearSimulation()}
+                onOpenInvite={() => setSettingsSection("members_invites")}
+              />
+            )}
+
             {/* Keep-Alive main viewport */}
             <div className="relative flex-1 overflow-hidden">
               <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
@@ -2879,6 +2955,9 @@ export function App() {
         onClose={() => setSettingsSection(null)}
         onRefresh={refreshWorkspace}
         onToast={showToast}
+        onRunSimulation={() => void handleRunSimulation()}
+        onClearSimulation={() => void handleClearSimulation()}
+        simBusy={simBusy}
       />
 
       {/* New Project Dialog */}

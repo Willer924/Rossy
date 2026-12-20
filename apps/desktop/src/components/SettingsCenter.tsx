@@ -1,4 +1,5 @@
 import {
+  Bell,
   Check,
   Copy,
   Download,
@@ -12,7 +13,10 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Sun,
+  Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -29,6 +33,8 @@ import type {
   AgentScope,
   AutonomyLevel,
   CanvasInputMode,
+  ChatBotEventType,
+  ChatBotPlatform,
   DeletedWorkNodeSummary,
   DetectedLocalAgent,
   DeviceSettingsV2,
@@ -39,6 +45,7 @@ import type {
   McpAuditLogEntry,
   Member,
   Project,
+  ProjectChatBotChannel,
   ProjectGroup,
   ProjectSnapshot,
   ProjectTrack,
@@ -86,8 +93,8 @@ const SECTION_META: Array<{
     id: "my_agents",
     group: "我的 Agent 与本机",
     label: "我的 Agent",
-    scopeHint: "管理你名下的 Agent 接入、权限、Webhook 与调用记录",
-    keywords: "agent mcp codex claude cursor antigravity workbuddy openclaw langgraph webhook token 令牌 权限 审计",
+    scopeHint: "一行安装插件（MCP + Skill + 零复制 Hook）、权限与调用记录",
+    keywords: "agent mcp hook plugin 插件 一行 安装 codex claude cursor antigravity workbuddy openclaw langgraph webhook token 令牌 权限 审计 模拟",
   },
   {
     id: "device",
@@ -113,9 +120,9 @@ const SECTION_META: Array<{
   {
     id: "project_governance",
     group: "工作空间与项目",
-    label: "项目与 Agent 治理",
-    scopeHint: "对当前项目或工作空间生效",
-    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复",
+    label: "项目与通知治理",
+    scopeHint: "项目配置、飞书/钉钉/企业微信/Slack 群机器人推送与 Agent 治理",
+    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复 通知 群机器人 飞书 钉钉 企业微信 wecom slack webhook 推送",
   },
 ];
 
@@ -149,6 +156,103 @@ const GROUP_COLORS: Array<{ id: GroupColor; label: string }> = [
   { id: "stone", label: "暖灰" },
 ];
 
+type PluginCliClient = "antigravity" | "codex" | "workbuddy" | "claude";
+
+const PLUGIN_CLI_CLIENTS: Array<{
+  id: PluginCliClient;
+  agentKind: AgentKind;
+  label: string;
+  hookNote: string;
+}> = [
+  {
+    id: "antigravity",
+    agentKind: "antigravity",
+    label: "Antigravity",
+    hookNote: "PreInvocation 自动注入",
+  },
+  {
+    id: "codex",
+    agentKind: "codex",
+    label: "Codex",
+    hookNote: "UserPromptSubmit 自动注入",
+  },
+  {
+    id: "workbuddy",
+    agentKind: "workbuddy",
+    label: "WorkBuddy",
+    hookNote: "UserPromptSubmit 自动注入",
+  },
+  {
+    id: "claude",
+    agentKind: "claude_code",
+    label: "Claude Code",
+    hookNote: "UserPromptSubmit 自动注入",
+  },
+];
+
+const CHAT_BOT_PLATFORMS: Array<{
+  id: ChatBotPlatform;
+  label: string;
+  defaultName: string;
+  placeholder: string;
+  supportsSecret: boolean;
+}> = [
+  {
+    id: "feishu",
+    label: "飞书",
+    defaultName: "飞书项目群",
+    placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...",
+    supportsSecret: true,
+  },
+  {
+    id: "dingtalk",
+    label: "钉钉",
+    defaultName: "钉钉项目群",
+    placeholder: "https://oapi.dingtalk.com/robot/send?access_token=...",
+    supportsSecret: true,
+  },
+  {
+    id: "wecom",
+    label: "企业微信",
+    defaultName: "企业微信项目群",
+    placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
+    supportsSecret: false,
+  },
+  {
+    id: "slack",
+    label: "Slack",
+    defaultName: "Slack 项目频道",
+    placeholder: "https://hooks.slack.com/services/T000/B000/XXXX",
+    supportsSecret: false,
+  },
+];
+
+const CHAT_BOT_EVENT_OPTIONS: Array<{ id: ChatBotEventType; label: string }> = [
+  { id: "request.created", label: "协作请求" },
+  { id: "artifact.handoff_delivered", label: "AI 文档交接" },
+  { id: "graph_changeset.proposed", label: "待确认建图提案" },
+];
+
+function buildPluginOneLiner(opts: {
+  os: "unix" | "windows";
+  client: PluginCliClient;
+  serverUrl: string;
+  agentId?: string;
+  token?: string;
+}): string {
+  const cleanServer = opts.serverUrl.replace(/\/+$/, "");
+  const installerUrl = `${cleanServer}/api/v1/plugins/install-rossy-plugin.mjs`;
+  const args = [`--client ${opts.client}`];
+  if (opts.agentId && opts.token) {
+    args.push(`--server ${cleanServer}`, `--agent-id ${opts.agentId}`, `--token ${opts.token}`);
+  }
+  const argStr = args.join(" ");
+  if (opts.os === "windows") {
+    return `curl.exe -sS ${installerUrl} -o "$env:TEMP\\install-rossy-plugin.mjs" ; node "$env:TEMP\\install-rossy-plugin.mjs" ${argStr}`;
+  }
+  return `curl -sS ${installerUrl} -o /tmp/install-rossy-plugin.mjs && node /tmp/install-rossy-plugin.mjs ${argStr}`;
+}
+
 function generateRandomWebhookSecret(): string {
   const bytes = new Uint8Array(24);
   if (typeof crypto !== "undefined" && crypto.getRandomValues) {
@@ -174,6 +278,9 @@ export function SettingsCenter({
   onClose,
   onRefresh,
   onToast,
+  onRunSimulation,
+  onClearSimulation,
+  simBusy = false,
 }: {
   open: boolean;
   initialSection: SettingsSectionId;
@@ -186,6 +293,9 @@ export function SettingsCenter({
   onClose: () => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
+  onRunSimulation?: () => void;
+  onClearSimulation?: () => void;
+  simBusy?: boolean;
 }) {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [searchQuery, setSearchQuery] = useState("");
@@ -252,6 +362,23 @@ export function SettingsCenter({
   const [detected, setDetected] = useState<DetectedLocalAgent[]>(FALLBACK_AGENTS);
   const [installingKind, setInstallingKind] = useState<AgentKind | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
+  const [pluginClient, setPluginClient] = useState<PluginCliClient>("codex");
+  const [pluginOs, setPluginOs] = useState<"unix" | "windows">(() =>
+    typeof navigator !== "undefined" && /win/i.test(navigator.userAgent) ? "windows" : "unix",
+  );
+  // ---- Section 7: Chat Bot Notification Channels state ----
+  const [botPlatform, setBotPlatform] = useState<ChatBotPlatform>("feishu");
+  const [botName, setBotName] = useState("飞书项目群");
+  const [botWebhookUrl, setBotWebhookUrl] = useState("");
+  const [botSecret, setBotSecret] = useState("");
+  const [botEvents, setBotEvents] = useState<ChatBotEventType[]>([
+    "request.created",
+    "artifact.handoff_delivered",
+    "graph_changeset.proposed",
+  ]);
+  const [showAddBotForm, setShowAddBotForm] = useState(false);
+  const [savingBot, setSavingBot] = useState(false);
+  const [busyBotId, setBusyBotId] = useState<string | null>(null);
   const [freshTokenBanner, setFreshTokenBanner] = useState<{
     agentName: string;
     agentId: string;
@@ -545,14 +672,16 @@ export function SettingsCenter({
           throw writeErr;
         }
       } else {
-        setFreshTokenBanner({
-          agentName: getAgentDisplayName(kind),
-          agentId,
-          kind,
-          token: freshToken,
-          serverUrl: activeServerUrl,
-        });
-        onToast(`已生成 ${getAgentDisplayName(kind)} 远端 MCP 配置，复制到客户端即可直连`);
+      setFreshTokenBanner({
+        agentName: getAgentDisplayName(kind),
+        agentId,
+        kind,
+        token: freshToken,
+        serverUrl: activeServerUrl,
+      });
+      const matchedPlugin = PLUGIN_CLI_CLIENTS.find((c) => c.agentKind === kind);
+      if (matchedPlugin) setPluginClient(matchedPlugin.id);
+      onToast(`已生成 ${getAgentDisplayName(kind)} 一行插件安装命令与远端 MCP 配置`);
       }
 
       await loadLocalEnv();
@@ -773,6 +902,83 @@ export function SettingsCenter({
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingProject(false);
+    }
+  }
+
+  async function handleCreateChatBot() {
+    if (!snapshot) return;
+    if (!botName.trim() || !botWebhookUrl.trim()) {
+      onToast("请填写群机器人名称和 Webhook 地址");
+      return;
+    }
+    setSavingBot(true);
+    try {
+      await rossyApi.createProjectChatBot(snapshot.project.id, {
+        platform: botPlatform,
+        name: botName.trim(),
+        webhookUrl: botWebhookUrl.trim(),
+        ...(botSecret.trim() ? { secret: botSecret.trim() } : {}),
+        events: botEvents,
+        enabled: true,
+      });
+      setBotWebhookUrl("");
+      setBotSecret("");
+      setShowAddBotForm(false);
+      onToast("已添加群机器人通知通道");
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingBot(false);
+    }
+  }
+
+  async function handleToggleChatBot(bot: ProjectChatBotChannel) {
+    if (!snapshot) return;
+    setBusyBotId(bot.id);
+    try {
+      await rossyApi.updateProjectChatBot(snapshot.project.id, bot.id, {
+        enabled: !bot.enabled,
+      });
+      onToast(bot.enabled ? `已暂停 ${bot.name}` : `已启用 ${bot.name}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBotId(null);
+    }
+  }
+
+  async function handleTestChatBot(bot: ProjectChatBotChannel) {
+    if (!snapshot) return;
+    setBusyBotId(bot.id);
+    try {
+      const res = await rossyApi.testProjectChatBot(snapshot.project.id, bot.id);
+      if (res.ok) {
+        onToast(`测试消息已成功发送到 ${bot.name}`);
+      } else {
+        onToast(res.error || "发送测试消息失败");
+      }
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+      onRefresh();
+    } finally {
+      setBusyBotId(null);
+    }
+  }
+
+  async function handleDeleteChatBot(bot: ProjectChatBotChannel) {
+    if (!snapshot) return;
+    setBusyBotId(bot.id);
+    try {
+      await rossyApi.deleteProjectChatBot(snapshot.project.id, bot.id);
+      onToast(`已删除群机器人 ${bot.name}`);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBotId(null);
     }
   }
 
@@ -1080,6 +1286,173 @@ export function SettingsCenter({
             {/* 3. My Agents */}
             {section === "my_agents" && (
               <div className="space-y-6">
+                {/* Recommended One-Line Plugin Installer (MCP + Skill + Consent-First Zero-Copy Hook) */}
+                {(() => {
+                  const activePluginMeta =
+                    PLUGIN_CLI_CLIENTS.find((c) => c.id === pluginClient) ?? PLUGIN_CLI_CLIENTS[0]!;
+                  const serverUrlForCmd = activeProfile.serverUrl || getServerUrl();
+                  const tokenMatchesClient =
+                    freshTokenBanner && freshTokenBanner.kind === activePluginMeta.agentKind;
+                  const fullOneLiner = buildPluginOneLiner({
+                    os: pluginOs,
+                    client: pluginClient,
+                    serverUrl: serverUrlForCmd,
+                    ...(tokenMatchesClient
+                      ? { agentId: freshTokenBanner.agentId, token: freshTokenBanner.token }
+                      : {}),
+                  });
+                  const hasSimNodes = Boolean(
+                    snapshot?.nodes.some((n) => n.id.startsWith("node_sim_")),
+                  );
+                  return (
+                    <section
+                      data-testid="plugin-oneliner-card"
+                      className="space-y-3.5 rounded-card border border-rule-strong bg-surface p-4 shadow-card"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 text-body font-semibold text-ink">
+                            <Terminal className="h-4 w-4 text-accent" />
+                            <span>推荐：一行命令装齐个人 Agent 插件（MCP + Skill + 零复制 Hook）</span>
+                          </div>
+                          <p className="mt-1 text-caption text-ink-3">
+                            一次配置完成：在 Rossy 点击同意后，你的 {activePluginMeta.label} 无需复制粘贴即可自动直读交接文档与协作请求（{activePluginMeta.hookNote}）。
+                          </p>
+                        </div>
+                        <div className="inline-flex shrink-0 items-center rounded-btn border border-rule bg-paper p-0.5 text-caption">
+                          <button
+                            type="button"
+                            onClick={() => setPluginOs("unix")}
+                            className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
+                              pluginOs === "unix"
+                                ? "bg-surface text-ink shadow-card"
+                                : "text-ink-2 hover:text-ink"
+                            }`}
+                          >
+                            macOS / Linux
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPluginOs("windows")}
+                            className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
+                              pluginOs === "windows"
+                                ? "bg-surface text-ink shadow-card"
+                                : "text-ink-2 hover:text-ink"
+                            }`}
+                          >
+                            Windows
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {PLUGIN_CLI_CLIENTS.map((c) => {
+                            const active = c.id === pluginClient;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => setPluginClient(c.id)}
+                                className={`rounded-tag border px-2.5 py-1 text-caption font-medium transition-colors ${
+                                  active
+                                    ? "border-ink bg-ink text-ink-fg"
+                                    : "border-rule bg-paper text-ink-2 hover:border-rule-strong hover:text-ink"
+                                }`}
+                              >
+                                {c.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={installingKind === activePluginMeta.agentKind || !snapshot}
+                          onClick={() => void handleInstallOrRepairAgent(activePluginMeta.agentKind)}
+                          className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          {installingKind === activePluginMeta.agentKind
+                            ? "签发中…"
+                            : isTauriRuntime()
+                              ? `本机一键写入 ${activePluginMeta.label}`
+                              : tokenMatchesClient
+                                ? `已含 ${activePluginMeta.label} 新令牌`
+                                : `签发 ${activePluginMeta.label} 令牌并填入命令`}
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-caption">
+                          <span className="text-ink-2">
+                            {tokenMatchesClient
+                              ? "已嵌入专属令牌（首次安装直接粘贴运行，装完重启客户端即可）"
+                              : "若本机已配过 Rossy MCP，直接运行会自动复用旧令牌并升级零复制 Hook；首次安装请先点右侧签发令牌"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyValue(
+                                `plugin-cmd-${pluginClient}-${pluginOs}`,
+                                fullOneLiner,
+                                `已复制 ${activePluginMeta.label} 一行安装命令`,
+                              )
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
+                          >
+                            {copiedKey === `plugin-cmd-${pluginClient}-${pluginOs}` ? (
+                              <Check className="h-3 w-3 text-done" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            复制命令
+                          </button>
+                        </div>
+                        <pre
+                          data-testid="plugin-oneliner-pre"
+                          className="select-all overflow-x-auto whitespace-pre-wrap break-words rounded-tag border border-rule bg-sunken px-3 py-2 font-mono text-caption text-ink"
+                        >
+                          {fullOneLiner}
+                        </pre>
+                      </div>
+
+                      {onRunSimulation && snapshot && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3 text-caption">
+                          <div className="flex items-center gap-1.5 text-ink-2">
+                            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                            <span>
+                              装好插件想立刻验收？触发一次模拟队友交接与幽灵建图（可随时一键清理）
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {hasSimNodes && onClearSimulation && (
+                              <button
+                                type="button"
+                                disabled={simBusy}
+                                onClick={() => onClearSimulation()}
+                                className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                              >
+                                清理演示
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={simBusy}
+                              onClick={() => {
+                                onClose();
+                                onRunSimulation();
+                              }}
+                              className="rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                            >
+                              {simBusy ? "生成中…" : "体验模拟队友交接"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
+
                 {freshTokenBanner && freshMcpGuide && (
                   <div className="space-y-3 rounded-card border border-rule-strong bg-surface p-4 shadow-card">
                     <div className="flex items-start justify-between gap-3">
@@ -2527,6 +2900,257 @@ export function SettingsCenter({
                       </button>
                     )}
                   </div>
+                </section>
+
+                {/* Four-Platform Chat Bot Notification Channels (Feishu / DingTalk / WeCom / Slack) */}
+                <section
+                  data-testid="chat-bots-section"
+                  className="space-y-3.5 rounded-card border border-rule bg-surface p-5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Bell className="h-4 w-4 text-accent" />
+                        <h4 className="text-section font-semibold text-ink">
+                          群机器人实时通知（飞书 / 钉钉 / 企业微信 / Slack）
+                        </h4>
+                      </div>
+                      <p className="mt-1 text-caption text-ink-3">
+                        不在 Rossy 页面时也能第一时间收到协作请求、AI 文档交接与待确认建图提案，消息自带节点直达链接（仅限小组可见的私密节点不会推到公共群）。
+                      </p>
+                    </div>
+                    {isProjectAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddBotForm((v) => !v)}
+                        data-testid="add-chat-bot-toggle"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {showAddBotForm ? "收起表单" : "添加群机器人"}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Configured channels list */}
+                  {(snapshot.chatBotChannels?.length ?? 0) > 0 ? (
+                    <div className="divide-y divide-rule rounded-tag border border-rule bg-paper">
+                      {snapshot.chatBotChannels!.map((bot) => {
+                        const platMeta =
+                          CHAT_BOT_PLATFORMS.find((p) => p.id === bot.platform) ??
+                          CHAT_BOT_PLATFORMS[0]!;
+                        const busy = busyBotId === bot.id;
+                        return (
+                          <div
+                            key={bot.id}
+                            data-testid="chat-bot-row"
+                            className="space-y-2 px-3.5 py-3 text-caption"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-tag border border-rule bg-surface px-2 py-0.5 font-medium text-ink">
+                                  {platMeta.label}
+                                </span>
+                                <span
+                                  className={`text-body font-medium ${
+                                    bot.enabled ? "text-ink" : "text-ink-3 line-through"
+                                  }`}
+                                >
+                                  {bot.name}
+                                </span>
+                                {bot.hasSecret && (
+                                  <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-2">
+                                    已加签
+                                  </span>
+                                )}
+                                {!bot.enabled && (
+                                  <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-3">
+                                    已暂停
+                                  </span>
+                                )}
+                              </div>
+                              {isProjectAdmin && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleTestChatBot(bot)}
+                                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                    {busy ? "发送中…" : "发送测试"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleToggleChatBot(bot)}
+                                    className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                                  >
+                                    {bot.enabled ? "暂停" : "启用"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleDeleteChatBot(bot)}
+                                    aria-label={`删除 ${bot.name}`}
+                                    className="rounded-btn border border-collide/40 bg-surface p-1 text-collide hover:bg-collide-soft disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-3">
+                              <span className="max-w-[360px] truncate font-mono">
+                                {bot.webhookUrl}
+                              </span>
+                              <span>
+                                订阅：
+                                {bot.events
+                                  .map(
+                                    (ev) =>
+                                      CHAT_BOT_EVENT_OPTIONS.find((o) => o.id === ev)?.label ?? ev,
+                                  )
+                                  .join(" · ")}
+                              </span>
+                            </div>
+
+                            {bot.lastDeliveredAt && (
+                              <div
+                                className={
+                                  bot.lastStatus === "ok" ? "text-done" : "text-collide"
+                                }
+                              >
+                                {bot.lastStatus === "ok"
+                                  ? `最近推送成功（${formatRelativeTime(bot.lastDeliveredAt)}）`
+                                  : `最近推送失败（${formatRelativeTime(bot.lastDeliveredAt)}）：${bot.lastError || "请检查 Webhook 地址或密钥"}`}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    !showAddBotForm && (
+                      <div className="rounded-tag border border-dashed border-rule bg-paper px-4 py-4 text-caption text-ink-3">
+                        暂未配置群机器人通知。点击右上角添加飞书、钉钉、企业微信或 Slack 群机器人 Webhook 即可生效。
+                      </div>
+                    )
+                  )}
+
+                  {/* Add Chat Bot Form */}
+                  {isProjectAdmin && showAddBotForm && (() => {
+                    const selectedPlat =
+                      CHAT_BOT_PLATFORMS.find((p) => p.id === botPlatform) ?? CHAT_BOT_PLATFORMS[0]!;
+                    return (
+                      <div className="space-y-3 rounded-tag border border-rule bg-paper p-3.5 text-caption">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="mr-1 text-ink-2">平台</span>
+                          {CHAT_BOT_PLATFORMS.map((p) => {
+                            const active = p.id === botPlatform;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  const prevDefault = CHAT_BOT_PLATFORMS.find(
+                                    (x) => x.id === botPlatform,
+                                  )?.defaultName;
+                                  setBotPlatform(p.id);
+                                  if (!botName.trim() || botName === prevDefault) {
+                                    setBotName(p.defaultName);
+                                  }
+                                }}
+                                className={`rounded-tag border px-2.5 py-0.5 font-medium ${
+                                  active
+                                    ? "border-ink bg-ink text-ink-fg"
+                                    : "border-rule bg-surface text-ink-2 hover:text-ink"
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-ink-2">通道名称</label>
+                            <input
+                              value={botName}
+                              onChange={(e) => setBotName(e.target.value)}
+                              placeholder={selectedPlat.defaultName}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-ink-2">群机器人 Webhook URL</label>
+                            <input
+                              value={botWebhookUrl}
+                              onChange={(e) => setBotWebhookUrl(e.target.value)}
+                              placeholder={selectedPlat.placeholder}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                        </div>
+
+                        {selectedPlat.supportsSecret && (
+                          <div>
+                            <label className="mb-1 block text-ink-2">
+                              加签密钥（可选，仅在{selectedPlat.label}机器人开启签名校验时填写）
+                            </label>
+                            <input
+                              type="password"
+                              value={botSecret}
+                              onChange={(e) => setBotSecret(e.target.value)}
+                              placeholder="SEC... 或飞书签名校验密钥"
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="text-ink-2">推送事件</span>
+                            {CHAT_BOT_EVENT_OPTIONS.map((ev) => {
+                              const checked = botEvents.includes(ev.id);
+                              return (
+                                <label
+                                  key={ev.id}
+                                  className="inline-flex cursor-pointer items-center gap-1.5 text-ink"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setBotEvents((prev) =>
+                                        prev.includes(ev.id)
+                                          ? prev.length > 1
+                                            ? prev.filter((x) => x !== ev.id)
+                                            : prev
+                                          : [...prev, ev.id],
+                                      )
+                                    }
+                                    className="accent-ink"
+                                  />
+                                  {ev.label}
+                                </label>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={savingBot}
+                            onClick={() => void handleCreateChatBot()}
+                            className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                          >
+                            {savingBot ? "保存中…" : "保存群机器人"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </section>
 
                 {/* Admin-only Graph Auto-Building Metrics (28 days) */}

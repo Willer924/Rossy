@@ -14,6 +14,8 @@ import {
   type AgentKind,
   type AgentScope,
   type AutonomyLevel,
+  type ChatBotEventType,
+  type ChatBotPlatform,
   type GitHubPrInfo,
   type GroupColor,
   type InferredNodeStatus,
@@ -432,6 +434,24 @@ export function createRossyHttpServer(
     const remoteIp = forwardedIp || req.socket.remoteAddress || "local";
 
     const reply = (statusCode: number, data: unknown) => sendJson(req, res, statusCode, data);
+    const inferRequestOrigin = (): string | undefined => {
+      const originHdr = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+      if (originHdr && /^https?:\/\//i.test(originHdr)) return originHdr;
+      const hostHdr = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+      if (hostHdr) {
+        const xfProto =
+          typeof req.headers["x-forwarded-proto"] === "string"
+            ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+            : "";
+        const proto = xfProto === "https" || xfProto === "http" ? xfProto : "http";
+        return `${proto}://${hostHdr}`;
+      }
+      return undefined;
+    };
+    const reqOriginHint = inferRequestOrigin();
+    if (reqOriginHint && !reqOriginHint.includes("tauri.localhost")) {
+      service.setPublicBaseUrlHint(reqOriginHint);
+    }
     const canAccessProjectQuiet = (auth: AgentAuthContext, projectId: string): boolean => {
       try {
         service.assertCanAccessProject(auth, projectId);
@@ -456,7 +476,7 @@ export function createRossyHttpServer(
         reply(200, {
           ok: true,
           service: "rossy-sync-server",
-          version: "0.4.0",
+          version: "0.5.0",
           authMode: service.authMode,
           initialized: service.store.countUserAccounts() > 0,
           webEnabled: Boolean(webRoot),
@@ -1274,6 +1294,92 @@ export function createRossyHttpServer(
         const nodes = service.batchUpdateNodePositions(projectId, positions);
         reply(200, { nodes });
         return;
+      }
+
+      // ---- Project Chat Bot Notification Channels (Feishu / DingTalk / WeCom / Slack) ----
+      const projChatBotsMatch = /^\/api\/v1\/projects\/([^/]+)\/chat-bots$/.exec(path);
+      if (projChatBotsMatch) {
+        const projectId = decodeURIComponent(projChatBotsMatch[1]!);
+        const auth = resolveAuth(req, service);
+        if (method === "GET") {
+          const snap = service.getProjectSnapshot(projectId, auth.memberId);
+          reply(200, { channels: snap.chatBotChannels });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const channel = service.createProjectChatBot(auth, projectId, {
+            platform: String(body.platform ?? "") as ChatBotPlatform,
+            name: String(body.name ?? ""),
+            webhookUrl: String(body.webhookUrl ?? ""),
+            ...(typeof body.secret === "string" && body.secret.trim()
+              ? { secret: body.secret.trim() }
+              : {}),
+            ...(Array.isArray(body.events)
+              ? { events: body.events.map(String) as ChatBotEventType[] }
+              : {}),
+            ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+          });
+          reply(201, { channel });
+          return;
+        }
+      }
+
+      const projChatBotTestMatch = /^\/api\/v1\/projects\/([^/]+)\/chat-bots\/([^/]+)\/test$/.exec(path);
+      if (method === "POST" && projChatBotTestMatch) {
+        const projectId = decodeURIComponent(projChatBotTestMatch[1]!);
+        const botId = decodeURIComponent(projChatBotTestMatch[2]!);
+        const auth = resolveAuth(req, service);
+        const result = await service.testProjectChatBot(auth, projectId, botId, reqOriginHint);
+        reply(result.ok ? 200 : 502, result);
+        return;
+      }
+
+      const projChatBotItemMatch = /^\/api\/v1\/projects\/([^/]+)\/chat-bots\/([^/]+)$/.exec(path);
+      if (projChatBotItemMatch) {
+        const projectId = decodeURIComponent(projChatBotItemMatch[1]!);
+        const botId = decodeURIComponent(projChatBotItemMatch[2]!);
+        const auth = resolveAuth(req, service);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const channel = service.updateProjectChatBot(auth, projectId, botId, {
+            ...(typeof body.platform === "string"
+              ? { platform: body.platform as ChatBotPlatform }
+              : {}),
+            ...(typeof body.name === "string" ? { name: body.name } : {}),
+            ...(typeof body.webhookUrl === "string" ? { webhookUrl: body.webhookUrl } : {}),
+            ...(typeof body.secret === "string" ? { secret: body.secret } : {}),
+            ...(typeof body.clearSecret === "boolean" ? { clearSecret: body.clearSecret } : {}),
+            ...(Array.isArray(body.events)
+              ? { events: body.events.map(String) as ChatBotEventType[] }
+              : {}),
+            ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+          });
+          reply(200, { channel });
+          return;
+        }
+        if (method === "DELETE") {
+          const resDelete = service.deleteProjectChatBot(auth, projectId, botId);
+          reply(200, resDelete);
+          return;
+        }
+      }
+
+      // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----
+      const simHandoffMatch = /^\/api\/v1\/projects\/([^/]+)\/simulate-handoff$/.exec(path);
+      if (simHandoffMatch) {
+        const projectId = decodeURIComponent(simHandoffMatch[1]!);
+        const auth = resolveAuth(req, service);
+        if (method === "POST") {
+          const result = service.simulateTeammateHandoff(auth, projectId);
+          reply(201, result);
+          return;
+        }
+        if (method === "DELETE") {
+          const result = service.clearSimulatedTeammateHandoff(auth, projectId);
+          reply(200, result);
+          return;
+        }
       }
 
       // ---- Project Peer Collaboration Groups ----

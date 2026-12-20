@@ -49,6 +49,8 @@ import {
   type ArtifactRole,
   type AuthenticatedUser,
   type AutonomyLevel,
+  type ChatBotEventType,
+  type ChatBotPlatform,
   type DerivedNodeState,
   type EdgeOriginRecord,
   type EdgeOriginType,
@@ -78,11 +80,13 @@ import {
   type PriorityLevel,
   type PrivateDraft,
   type Project,
+  type ProjectChatBotChannel,
   type ProjectGroup,
   type ProjectTrack,
   type ProposedDownstreamRequest,
   type RiskFlag,
   type SimilarItemMatch,
+  type SimulateHandoffResult,
   type ThreadItem,
   type UnifiedElicitation,
   type Workspace,
@@ -109,9 +113,15 @@ import type { RealtimeHub } from "./realtime.ts";
 import type {
   RossyStore,
   StoredAgentIdentity,
+  StoredProjectChatBot,
   StoredWorkNode,
   WebhookDeliveryLog,
 } from "./store.ts";
+import {
+  dispatchProjectChatBots,
+  sendChatBotNotification,
+  type ChatBotSendResult,
+} from "./chatBots.ts";
 import { dispatchAgentWebhooks, validateWebhookUrl, type WebhookUrlPolicy } from "./webhooks.ts";
 import type { RealtimeMessage } from "./realtime.ts";
 
@@ -137,6 +147,7 @@ export interface ProjectSnapshot {
   agentRuns: AgentExecutionRun[];
   /** Strictly scoped to viewerMemberId only (consent queue & Agent read receipts). */
   agentDispatches: AgentDispatchItem[];
+  chatBotChannels: ProjectChatBotChannel[];
   pendingGraphChangeSets: GraphChangeSet[];
   edgeOrigins: EdgeOriginRecord[];
 }
@@ -153,6 +164,65 @@ export class RossyService {
   readonly realtime: RealtimeHub;
   private readonly triageTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private staleTimer?: ReturnType<typeof setInterval>;
+  private publicBaseUrlHint?: string;
+
+  setPublicBaseUrlHint(rawOrigin?: string): void {
+    if (!rawOrigin) return;
+    try {
+      const u = new URL(rawOrigin.trim());
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        this.publicBaseUrlHint = u.origin;
+      }
+    } catch {
+      // ignore invalid origin hints
+    }
+  }
+
+  private resolvePublicBaseUrl(override?: string): string | undefined {
+    const raw = (override || process.env.ROSSY_PUBLIC_URL || this.publicBaseUrlHint || "").trim();
+    if (!raw) return undefined;
+    return raw.replace(/\/+$/, "");
+  }
+
+  private buildNodeDeepLink(projectId: string, nodeId?: string, baseOverride?: string): string | undefined {
+    const base = this.resolvePublicBaseUrl(baseOverride);
+    if (!base) return undefined;
+    if (nodeId) {
+      return `${base}/?project=${encodeURIComponent(projectId)}&node=${encodeURIComponent(nodeId)}`;
+    }
+    return `${base}/?project=${encodeURIComponent(projectId)}`;
+  }
+
+  private sanitizeChatBotChannel(
+    bot: StoredProjectChatBot,
+    canSeeFullUrl: boolean,
+  ): ProjectChatBotChannel {
+    let displayUrl = bot.webhookUrl;
+    if (!canSeeFullUrl) {
+      try {
+        const u = new URL(bot.webhookUrl);
+        displayUrl = `${u.origin}/••••••`;
+      } catch {
+        displayUrl = "已配置（仅管理员可见完整地址）";
+      }
+    }
+    return {
+      id: bot.id,
+      projectId: bot.projectId,
+      platform: bot.platform,
+      name: bot.name,
+      webhookUrl: displayUrl,
+      hasSecret: Boolean(bot.secret),
+      events: bot.events,
+      enabled: bot.enabled,
+      ...(bot.lastStatus ? { lastStatus: bot.lastStatus } : {}),
+      ...(bot.lastError ? { lastError: bot.lastError } : {}),
+      ...(bot.lastDeliveredAt ? { lastDeliveredAt: bot.lastDeliveredAt } : {}),
+      createdByMemberId: bot.createdByMemberId,
+      createdAt: bot.createdAt,
+      updatedAt: bot.updatedAt,
+    };
+  }
   private readonly sseTickets = new Map<
     string,
     { auth: AgentAuthContext; projectId?: string; expiresAt: number }
@@ -670,6 +740,15 @@ export class RossyService {
           )
       : [];
 
+    const chatBotChannels = this.store
+      .listProjectChatBots(projectId)
+      .map((bot) =>
+        this.sanitizeChatBotChannel(
+          bot,
+          Boolean(!viewer || isAdminViewer || bot.createdByMemberId === viewer.id),
+        ),
+      );
+
     return {
       ...(workspace ? { workspace } : {}),
       project,
@@ -686,6 +765,7 @@ export class RossyService {
       recentAuditLogs,
       agentRuns,
       agentDispatches,
+      chatBotChannels,
       pendingGraphChangeSets,
       edgeOrigins,
     };
@@ -1470,6 +1550,32 @@ export class RossyService {
         },
       },
     );
+
+    if (!sourceNode.id.startsWith("node_sim_") && sourceNode.groupVisibility !== "group_only") {
+      const senderName = this.store.getMember(senderId)?.displayName ?? senderId;
+      const recipientNames = created
+        .map((c) => this.store.getMember(c.recipientMemberId)?.displayName ?? c.recipientMemberId)
+        .join("、");
+      const firstTargetNodeId = created[0]?.nodeId ?? sourceNode.id;
+      const linkUrl = this.buildNodeDeepLink(sourceNode.projectId, firstTargetNodeId);
+      void dispatchProjectChatBots(
+        this.store,
+        sourceNode.projectId,
+        {
+          eventType: "artifact.handoff_delivered",
+          projectName: project?.name ?? sourceNode.projectId,
+          title: "收到新 AI 交接文档",
+          headline: `${artifact.title} (v${artifact.version ?? 1}) → 交接给 ${recipientNames}`,
+          summary:
+            artifact.summary ||
+            `来自上游节点 ${sourceNode.title}，前往 Rossy 点击「同意并推给 Agent」即可让个人 Agent 零复制直读。`,
+          actorName: senderName,
+          nodeTitle: sourceNode.title,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.webhookPolicy() },
+      );
+    }
   }
 
   private enqueueRequestDispatches(node: StoredWorkNode, item: ThreadItem): AgentDispatchItem[] {
@@ -3520,6 +3626,30 @@ export class RossyService {
       },
       { policy: this.webhookPolicy() },
     );
+
+    if (!node.id.startsWith("node_sim_") && node.groupVisibility !== "group_only") {
+      const proj = this.store.getProject(node.projectId);
+      const authorName = this.store.getMember(item.authorMemberId)?.displayName ?? item.authorMemberId;
+      const targetNames = targets
+        .map((id) => this.store.getMember(id)?.displayName ?? id)
+        .join("、");
+      const linkUrl = this.buildNodeDeepLink(node.projectId, node.id);
+      void dispatchProjectChatBots(
+        this.store,
+        node.projectId,
+        {
+          eventType: "request.created",
+          projectName: proj?.name ?? node.projectId,
+          title: input.blocking ? "收到阻塞协作请求" : "收到新协作请求",
+          headline: targetNames ? `${authorName} @ ${targetNames}` : `${authorName} 发起了协作请求`,
+          summary: item.body.slice(0, 260),
+          actorName: authorName,
+          nodeTitle: node.title,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.webhookPolicy() },
+      );
+    }
 
     if (targets.length > 0) {
       this.onRequestTargetsKnown(requestId, targets, input.authorMemberId, originalOwnerIds);
@@ -8056,6 +8186,26 @@ export class RossyService {
       data: { reason: "graph_changeset.created", changeSetId: cs.id },
     });
 
+    if (!cleanIdem?.startsWith("sim_drill_")) {
+      const proposerName =
+        this.store.getMember(cs.proposedByMemberId)?.displayName ?? cs.proposedByMemberId;
+      const linkUrl = this.buildNodeDeepLink(cs.projectId);
+      void dispatchProjectChatBots(
+        this.store,
+        cs.projectId,
+        {
+          eventType: "graph_changeset.proposed",
+          projectName: project.name,
+          title: "收到待确认建图提案",
+          headline: `${proposerName} 提交了 ${cs.ops.length} 项建图变更，等待确认落图`,
+          summary: cs.summary.slice(0, 260),
+          actorName: proposerName,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.webhookPolicy() },
+      );
+    }
+
     // Build concise natural-language hint for Agents
     const members = this.store.listMembers();
     const nameOf = (id: string) => members.find((m) => m.id === id)?.displayName ?? id;
@@ -9135,5 +9285,393 @@ export class RossyService {
       },
       recentFlaggedWrong,
     };
+  }
+
+  // ---- Project Chat Bot Channels (Feishu / DingTalk / WeCom / Slack) ----
+
+  private normalizeChatBotEvents(raw?: unknown): ChatBotEventType[] {
+    const allowed: ChatBotEventType[] = [
+      "request.created",
+      "artifact.handoff_delivered",
+      "graph_changeset.proposed",
+    ];
+    if (!Array.isArray(raw)) return allowed;
+    const filtered = Array.from(
+      new Set(raw.map(String).filter((e): e is ChatBotEventType => allowed.includes(e as ChatBotEventType))),
+    );
+    return filtered.length > 0 ? filtered : allowed;
+  }
+
+  createProjectChatBot(
+    auth: AgentAuthContext,
+    projectId: string,
+    input: {
+      platform: ChatBotPlatform;
+      name: string;
+      webhookUrl: string;
+      secret?: string;
+      events?: ChatBotEventType[];
+      enabled?: boolean;
+    },
+  ): ProjectChatBotChannel {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const actor = this.store.getMember(auth.memberId);
+    if (!isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可配置群机器人通知", 403);
+    }
+    const validPlatforms: ChatBotPlatform[] = ["feishu", "dingtalk", "wecom", "slack"];
+    if (!validPlatforms.includes(input.platform)) {
+      throw this.httpError("不支持的群机器人平台，仅支持 feishu / dingtalk / wecom / slack", 400);
+    }
+    const cleanName = input.name.trim();
+    if (!cleanName) throw this.httpError("请填写群机器人名称", 400);
+    const cleanUrl = input.webhookUrl.trim();
+    const urlErr = validateWebhookUrl(cleanUrl, this.webhookPolicy());
+    if (urlErr) throw this.httpError(urlErr, 400);
+
+    const now = new Date().toISOString();
+    const bot: StoredProjectChatBot = {
+      id: `bot_${randomUUID().slice(0, 10)}`,
+      projectId,
+      platform: input.platform,
+      name: cleanName.slice(0, 80),
+      webhookUrl: cleanUrl,
+      ...(input.secret?.trim() ? { secret: input.secret.trim() } : {}),
+      events: this.normalizeChatBotEvents(input.events),
+      enabled: input.enabled ?? true,
+      createdByMemberId: auth.memberId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.upsertProjectChatBot(bot);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "chat_bot.created", botId: bot.id },
+    });
+    return this.sanitizeChatBotChannel(bot, true);
+  }
+
+  updateProjectChatBot(
+    auth: AgentAuthContext,
+    projectId: string,
+    botId: string,
+    input: {
+      platform?: ChatBotPlatform;
+      name?: string;
+      webhookUrl?: string;
+      secret?: string;
+      clearSecret?: boolean;
+      events?: ChatBotEventType[];
+      enabled?: boolean;
+    },
+  ): ProjectChatBotChannel {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const actor = this.store.getMember(auth.memberId);
+    if (!isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可修改群机器人通知", 403);
+    }
+    const existing = this.store.getProjectChatBot(botId);
+    if (!existing || existing.projectId !== projectId) {
+      throw this.httpError("群机器人配置不存在", 404);
+    }
+    let nextUrl = existing.webhookUrl;
+    if (typeof input.webhookUrl === "string" && input.webhookUrl.trim()) {
+      const cleanUrl = input.webhookUrl.trim();
+      const urlErr = validateWebhookUrl(cleanUrl, this.webhookPolicy());
+      if (urlErr) throw this.httpError(urlErr, 400);
+      nextUrl = cleanUrl;
+    }
+    const validPlatforms: ChatBotPlatform[] = ["feishu", "dingtalk", "wecom", "slack"];
+    const nextPlatform =
+      input.platform && validPlatforms.includes(input.platform) ? input.platform : existing.platform;
+    const nextSecret = input.clearSecret
+      ? undefined
+      : typeof input.secret === "string" && input.secret.trim()
+        ? input.secret.trim()
+        : existing.secret;
+
+    const updated: StoredProjectChatBot = {
+      ...existing,
+      platform: nextPlatform,
+      name: typeof input.name === "string" && input.name.trim() ? input.name.trim().slice(0, 80) : existing.name,
+      webhookUrl: nextUrl,
+      ...(nextSecret ? { secret: nextSecret } : {}),
+      events: input.events ? this.normalizeChatBotEvents(input.events) : existing.events,
+      enabled: typeof input.enabled === "boolean" ? input.enabled : existing.enabled,
+      updatedAt: new Date().toISOString(),
+    };
+    if (!nextSecret) delete updated.secret;
+    this.store.upsertProjectChatBot(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "chat_bot.updated", botId },
+    });
+    return this.sanitizeChatBotChannel(updated, true);
+  }
+
+  deleteProjectChatBot(auth: AgentAuthContext, projectId: string, botId: string): { ok: true } {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const actor = this.store.getMember(auth.memberId);
+    if (!isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可删除群机器人通知", 403);
+    }
+    const existing = this.store.getProjectChatBot(botId);
+    if (!existing || existing.projectId !== projectId) {
+      throw this.httpError("群机器人配置不存在", 404);
+    }
+    this.store.deleteProjectChatBot(botId);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "chat_bot.deleted", botId },
+    });
+    return { ok: true };
+  }
+
+  async testProjectChatBot(
+    auth: AgentAuthContext,
+    projectId: string,
+    botId: string,
+    baseUrlOverride?: string,
+  ): Promise<ChatBotSendResult> {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const actor = this.store.getMember(auth.memberId);
+    if (!isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可测试群机器人通知", 403);
+    }
+    const bot = this.store.getProjectChatBot(botId);
+    if (!bot || bot.projectId !== projectId) {
+      throw this.httpError("群机器人配置不存在", 404);
+    }
+    const linkUrl = this.buildNodeDeepLink(projectId, undefined, baseUrlOverride);
+    const result = await sendChatBotNotification(
+      bot,
+      {
+        eventType: "test",
+        projectName: project.name,
+        title: "群机器人联通测试成功",
+        headline: `${actor?.displayName ?? auth.memberId} 验证了 Rossy 实时通知通道`,
+        summary: "后续当项目出现新的协作请求、AI 交接文档或待确认建图提案时，消息会自动推送到此群并附带直达链接。",
+        actorName: actor?.displayName ?? auth.memberId,
+        ...(linkUrl ? { linkUrl } : {}),
+      },
+      { policy: this.webhookPolicy() },
+    );
+    this.store.updateProjectChatBotDelivery(bot.id, {
+      lastStatus: result.ok ? "ok" : "error",
+      lastError: result.error ?? null,
+      lastDeliveredAt: result.deliveredAt,
+    });
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "chat_bot.tested", botId },
+    });
+    return result;
+  }
+
+  // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----
+
+  private demoTeammateId(workspaceId: string): string {
+    return `m_sim_${workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "ws"}`;
+  }
+
+  simulateTeammateHandoff(auth: AgentAuthContext, projectId: string): SimulateHandoffResult {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const wsId = project.workspaceId ?? "ws_default";
+    const demoMemberId = this.demoTeammateId(wsId);
+
+    // Always clean previous simulation in this project first so re-running stays spotless.
+    this.store.hardDeleteSimulatedDrill(projectId, demoMemberId);
+
+    const now = new Date().toISOString();
+    const demoMember: Member = {
+      id: demoMemberId,
+      workspaceId: wsId,
+      displayName: "演示队友 · 小林",
+      workspaceRole: "member",
+      defaultAutonomy: "L2_SEMI_AUTO",
+      manifest: {
+        roles: ["产品/协作演练"],
+        summary: "用于单人演练零复制文档交接与幽灵建图提案的虚拟队友，可随时一键清理。",
+        keywords: ["产品", "文档", "交接", "演练"],
+      },
+      createdAt: now,
+    };
+    this.store.upsertMember(demoMember);
+
+    const refreshedProj = this.store.getProject(projectId) ?? project;
+    const currentMemberIds = refreshedProj.memberIds ?? [];
+    if (!currentMemberIds.includes(demoMemberId)) {
+      this.store.upsertProject({
+        ...refreshedProj,
+        memberIds: Array.from(new Set([...currentMemberIds, auth.memberId, demoMemberId])),
+      });
+    }
+
+    const existingNodes = this.store.listNodes(projectId);
+    const maxY = existingNodes.reduce((acc, n) => Math.max(acc, n.posY ?? 0), 40);
+    const baseY = existingNodes.length > 0 ? maxY + 190 : 120;
+    const short = randomUUID().slice(0, 6);
+    const upstreamNodeId = `node_sim_up_${short}`;
+    const downstreamNodeId = `node_sim_down_${short}`;
+
+    this.store.upsertNode({
+      id: upstreamNodeId,
+      projectId,
+      title: "演示上游：登录错误码与文案定稿",
+      description:
+        "单人演练节点：模拟产品/上游队友已定稿一份规范文档，并向你的任务发起交接（可随时一键清理）。",
+      track: "general",
+      priority: "P1",
+      linkedParentIds: [],
+      promotedToCanvas: true,
+      groundedInEventIds: [],
+      dependsOn: [],
+      relatedTo: [],
+      ownerMemberIds: [demoMemberId],
+      pendingOwnerMemberIds: [],
+      groupIds: [],
+      groupVisibility: "project",
+      artifactRefs: [],
+      threadVersion: 1,
+      posX: 120,
+      posY: baseY,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    this.store.upsertNode({
+      id: downstreamNodeId,
+      projectId,
+      title: "演示任务：接入登录错误码与限流提示",
+      description:
+        "你的演练任务：点击上方「同意并推给 Agent」后，回到你的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息（例如「看看刚交接的规范文档」），即可体验零复制自动直读与绿色已读回执。",
+      track: "engineering",
+      priority: "P1",
+      linkedParentIds: [],
+      promotedToCanvas: true,
+      groundedInEventIds: [],
+      dependsOn: [upstreamNodeId],
+      relatedTo: [],
+      ownerMemberIds: [auth.memberId],
+      pendingOwnerMemberIds: [],
+      groupIds: [],
+      groupVisibility: "project",
+      artifactRefs: [],
+      threadVersion: 1,
+      posX: 460,
+      posY: baseY,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const markdownBody = [
+      "# 登录错误码与限流规范（单人演练文档）",
+      "",
+      "| 错误码 | HTTP 状态 | 前端展示文案 | 重试策略 |",
+      "| --- | --- | --- | --- |",
+      "| `INVALID_CREDENTIALS` | 401 | 账号或密码不正确，请重新输入 | 允许立即重试，禁止提示账号是否存在 |",
+      "| `RATE_LIMITED` | 429 | 尝试次数过多，请 60 秒后再试 | 读取 `Retry-After` 响应头展示倒计时 |",
+      "| `SESSION_EXPIRED` | 401 | 登录状态已过期，请重新登录 | 清理本地令牌并跳回登录页 |",
+      "",
+      "## 联调验收清单",
+      "1. 登录接口失败时统一返回 `INVALID_CREDENTIALS`，防止账号枚举攻击；",
+      "2. 同一 IP 连续失败 5 次触发 `RATE_LIMITED`，响应头附带 `Retry-After: 60`；",
+      "3. 读完这份文档后，你可以在 Agent 对话里直接总结这 3 条错误码，验证零复制直读已生效。",
+    ].join("\n");
+
+    const { artifact } = this.addNodeArtifact({
+      nodeId: upstreamNodeId,
+      mode: "markdown",
+      title: "登录错误码与限流规范.md",
+      role: "handoff",
+      logicalKey: "sim-login-error-codes",
+      summary:
+        "统一返回 INVALID_CREDENTIALS / RATE_LIMITED / SESSION_EXPIRED，含前端文案与 Retry-After 约定（点「同意并推给 Agent」体验零复制直读）。",
+      content: markdownBody,
+      handoffToMemberIds: [auth.memberId],
+      uploadedByMemberId: demoMemberId,
+    });
+
+    const dispatches = this.store.listAgentDispatches({
+      projectId,
+      recipientMemberId: auth.memberId,
+      artifactId: artifact.id,
+      limit: 5,
+    });
+    const dispatchId = dispatches[0]?.id;
+
+    let changeSetId: string | undefined;
+    if (this.isGraphChangeSetsEnabled()) {
+      try {
+        const proposed = this.proposeGraphChangeSet(
+          { memberId: demoMemberId, principalKind: "user_session" },
+          {
+            projectId,
+            source: "mcp_agent",
+            summary: "演示提案：基于刚交接的错误码规范，补充下游回归验收节点与依赖边",
+            idempotencyKey: `sim_drill_${projectId}_${short}`,
+            ops: [
+              {
+                op: "add_node",
+                tempId: "tmp_sim_qa",
+                title: "演示后续：登录错误码回归验收与埋点核对",
+                description: "核对 401/429 错误码提示文案与 Retry-After 倒计时是否符合规范文档。",
+                track: "engineering",
+                priority: "P2",
+                suggestedOwnerMemberIds: [auth.memberId],
+                rationale: "根据《登录错误码与限流规范.md》验收清单自动补齐后续测试节点",
+              },
+              {
+                op: "add_edge",
+                fromRef: downstreamNodeId,
+                toRef: "tmp_sim_qa",
+                kind: "blocks",
+                reason: "需先完成错误码接入与限流提示，再开展回归验收",
+              },
+            ],
+            perOpConfidence: [0.92, 0.9],
+            groundedInArtifactIds: [artifact.id],
+          },
+        );
+        changeSetId = proposed.changeSetId;
+      } catch {
+        // If pending changeset limit reached, handoff drill still works standalone.
+      }
+    }
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "simulation.started", downstreamNodeId, upstreamNodeId },
+    });
+
+    return {
+      upstreamNodeId,
+      downstreamNodeId,
+      artifactId: artifact.id,
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(changeSetId ? { changeSetId } : {}),
+      demoMemberId,
+    };
+  }
+
+  clearSimulatedTeammateHandoff(
+    auth: AgentAuthContext,
+    projectId: string,
+  ): { ok: true; removedNodeIds: string[] } {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const wsId = project.workspaceId ?? "ws_default";
+    const demoMemberId = this.demoTeammateId(wsId);
+    const { removedNodeIds } = this.store.hardDeleteSimulatedDrill(projectId, demoMemberId);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "simulation.cleared", removedNodeIds },
+    });
+    return { ok: true, removedNodeIds };
   }
 }

@@ -15,6 +15,8 @@ import {
   type AgentScope,
   type ArtifactRef,
   type AutonomyLevel,
+  type ChatBotEventType,
+  type ChatBotPlatform,
   type EdgeOriginRecord,
   type EdgeOriginType,
   type GitHubPrInfo,
@@ -49,6 +51,23 @@ import {
   type WorkspaceRole,
   type WorktreeSnapshot,
 } from "../../../packages/protocol/src/index.ts";
+
+export interface StoredProjectChatBot {
+  id: string;
+  projectId: string;
+  platform: ChatBotPlatform;
+  name: string;
+  webhookUrl: string;
+  secret?: string;
+  events: ChatBotEventType[];
+  enabled: boolean;
+  lastStatus?: string;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface NodeDeleteUndoMeta {
   downstreamDepNodeIds: string[];
@@ -543,6 +562,26 @@ export class RossyStore {
 
       CREATE INDEX IF NOT EXISTS idx_graph_metric_events_project
         ON graph_metric_events (project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS project_chat_bots (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        name TEXT NOT NULL,
+        webhook_url TEXT NOT NULL,
+        secret TEXT,
+        events_json TEXT NOT NULL DEFAULT '["request.created","artifact.handoff_delivered","graph_changeset.proposed"]',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_status TEXT,
+        last_error TEXT,
+        last_delivered_at TEXT,
+        created_by_member_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_chat_bots_project
+        ON project_chat_bots (project_id, created_at ASC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -2585,5 +2624,202 @@ export class RossyStore {
       )
       .all(...params, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapAgentDispatch(r));
+  }
+
+  // ---- Project Chat Bot Channels (Feishu / DingTalk / WeCom / Slack) ----
+
+  private mapProjectChatBot(r: Record<string, unknown>): StoredProjectChatBot {
+    let events: ChatBotEventType[] = [
+      "request.created",
+      "artifact.handoff_delivered",
+      "graph_changeset.proposed",
+    ];
+    try {
+      const parsed = JSON.parse(String(r.events_json ?? "[]"));
+      if (Array.isArray(parsed)) {
+        events = parsed.map(String) as ChatBotEventType[];
+      }
+    } catch {
+      // keep default
+    }
+    return {
+      id: String(r.id),
+      projectId: String(r.project_id),
+      platform: String(r.platform) as ChatBotPlatform,
+      name: String(r.name),
+      webhookUrl: String(r.webhook_url),
+      ...(r.secret ? { secret: String(r.secret) } : {}),
+      events,
+      enabled: Number(r.enabled ?? 1) === 1,
+      ...(r.last_status ? { lastStatus: String(r.last_status) } : {}),
+      ...(r.last_error ? { lastError: String(r.last_error) } : {}),
+      ...(r.last_delivered_at ? { lastDeliveredAt: String(r.last_delivered_at) } : {}),
+      createdByMemberId: String(r.created_by_member_id),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listProjectChatBots(projectId: string): StoredProjectChatBot[] {
+    const rows = this.db
+      .prepare("SELECT * FROM project_chat_bots WHERE project_id = ? ORDER BY created_at ASC")
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProjectChatBot(r));
+  }
+
+  getProjectChatBot(id: string): StoredProjectChatBot | null {
+    const row = this.db
+      .prepare("SELECT * FROM project_chat_bots WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapProjectChatBot(row) : null;
+  }
+
+  upsertProjectChatBot(bot: StoredProjectChatBot): StoredProjectChatBot {
+    this.db
+      .prepare(
+        `INSERT INTO project_chat_bots (
+           id, project_id, platform, name, webhook_url, secret, events_json, enabled,
+           last_status, last_error, last_delivered_at,
+           created_by_member_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           platform = excluded.platform,
+           name = excluded.name,
+           webhook_url = excluded.webhook_url,
+           secret = excluded.secret,
+           events_json = excluded.events_json,
+           enabled = excluded.enabled,
+           last_status = excluded.last_status,
+           last_error = excluded.last_error,
+           last_delivered_at = excluded.last_delivered_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        bot.id,
+        bot.projectId,
+        bot.platform,
+        bot.name,
+        bot.webhookUrl,
+        bot.secret ?? null,
+        JSON.stringify(bot.events),
+        bot.enabled ? 1 : 0,
+        bot.lastStatus ?? null,
+        bot.lastError ?? null,
+        bot.lastDeliveredAt ?? null,
+        bot.createdByMemberId,
+        bot.createdAt,
+        bot.updatedAt,
+      );
+    return bot;
+  }
+
+  updateProjectChatBotDelivery(
+    id: string,
+    info: { lastStatus: string; lastError?: string | null; lastDeliveredAt: string },
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE project_chat_bots
+         SET last_status = ?, last_error = ?, last_delivered_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(info.lastStatus, info.lastError ?? null, info.lastDeliveredAt, info.lastDeliveredAt, id);
+  }
+
+  deleteProjectChatBot(id: string): void {
+    this.db.prepare("DELETE FROM project_chat_bots WHERE id = ?").run(id);
+  }
+
+  /**
+   * Hard-deletes all solo-onboarding simulated drill artifacts in a project so
+   * users can try handoff + Ghost GraphChangeSet risk-free and wipe all trace.
+   */
+  hardDeleteSimulatedDrill(projectId: string, demoMemberId: string): { removedNodeIds: string[] } {
+    return this.transaction(() => {
+      const simChangeSets = this.db
+        .prepare(
+          `SELECT id FROM graph_changesets
+           WHERE project_id = ? AND idempotency_key LIKE 'sim_drill_%'`,
+        )
+        .all(projectId) as Array<{ id: string }>;
+      const simCsIds = simChangeSets.map((r) => String(r.id));
+
+      const nodeRows = this.db
+        .prepare(
+          `SELECT id FROM work_nodes
+           WHERE project_id = ? AND (id LIKE 'node_sim_%' ${
+             simCsIds.length > 0
+               ? `OR created_by_changeset_id IN (${simCsIds.map(() => "?").join(", ")})`
+               : ""
+           })`,
+        )
+        .all(projectId, ...simCsIds) as Array<{ id: string }>;
+      const removedNodeIds = Array.from(new Set(nodeRows.map((r) => String(r.id))));
+
+      if (removedNodeIds.length > 0) {
+        const ph = removedNodeIds.map(() => "?").join(", ");
+        const blobs = this.db
+          .prepare(`SELECT artifact_id, storage_path FROM artifact_blobs WHERE node_id IN (${ph})`)
+          .all(...removedNodeIds) as Array<{ artifact_id: string; storage_path: string }>;
+        for (const b of blobs) {
+          this.memoryArtifacts.delete(String(b.artifact_id));
+          if (b.storage_path && String(b.storage_path) !== ":memory:" && existsSync(String(b.storage_path))) {
+            try {
+              rmSync(String(b.storage_path), { force: true });
+            } catch {
+              // ignore unlink failures
+            }
+          }
+        }
+        this.db.prepare(`DELETE FROM artifact_blobs WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM agent_runs WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM thread_items WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM unified_elicitations WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM private_drafts WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db
+          .prepare(`DELETE FROM agent_dispatches WHERE node_id IN (${ph}) OR source_node_id IN (${ph})`)
+          .run(...removedNodeIds, ...removedNodeIds);
+        this.db
+          .prepare(`DELETE FROM graph_edge_origins WHERE node_id IN (${ph}) OR dep_node_id IN (${ph})`)
+          .run(...removedNodeIds, ...removedNodeIds);
+        this.db.prepare(`DELETE FROM work_nodes WHERE id IN (${ph})`).run(...removedNodeIds);
+
+        // Strip any dangling references on real user nodes (defensive).
+        const removedSet = new Set(removedNodeIds);
+        for (const n of this.listNodes(projectId)) {
+          const nextDeps = n.dependsOn.filter((d) => !removedSet.has(d));
+          const nextRels = (n.relatedTo ?? []).filter((d) => !removedSet.has(d));
+          if (nextDeps.length !== n.dependsOn.length || nextRels.length !== (n.relatedTo ?? []).length) {
+            this.upsertNode({ ...n, dependsOn: nextDeps, relatedTo: nextRels });
+          }
+        }
+      }
+
+      if (simCsIds.length > 0) {
+        const ph = simCsIds.map(() => "?").join(", ");
+        this.db.prepare(`DELETE FROM graph_metric_events WHERE changeset_id IN (${ph})`).run(...simCsIds);
+        this.db.prepare(`DELETE FROM graph_changesets WHERE id IN (${ph})`).run(...simCsIds);
+      }
+
+      // Clean demo member from this project; if unused in any project, remove the virtual member row.
+      const proj = this.getProject(projectId);
+      if (proj && proj.memberIds && proj.memberIds.includes(demoMemberId)) {
+        this.upsertProject({
+          ...proj,
+          memberIds: proj.memberIds.filter((id) => id !== demoMemberId),
+        });
+      }
+      const stillReferenced = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM work_nodes
+           WHERE owner_member_ids_json LIKE ? OR pending_owner_member_ids_json LIKE ?`,
+        )
+        .get(`%"${demoMemberId}"%`, `%"${demoMemberId}"%`) as { cnt: number };
+      if ((stillReferenced?.cnt ?? 0) === 0) {
+        this.db.prepare("DELETE FROM members WHERE id = ?").run(demoMemberId);
+      }
+
+      return { removedNodeIds };
+    });
   }
 }

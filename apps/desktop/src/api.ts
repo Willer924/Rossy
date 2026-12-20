@@ -11,6 +11,8 @@ import type {
   AuthenticatedUser,
   AuthStatusResponse,
   AutonomyLevel,
+  ChatBotEventType,
+  ChatBotPlatform,
   DetectedLocalAgent,
   ExecutionFinishEvent,
   ExecutionRunnerInfo,
@@ -34,11 +36,13 @@ import type {
   NodeGroupVisibility,
   PriorityLevel,
   Project,
+  ProjectChatBotChannel,
   ProjectGroup,
   ProjectSnapshot,
   ProjectTrack,
   ProposedDownstreamRequest,
   SimilarItemMatch,
+  SimulateHandoffResult,
   Workspace,
   WorkspaceInvite,
   WorkspaceRole,
@@ -1003,6 +1007,66 @@ export const rossyApi = {
   getGraphMetrics: (projectId: string, days = 28) =>
     apiJson<GraphMetricsSummary>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/graph-metrics?days=${days}`,
+    ),
+
+  // ---- Project Chat Bot Notification Channels (Feishu / DingTalk / WeCom / Slack) ----
+  createProjectChatBot: (
+    projectId: string,
+    input: {
+      platform: ChatBotPlatform;
+      name: string;
+      webhookUrl: string;
+      secret?: string;
+      events?: ChatBotEventType[];
+      enabled?: boolean;
+    },
+  ) =>
+    apiJson<{ channel: ProjectChatBotChannel }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat-bots`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  updateProjectChatBot: (
+    projectId: string,
+    botId: string,
+    input: {
+      platform?: ChatBotPlatform;
+      name?: string;
+      webhookUrl?: string;
+      secret?: string;
+      clearSecret?: boolean;
+      events?: ChatBotEventType[];
+      enabled?: boolean;
+    },
+  ) =>
+    apiJson<{ channel: ProjectChatBotChannel }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat-bots/${encodeURIComponent(botId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+
+  deleteProjectChatBot: (projectId: string, botId: string) =>
+    apiJson<{ ok: true }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat-bots/${encodeURIComponent(botId)}`,
+      { method: "DELETE" },
+    ),
+
+  testProjectChatBot: (projectId: string, botId: string) =>
+    apiJson<{ ok: boolean; statusCode?: number; error?: string; deliveredAt: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat-bots/${encodeURIComponent(botId)}/test`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----
+  simulateTeammateHandoff: (projectId: string) =>
+    apiJson<SimulateHandoffResult>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/simulate-handoff`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  clearSimulatedTeammateHandoff: (projectId: string) =>
+    apiJson<{ ok: true; removedNodeIds: string[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/simulate-handoff`,
+      { method: "DELETE" },
     ),
 };
 

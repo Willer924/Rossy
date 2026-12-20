@@ -773,6 +773,40 @@ export interface GraphMetricsSummary {
   }>;
 }
 
+export type ChatBotPlatform = "feishu" | "dingtalk" | "wecom" | "slack";
+
+export type ChatBotEventType =
+  | "request.created"
+  | "artifact.handoff_delivered"
+  | "graph_changeset.proposed";
+
+export interface ProjectChatBotChannel {
+  id: string;
+  projectId: string;
+  platform: ChatBotPlatform;
+  name: string;
+  /** Visible to project/workspace admins; omitted or masked for non-admins. */
+  webhookUrl: string;
+  hasSecret: boolean;
+  events: ChatBotEventType[];
+  enabled: boolean;
+  lastStatus?: string;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SimulateHandoffResult {
+  upstreamNodeId: string;
+  downstreamNodeId: string;
+  artifactId: string;
+  dispatchId?: string;
+  changeSetId?: string;
+  demoMemberId: string;
+}
+
 export interface RossyWebhookEvent<TPayload = Record<string, unknown>> {
   eventId: string;
   type: RossyWebhookEventType;

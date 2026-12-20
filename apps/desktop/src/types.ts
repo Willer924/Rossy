@@ -702,6 +702,39 @@ export interface GraphMetricsSummary {
   }>;
 }
 
+export type ChatBotPlatform = "feishu" | "dingtalk" | "wecom" | "slack";
+
+export type ChatBotEventType =
+  | "request.created"
+  | "artifact.handoff_delivered"
+  | "graph_changeset.proposed";
+
+export interface ProjectChatBotChannel {
+  id: string;
+  projectId: string;
+  platform: ChatBotPlatform;
+  name: string;
+  webhookUrl: string;
+  hasSecret: boolean;
+  events: ChatBotEventType[];
+  enabled: boolean;
+  lastStatus?: string;
+  lastError?: string;
+  lastDeliveredAt?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SimulateHandoffResult {
+  upstreamNodeId: string;
+  downstreamNodeId: string;
+  artifactId: string;
+  dispatchId?: string;
+  changeSetId?: string;
+  demoMemberId: string;
+}
+
 export interface ProjectSnapshot {
   workspace?: Workspace;
   project: Project;
@@ -718,6 +751,7 @@ export interface ProjectSnapshot {
   recentAuditLogs: McpAuditLogEntry[];
   agentRuns?: AgentExecutionRun[];
   agentDispatches?: AgentDispatchItem[];
+  chatBotChannels?: ProjectChatBotChannel[];
   pendingGraphChangeSets?: GraphChangeSet[];
   edgeOrigins?: EdgeOriginRecord[];
 }
