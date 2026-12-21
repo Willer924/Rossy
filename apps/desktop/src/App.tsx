@@ -164,6 +164,8 @@ export function App() {
   );
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
   const [showAgentConnectModal, setShowAgentConnectModal] = useState(false);
+  const [agentConnectWelcomeMode, setAgentConnectWelcomeMode] = useState(false);
+  const welcomeCheckedProfileKeyRef = useRef<string | null>(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialQuery.settings,
@@ -1024,7 +1026,7 @@ export function App() {
           const csId = typeof data.changeSetId === "string" ? data.changeSetId : "";
           const isAlreadyOpen = Boolean(csId && reviewingChangeSetIdRef.current === csId);
           if (!isAlreadyOpen && (proposerId !== memberId || eventType === "graph_changeset.awaiting_you")) {
-            showToast("收到建图提案待确认，可在画布预览落图");
+            showToast("AI 已在画布上新建待确认节点，可直接点击确认或忽略");
           }
         } else if (eventType === "artifact.handoff_delivered") {
           const recipients = Array.isArray(data.recipientMemberIds)
@@ -1577,6 +1579,53 @@ export function App() {
     }
   }, [activeWorkspaceId]);
 
+  const welcomeSeenStorageKey = activeProfile
+    ? `rossy_ai_welcome_seen::${activeProfile.serverUrl}::${activeProfile.memberId}`
+    : null;
+
+  const markWelcomeSeen = useCallback(() => {
+    if (!welcomeSeenStorageKey) return;
+    try {
+      localStorage.setItem(welcomeSeenStorageKey, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [welcomeSeenStorageKey]);
+
+  // Spotlight first-run welcome modal: automatically invite brand-new users (who have no live AI yet)
+  // to connect their personal AI before exploring the rest of the workspace.
+  useEffect(() => {
+    if (!activeProfile || !snapshot || !welcomeSeenStorageKey) return;
+    const hasLiveAgent = snapshot.agents.some(
+      (a) =>
+        a.ownerMemberId === activeProfile.memberId &&
+        !a.revokedAt &&
+        Boolean(a.lastHeartbeatAt),
+    );
+    if (hasLiveAgent) {
+      markWelcomeSeen();
+      welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
+      return;
+    }
+    if (welcomeCheckedProfileKeyRef.current === welcomeSeenStorageKey) return;
+    if (settingsSection || showAddAccountModal) return;
+    welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
+    try {
+      if (localStorage.getItem(welcomeSeenStorageKey) === "1") return;
+    } catch {
+      // ignore storage errors
+    }
+    setAgentConnectWelcomeMode(true);
+    setShowAgentConnectModal(true);
+  }, [
+    activeProfile,
+    snapshot,
+    welcomeSeenStorageKey,
+    settingsSection,
+    showAddAccountModal,
+    markWelcomeSeen,
+  ]);
+
   const handleRunSimulation = useCallback(async () => {
     if (!activeProjectId || simBusy) return;
     setSimBusy(true);
@@ -1588,7 +1637,7 @@ export function App() {
       refreshWorkspace();
       setSelectedNodeId(res.downstreamNodeId);
       showToast(
-        "已触发模拟队友交接与幽灵建图提案：点同意推送后，回个人 Agent 发任意一句即可实测零复制直读",
+        "已生成模拟队友交接与 AI 待确认节点：可在右侧同意推送文档，或直接在画布点击确认新建节点",
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -1958,6 +2007,7 @@ export function App() {
                 type="button"
                 onClick={() => {
                   if (personalAgentStatus.state === "unconfigured") {
+                    setAgentConnectWelcomeMode(false);
                     setShowAgentConnectModal(true);
                   } else {
                     setSettingsSection("my_agents");
@@ -2695,7 +2745,10 @@ export function App() {
                 dismissed={onboardingDismissed}
                 simBusy={simBusy}
                 onDismiss={handleDismissOnboarding}
-                onOpenAgentSetup={() => setShowAgentConnectModal(true)}
+                onOpenAgentSetup={() => {
+                  setAgentConnectWelcomeMode(false);
+                  setShowAgentConnectModal(true);
+                }}
                 onRunSimulation={() => void handleRunSimulation()}
                 onClearSimulation={() => void handleClearSimulation()}
                 onOpenInvite={() => setSettingsSection("members_invites")}
@@ -2951,12 +3004,17 @@ export function App() {
         />
       )}
 
-      {/* Focused 3-Step Personal AI Connect Wizard Modal (zero settings distraction) */}
+      {/* Focused 3-Step Personal AI Connect Wizard Modal (frosted spotlight for newcomers) */}
       <AgentConnectModal
         open={showAgentConnectModal}
+        welcomeMode={agentConnectWelcomeMode}
         snapshot={snapshot}
         activeProfile={activeProfile}
-        onClose={() => setShowAgentConnectModal(false)}
+        onClose={() => {
+          setShowAgentConnectModal(false);
+          setAgentConnectWelcomeMode(false);
+        }}
+        onSkipWelcome={markWelcomeSeen}
         onRefresh={refreshWorkspace}
         onToast={showToast}
         onRunSimulation={() => void handleRunSimulation()}

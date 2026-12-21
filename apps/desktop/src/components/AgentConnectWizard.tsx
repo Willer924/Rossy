@@ -737,12 +737,14 @@ export function AgentConnectFlow({
   );
 }
 
-/** Focused, zero-distraction single-column modal opened from the Onboarding Bar */
+/** Focused, zero-distraction single-column modal opened automatically for newcomers or from the Onboarding Bar */
 export function AgentConnectModal({
   open,
+  welcomeMode = false,
   snapshot,
   activeProfile,
   onClose,
+  onSkipWelcome,
   onRefresh,
   onToast,
   onRunSimulation,
@@ -750,53 +752,80 @@ export function AgentConnectModal({
   simBusy = false,
 }: {
   open: boolean;
+  welcomeMode?: boolean;
   snapshot: ProjectSnapshot | null;
   activeProfile: SavedAccountProfile;
   onClose: () => void;
+  onSkipWelcome?: () => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
   onRunSimulation?: () => void;
   onOpenFullSettings: () => void;
   simBusy?: boolean;
 }) {
+  const isAnyAgentActive = Boolean(
+    snapshot?.agents.some(
+      (a) =>
+        a.ownerMemberId === activeProfile.memberId &&
+        !a.revokedAt &&
+        Boolean(a.lastHeartbeatAt),
+    ),
+  );
+
+  const handleDismiss = () => {
+    if (welcomeMode) onSkipWelcome?.();
+    onClose();
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (welcomeMode) onSkipWelcome?.();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, welcomeMode, onClose, onSkipWelcome]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4 backdrop-blur-md"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !welcomeMode) onClose();
       }}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="接入你的个人 AI"
+        aria-label={welcomeMode ? "欢迎来到 Rossy，接入你的个人 AI" : "接入你的个人 AI"}
         data-testid="agent-connect-modal"
-        className="rossy-fade-up relative flex max-h-[90vh] w-full max-w-[620px] flex-col overflow-hidden rounded-modal border border-rule bg-surface shadow-modal"
+        className="rossy-fade-up relative flex max-h-[90vh] w-full max-w-[632px] flex-col overflow-hidden rounded-modal border border-rule-strong bg-surface shadow-modal"
       >
         {/* Clean Header */}
         <div className="flex items-start justify-between gap-4 border-b border-rule px-6 py-4">
           <div className="min-w-0">
+            {welcomeMode && (
+              <div className="mb-1.5 inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
+                <Sparkles className="h-3 w-3" />
+                <span>欢迎来到 Rossy · 第一步</span>
+              </div>
+            )}
             <h2 className="text-title font-semibold tracking-tight text-ink">
-              30 秒接入你的个人 AI
+              {welcomeMode ? "先接上你的个人 AI，再开启同图协作" : "30 秒接入你的个人 AI"}
             </h2>
             <p className="mt-0.5 text-caption text-ink-2">
-              每人继续用自己顺手的 AI，只需完成一次连接即可与团队同图协同
+              {welcomeMode
+                ? "Rossy 的核心是让每个人自带顺手的 AI 在同一张画布上接力。只需 30 秒完成一次连接。"
+                : "每人继续用自己顺手的 AI，只需完成一次连接即可与团队同图协同"}
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleDismiss}
             aria-label="关闭"
             className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
@@ -812,27 +841,52 @@ export function AgentConnectModal({
             onRefresh={onRefresh}
             onToast={onToast}
             onRunSimulation={onRunSimulation}
-            onCloseModal={onClose}
+            onCloseModal={handleDismiss}
             simBusy={simBusy}
             variant="modal"
           />
         </div>
 
-        {/* Quiet Footer escape hatch to Full Agent Settings / Manual MCP / Cursor */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-paper px-6 py-3 text-caption">
-          <span className="text-ink-3">你的个人令牌与草稿仅本人可见，随时可在设置中吊销</span>
+        {/* Quiet Footer: Skip/Continue for welcome mode + escape hatch to full settings */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule bg-paper px-6 py-3 text-caption">
           <button
             type="button"
             data-testid="wizard-open-full-settings"
             onClick={() => {
+              if (welcomeMode) onSkipWelcome?.();
               onClose();
               onOpenFullSettings();
             }}
-            className="inline-flex items-center gap-0.5 font-medium text-ink-2 transition-colors hover:text-ink"
+            className="inline-flex items-center gap-0.5 text-ink-3 transition-colors hover:text-ink"
           >
             <span>使用 Cursor / 手动配置或管理全部 Agent</span>
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
+
+          {welcomeMode ? (
+            isAnyAgentActive ? (
+              <button
+                type="button"
+                onClick={handleDismiss}
+                className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3.5 py-1.5 font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>进入画布开始协作</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="wizard-skip-welcome-btn"
+                onClick={handleDismiss}
+                className="font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
+              >
+                稍后再接入，先浏览画布
+              </button>
+            )
+          ) : (
+            <span className="text-ink-3">个人令牌仅本人可见，随时可在设置中吊销</span>
+          )}
         </div>
       </div>
     </div>

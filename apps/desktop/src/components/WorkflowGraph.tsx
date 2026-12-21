@@ -17,17 +17,21 @@ import {
 } from "@xyflow/react";
 import {
   AlertTriangle,
+  Check,
   Clock,
+  Crosshair,
   FileText,
   Flag,
   GitBranch,
   GitFork,
   HelpCircle,
+  Loader2,
   Lock,
   Minus,
   Plus,
   Sparkles,
   UserPlus,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -56,6 +60,7 @@ import type {
 } from "../types";
 import {
   GROUP_COLOR_TOKENS,
+  canMemberApproveChangeSetOp,
   canMemberDeleteNode,
   classifySubNodeVisibility,
   computeGhostPreviewLayout,
@@ -111,11 +116,21 @@ interface RossyFlowNodeData extends Record<string, unknown> {
 
 interface GhostFlowNodeData extends Record<string, unknown> {
   isGhost: true;
+  changeSetId: string;
+  opIndex: number;
   title: string;
   track: ProjectTrack;
   priority: PriorityLevel;
   suggestedOwnerNames: string[];
+  proposerLabel?: string;
   quote?: string;
+  attachedEdgeCount: number;
+  canApprove: boolean;
+  isReviewing: boolean;
+  busy: boolean;
+  onConfirm: () => void;
+  onReject: () => void;
+  onInspect: () => void;
 }
 
 type RossyAnyNodeData = RossyFlowNodeData | GhostFlowNodeData;
@@ -728,7 +743,12 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
   return (
     <div
       data-testid="rossy-ghost-node"
-      className="w-[282px] overflow-hidden rounded-card border-[1.5px] border-dashed border-accent/65 bg-surface/95 shadow-card"
+      onClick={() => data.onInspect()}
+      className={`w-[292px] cursor-pointer overflow-hidden rounded-card border-[1.5px] border-dashed bg-surface/95 shadow-pop transition-shadow hover:shadow-modal ${
+        data.isReviewing
+          ? "border-accent ring-4 ring-accent-soft"
+          : "border-accent/70 ring-2 ring-accent-soft/50"
+      }`}
     >
       <Handle
         type="target"
@@ -740,13 +760,15 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
         <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
           <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
             <Sparkles className="h-3 w-3" />
-            AI 拟新增
+            AI 拟新建
           </span>
-          {data.suggestedOwnerNames.length > 0 && (
+          {data.suggestedOwnerNames.length > 0 ? (
             <span className="truncate rounded-full bg-wait-soft px-2 py-0.5 font-medium text-wait">
               待 {data.suggestedOwnerNames[0]} 认领
             </span>
-          )}
+          ) : data.proposerLabel ? (
+            <span className="truncate text-ink-3">{data.proposerLabel}</span>
+          ) : null}
         </div>
         <div className="line-clamp-2 text-body font-semibold leading-snug text-ink">
           {data.title}
@@ -754,13 +776,82 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
         {data.quote && (
           <div className="mt-1 line-clamp-2 text-caption text-ink-3">依据：{data.quote}</div>
         )}
+        <div className="mt-2.5 flex items-center justify-between gap-2 text-caption">
+          <span className="inline-flex items-center gap-1.5">
+            <PriorityBadge priority={data.priority} />
+            <TrackBadge track={data.track} />
+          </span>
+          {data.attachedEdgeCount > 0 && (
+            <span className="text-ink-3">含 {data.attachedEdgeCount} 条连线</span>
+          )}
+        </div>
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-dashed border-accent/35 bg-accent-soft/45 px-3.5 py-2 text-caption">
-        <span className="inline-flex items-center gap-1.5">
-          <PriorityBadge priority={data.priority} />
-          <TrackBadge track={data.track} />
-        </span>
-        <span className="font-medium text-accent">待确认落图</span>
+
+      {/* Inline Human Confirmation Action Bar (Accept / Ignore directly on canvas!) */}
+      <div
+        className="nodrag nopan flex items-center gap-1.5 border-t border-dashed border-accent/35 bg-accent-soft/35 px-3 py-2 text-caption"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {data.canApprove ? (
+          <>
+            <button
+              type="button"
+              disabled={data.busy}
+              data-testid="ghost-node-confirm-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onConfirm();
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-btn bg-ink px-2.5 py-1.5 font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover disabled:opacity-50"
+            >
+              {data.busy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+              <span>{data.busy ? "处理中…" : "确认新建"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={data.busy}
+              data-testid="ghost-node-reject-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onReject();
+              }}
+              className="inline-flex items-center justify-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 font-medium text-ink-2 transition-colors hover:border-collide/40 hover:bg-collide-soft hover:text-collide disabled:opacity-50"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>忽略</span>
+            </button>
+            <button
+              type="button"
+              disabled={data.busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onInspect();
+              }}
+              className="rounded-btn px-2 py-1.5 font-medium text-ink-2 transition-colors hover:bg-surface hover:text-ink disabled:opacity-50"
+              title="打开右侧面板修改标题、负责人或依赖后再确认"
+            >
+              编辑
+            </button>
+          </>
+        ) : (
+          <div className="flex w-full items-center justify-between gap-2">
+            <span className="font-medium text-accent">待相关负责人确认</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                data.onInspect();
+              }}
+              className="rounded-btn border border-rule bg-surface px-2 py-1 font-medium text-ink hover:bg-sunken"
+            >
+              查看详情
+            </button>
+          </div>
+        )}
       </div>
       <Handle
         type="source"
@@ -846,6 +937,238 @@ function SpatialWorkflowCanvas({
   const [assigneeAnchor, setAssigneeAnchor] = useState<AssigneePickerAnchor | null>(null);
   const [contextMenuAnchor, setContextMenuAnchor] = useState<NodeContextMenuAnchor | null>(null);
   const [autoDetectedMouse, setAutoDetectedMouse] = useState(false);
+  const [busyGhostKey, setBusyGhostKey] = useState<string | null>(null);
+
+  const visiblePendingChangeSets = useMemo(() => {
+    const list = [...(snapshot.pendingGraphChangeSets ?? [])];
+    if (reviewingChangeSet && !list.some((c) => c.id === reviewingChangeSet.id)) {
+      list.unshift(reviewingChangeSet);
+    }
+    return list;
+  }, [snapshot.pendingGraphChangeSets, reviewingChangeSet]);
+
+  const currentMemberObj = useMemo(
+    () => snapshot.members.find((m) => m.id === currentMemberId),
+    [snapshot.members, currentMemberId],
+  );
+  const isProjectAdmin = Boolean(
+    currentMemberObj?.workspaceRole === "admin" ||
+      (snapshot.project.adminMemberIds ?? []).includes(currentMemberId),
+  );
+
+  const collectAttachedEdgeOps = useCallback(
+    (cs: GraphChangeSet, nodeOpIndex: number, forApprove: boolean): number[] => {
+      const targetOp = cs.ops[nodeOpIndex];
+      if (!targetOp || targetOp.op !== "add_node") return [nodeOpIndex];
+      const tempId = targetOp.tempId;
+      const priorIdMap = new Map<string, string>();
+      for (const b of cs.batches) {
+        if (!b.revertedAt) {
+          for (const [tmp, realId] of Object.entries(b.idMap)) {
+            priorIdMap.set(tmp, realId);
+          }
+        }
+      }
+      const existingNodeIds = new Set(snapshot.nodes.map((n) => n.id));
+      const isResolvedOtherEndpoint = (ref: string) =>
+        ref === tempId || existingNodeIds.has(priorIdMap.get(ref) ?? ref);
+
+      const indexes = [nodeOpIndex];
+      cs.ops.forEach((op, idx) => {
+        if (idx === nodeOpIndex) return;
+        const st = cs.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        let touchesTemp = false;
+        let otherReady = true;
+        if (op.op === "add_edge") {
+          touchesTemp = op.fromRef === tempId || op.toRef === tempId;
+          otherReady = isResolvedOtherEndpoint(op.fromRef) && isResolvedOtherEndpoint(op.toRef);
+        } else if (op.op === "link_parent") {
+          touchesTemp = op.parentRef === tempId || op.childRef === tempId;
+          otherReady = isResolvedOtherEndpoint(op.parentRef) && isResolvedOtherEndpoint(op.childRef);
+        }
+        if (!touchesTemp) return;
+        if (forApprove && !otherReady) return;
+        const appr = cs.approvals.find((a) => a.opIndex === idx);
+        if (forApprove && !canMemberApproveChangeSetOp(currentMemberId, appr, isProjectAdmin)) {
+          return;
+        }
+        indexes.push(idx);
+      });
+      return indexes;
+    },
+    [snapshot.nodes, currentMemberId, isProjectAdmin],
+  );
+
+  const handleConfirmGhostNode = useCallback(
+    async (cs: GraphChangeSet, opIndex: number) => {
+      const key = `${cs.id}:${opIndex}`;
+      if (busyGhostKey) return;
+      setBusyGhostKey(key);
+      try {
+        const acceptedOpIndexes = collectAttachedEdgeOps(cs, opIndex, true);
+        const relevantOverrides: Record<number, GraphOpOverride> = {};
+        if (reviewingChangeSet?.id === cs.id) {
+          for (const idx of acceptedOpIndexes) {
+            if (reviewOverrides[idx] && Object.keys(reviewOverrides[idx]!).length > 0) {
+              relevantOverrides[idx] = reviewOverrides[idx]!;
+            }
+          }
+        }
+        const res = await rossyApi.applyGraphChangeSet(cs.id, {
+          acceptedOpIndexes,
+          ...(Object.keys(relevantOverrides).length > 0 ? { opOverrides: relevantOverrides } : {}),
+        });
+        onRefresh();
+        const msg =
+          res.awaitingOps.length > 0
+            ? "已记录你的确认，等待其他相关负责人确认后落图"
+            : res.createdNodes.length > 0
+              ? `已确认新建 ${res.createdNodes[0]!.title}`
+              : "已确认新建节点";
+        if (res.batchId) {
+          const batchId = res.batchId;
+          onToast(msg, {
+            label: "撤销",
+            onUndo: async () => {
+              try {
+                await rossyApi.revertGraphChangeSet(cs.id, { batchId, mode: "full" });
+                onToast("已撤回本次新建节点");
+                onRefresh();
+              } catch (err) {
+                onToast(err instanceof Error ? err.message : "撤回失败");
+              }
+            },
+          });
+        } else {
+          onToast(msg);
+        }
+      } catch (err) {
+        const e = err as Error & { code?: string };
+        if (e.code === "new_since_proposal") {
+          onToast("画布刚有新变化，请在右侧核对细节后确认");
+          onOpenChangeSetReview?.(cs.id);
+        } else {
+          onToast(e.message || "确认新建节点失败");
+        }
+      } finally {
+        setBusyGhostKey(null);
+      }
+    },
+    [
+      busyGhostKey,
+      collectAttachedEdgeOps,
+      reviewingChangeSet?.id,
+      reviewOverrides,
+      onRefresh,
+      onToast,
+      onOpenChangeSetReview,
+    ],
+  );
+
+  const handleRejectGhostNode = useCallback(
+    async (cs: GraphChangeSet, opIndex: number) => {
+      const key = `${cs.id}:${opIndex}`;
+      if (busyGhostKey) return;
+      setBusyGhostKey(key);
+      try {
+        const opIndexes = collectAttachedEdgeOps(cs, opIndex, false);
+        await rossyApi.rejectGraphChangeSet(cs.id, { opIndexes });
+        onToast("已忽略该 AI 拟建节点");
+        onRefresh();
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : "忽略失败");
+      } finally {
+        setBusyGhostKey(null);
+      }
+    },
+    [busyGhostKey, collectAttachedEdgeOps, onRefresh, onToast],
+  );
+
+  const totalActionableChangeSetOps = useMemo(() => {
+    let count = 0;
+    for (const cs of visiblePendingChangeSets) {
+      cs.ops.forEach((_, idx) => {
+        const st = cs.opStates[idx];
+        if (st !== "pending" && st !== "awaiting_others") return;
+        const appr = cs.approvals.find((a) => a.opIndex === idx);
+        if (canMemberApproveChangeSetOp(currentMemberId, appr, isProjectAdmin)) {
+          count += 1;
+        }
+      });
+    }
+    return count;
+  }, [visiblePendingChangeSets, currentMemberId, isProjectAdmin]);
+
+  const handleConfirmAllPending = useCallback(async () => {
+    if (busyGhostKey || visiblePendingChangeSets.length === 0) return;
+    setBusyGhostKey("__all__");
+    let createdTotal = 0;
+    let lastBatch: { csId: string; batchId: string } | null = null;
+    let needsManualReviewCsId: string | null = null;
+    try {
+      for (const cs of visiblePendingChangeSets) {
+        const acceptedOpIndexes: number[] = [];
+        cs.ops.forEach((_, idx) => {
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          const appr = cs.approvals.find((a) => a.opIndex === idx);
+          if (canMemberApproveChangeSetOp(currentMemberId, appr, isProjectAdmin)) {
+            acceptedOpIndexes.push(idx);
+          }
+        });
+        if (acceptedOpIndexes.length === 0) continue;
+        try {
+          const res = await rossyApi.applyGraphChangeSet(cs.id, { acceptedOpIndexes });
+          createdTotal += res.createdNodes.length;
+          if (res.batchId) lastBatch = { csId: cs.id, batchId: res.batchId };
+        } catch (err) {
+          const e = err as Error & { code?: string };
+          if (e.code === "new_since_proposal") {
+            needsManualReviewCsId = cs.id;
+          } else {
+            throw err;
+          }
+        }
+      }
+      onRefresh();
+      if (needsManualReviewCsId) {
+        onToast("部分提案检测到画布冲突，请在右侧核对细节");
+        onOpenChangeSetReview?.(needsManualReviewCsId);
+      } else if (lastBatch && visiblePendingChangeSets.length === 1) {
+        const undoTarget = lastBatch;
+        onToast(createdTotal > 0 ? `已确认新建 ${createdTotal} 个节点` : "已确认全部变更", {
+          label: "撤销",
+          onUndo: async () => {
+            try {
+              await rossyApi.revertGraphChangeSet(undoTarget.csId, {
+                batchId: undoTarget.batchId,
+                mode: "full",
+              });
+              onToast("已撤回本次新建节点");
+              onRefresh();
+            } catch (err) {
+              onToast(err instanceof Error ? err.message : "撤回失败");
+            }
+          },
+        });
+      } else {
+        onToast(createdTotal > 0 ? `已全部确认新建 ${createdTotal} 个节点` : "已全部确认");
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "批量确认失败");
+    } finally {
+      setBusyGhostKey(null);
+    }
+  }, [
+    busyGhostKey,
+    visiblePendingChangeSets,
+    currentMemberId,
+    isProjectAdmin,
+    onRefresh,
+    onToast,
+    onOpenChangeSetReview,
+  ]);
 
   const useTrackpadPan =
     canvasInputMode === "trackpad" ||
@@ -1116,12 +1439,13 @@ function SpatialWorkflowCanvas({
     const visibleIdSet = new Set(visibleCanvasNodes.map((n) => n.id));
 
     const reusedExistingIds = new Set<string>();
-    if (reviewingChangeSet) {
-      reviewingChangeSet.ops.forEach((op, idx) => {
+    for (const cs of visiblePendingChangeSets) {
+      const overridesForCs = cs.id === reviewingChangeSet?.id ? reviewOverrides : {};
+      cs.ops.forEach((op, idx) => {
         if (op.op !== "add_node") return;
-        const st = reviewingChangeSet.opStates[idx];
+        const st = cs.opStates[idx];
         if (st !== "pending" && st !== "awaiting_others") return;
-        const ovr = reviewOverrides[idx];
+        const ovr = overridesForCs[idx];
         const reuseId =
           ovr?.reuseExistingNodeId !== undefined
             ? ovr.reuseExistingNodeId ?? undefined
@@ -1366,84 +1690,124 @@ function SpatialWorkflowCanvas({
       }
     }
 
-    // 3. Ghost preview nodes & edges for active GraphChangeSet review
-    if (reviewingChangeSet) {
-      const ghostPositions = computeGhostPreviewLayout(
-        snapshot.nodes,
-        reviewingChangeSet,
-        reviewOverrides,
-      );
-      const refToCanvasId = new Map<string, string>();
-      for (const b of reviewingChangeSet.batches) {
-        if (!b.revertedAt) {
-          for (const [tmp, realId] of Object.entries(b.idMap)) {
-            refToCanvasId.set(tmp, realId);
-          }
-        }
-      }
+    // 3. Always-visible AI draft/ghost nodes & edges for ALL pending GraphChangeSets (direct-on-canvas!)
+    if (visiblePendingChangeSets.length > 0) {
       const memberName = (id: string) =>
         snapshot.members.find((m) => m.id === id)?.displayName ?? id;
+      const agentName = (id?: string) =>
+        id ? snapshot.agents.find((a) => a.id === id)?.name : undefined;
+      const virtualPlacedNodes: EnrichedWorkNode[] = [...snapshot.nodes];
 
-      reviewingChangeSet.ops.forEach((op, idx) => {
-        if (op.op !== "add_node") return;
-        const st = reviewingChangeSet.opStates[idx];
-        if (st !== "pending" && st !== "awaiting_others") return;
-        const ovr = reviewOverrides[idx];
-        const reuseId =
-          ovr?.reuseExistingNodeId !== undefined
-            ? ovr.reuseExistingNodeId ?? undefined
-            : op.reuseExistingNodeId;
-        if (reuseId) {
-          refToCanvasId.set(op.tempId, reuseId);
-          return;
+      for (const cs of visiblePendingChangeSets) {
+        const overridesForCs = cs.id === reviewingChangeSet?.id ? reviewOverrides : {};
+        const ghostPositions = computeGhostPreviewLayout(virtualPlacedNodes, cs, overridesForCs);
+        const refToCanvasId = new Map<string, string>();
+        for (const b of cs.batches) {
+          if (!b.revertedAt) {
+            for (const [tmp, realId] of Object.entries(b.idMap)) {
+              refToCanvasId.set(tmp, realId);
+            }
+          }
         }
-        const ghostId = `ghost_${op.tempId}`;
-        refToCanvasId.set(op.tempId, ghostId);
-        const pos = ghostPositions[op.tempId] ?? { posX: 48, posY: 48 + idx * 240 };
-        const ownerIds = ovr?.suggestedOwnerMemberIds ?? op.suggestedOwnerMemberIds ?? [];
-        flowNodes.push({
-          id: ghostId,
-          type: "rossyGhost",
-          draggable: false,
-          selectable: false,
-          position: { x: pos.posX, y: pos.posY },
-          data: {
-            isGhost: true,
-            title: ovr?.title ?? op.title,
-            track: ovr?.track ?? op.track,
-            priority: ovr?.priority ?? op.priority ?? "P2",
-            suggestedOwnerNames: ownerIds.map(memberName),
-            ...(op.quote ? { quote: op.quote } : {}),
-          },
-        });
-      });
+        const proposerLabel =
+          agentName(cs.proposedByAgentId) ??
+          (cs.proposedByMemberId ? `${memberName(cs.proposedByMemberId)} 的 AI` : undefined);
 
-      const canvasNodeIds = new Set(flowNodes.map((n) => n.id));
-      reviewingChangeSet.ops.forEach((op: GraphOp, idx: number) => {
-        if (op.op !== "add_edge") return;
-        const st = reviewingChangeSet.opStates[idx];
-        if (st !== "pending" && st !== "awaiting_others") return;
-        const ovr = reviewOverrides[idx];
-        const effectiveKind = ovr?.kind ?? op.kind;
-        const src = refToCanvasId.get(op.fromRef) ?? op.fromRef;
-        const dst = refToCanvasId.get(op.toRef) ?? op.toRef;
-        if (!canvasNodeIds.has(src) || !canvasNodeIds.has(dst) || src === dst) return;
-        flowEdges.push({
-          id: `ghost_edge_${idx}`,
-          source: src,
-          target: dst,
-          animated: effectiveKind === "blocks",
-          style: {
-            stroke: effectiveKind === "blocks" ? COLOR.accent : COLOR.ink3,
-            strokeWidth: effectiveKind === "blocks" ? 2 : 1.5,
-            strokeDasharray: effectiveKind === "blocks" ? "6 4" : "3 4",
-            opacity: 0.92,
-          },
-          ...(effectiveKind === "blocks"
-            ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.accent } }
-            : {}),
+        cs.ops.forEach((op, idx) => {
+          if (op.op !== "add_node") return;
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          const ovr = overridesForCs[idx];
+          const reuseId =
+            ovr?.reuseExistingNodeId !== undefined
+              ? ovr.reuseExistingNodeId ?? undefined
+              : op.reuseExistingNodeId;
+          if (reuseId) {
+            refToCanvasId.set(op.tempId, reuseId);
+            return;
+          }
+          const ghostId = `ghost_${cs.id}__${op.tempId}`;
+          refToCanvasId.set(op.tempId, ghostId);
+          const pos = ghostPositions[op.tempId] ?? { posX: 48, posY: 48 + idx * 240 };
+          const ownerIds = ovr?.suggestedOwnerMemberIds ?? op.suggestedOwnerMemberIds ?? [];
+          const appr = cs.approvals.find((a) => a.opIndex === idx);
+          const canApprove = canMemberApproveChangeSetOp(currentMemberId, appr, isProjectAdmin);
+          const attachedEdgeCount = cs.ops.filter((otherOp, oIdx) => {
+            const ost = cs.opStates[oIdx];
+            if (ost !== "pending" && ost !== "awaiting_others") return false;
+            if (otherOp.op === "add_edge") {
+              return otherOp.fromRef === op.tempId || otherOp.toRef === op.tempId;
+            }
+            if (otherOp.op === "link_parent") {
+              return otherOp.parentRef === op.tempId || otherOp.childRef === op.tempId;
+            }
+            return false;
+          }).length;
+          const opKey = `${cs.id}:${idx}`;
+          const isBusy = busyGhostKey === opKey || busyGhostKey === "__all__";
+
+          flowNodes.push({
+            id: ghostId,
+            type: "rossyGhost",
+            draggable: false,
+            selectable: false,
+            position: { x: pos.posX, y: pos.posY },
+            data: {
+              isGhost: true,
+              changeSetId: cs.id,
+              opIndex: idx,
+              title: ovr?.title ?? op.title,
+              track: ovr?.track ?? op.track,
+              priority: ovr?.priority ?? op.priority ?? "P2",
+              suggestedOwnerNames: ownerIds.map(memberName),
+              ...(proposerLabel ? { proposerLabel } : {}),
+              ...(op.quote ? { quote: op.quote } : {}),
+              attachedEdgeCount,
+              canApprove,
+              isReviewing: reviewingChangeSet?.id === cs.id,
+              busy: isBusy,
+              onConfirm: () => void handleConfirmGhostNode(cs, idx),
+              onReject: () => void handleRejectGhostNode(cs, idx),
+              onInspect: () => onOpenChangeSetReview?.(cs.id),
+            },
+          });
+
+          // Reserve coordinate slot so subsequent ChangeSets never overlap this ghost node
+          virtualPlacedNodes.push({
+            ...(snapshot.nodes[0] ?? ({} as EnrichedWorkNode)),
+            id: ghostId,
+            posX: pos.posX,
+            posY: pos.posY,
+          });
         });
-      });
+
+        const canvasNodeIds = new Set(flowNodes.map((n) => n.id));
+        cs.ops.forEach((op: GraphOp, idx: number) => {
+          if (op.op !== "add_edge") return;
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          const ovr = overridesForCs[idx];
+          const effectiveKind = ovr?.kind ?? op.kind;
+          const src = refToCanvasId.get(op.fromRef) ?? op.fromRef;
+          const dst = refToCanvasId.get(op.toRef) ?? op.toRef;
+          if (!canvasNodeIds.has(src) || !canvasNodeIds.has(dst) || src === dst) return;
+          flowEdges.push({
+            id: `ghost_edge_${cs.id}__${idx}`,
+            source: src,
+            target: dst,
+            animated: effectiveKind === "blocks",
+            style: {
+              stroke: effectiveKind === "blocks" ? COLOR.accent : COLOR.ink3,
+              strokeWidth: effectiveKind === "blocks" ? 2 : 1.5,
+              strokeDasharray: effectiveKind === "blocks" ? "6 4" : "3 4",
+              opacity: 0.92,
+            },
+            ...(effectiveKind === "blocks"
+              ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.accent } }
+              : {}),
+          });
+        });
+      }
     }
 
     setNodes((prevNodes) => {
@@ -1497,8 +1861,14 @@ function SpatialWorkflowCanvas({
     assigneeAnchor?.nodeId,
     selectedEdgeId,
     edgeOriginMap,
+    visiblePendingChangeSets,
     reviewingChangeSet,
     reviewOverrides,
+    isProjectAdmin,
+    busyGhostKey,
+    handleConfirmGhostNode,
+    handleRejectGhostNode,
+    onOpenChangeSetReview,
     handleToggleAssigneePicker,
     onSelectNode,
     onSelectGroup,
@@ -1506,7 +1876,37 @@ function SpatialWorkflowCanvas({
     setEdges,
   ]);
 
-  // Smooth Camera Auto-Focus when a GraphChangeSet ghost preview opens (wait until ghost nodes mount & measure)
+  const ghostNodeIds = useMemo(
+    () => nodes.filter((n) => n.id.startsWith("ghost_")).map((n) => n.id),
+    [nodes],
+  );
+
+  const handleFocusGhostNodes = useCallback(() => {
+    const targetIds: Array<{ id: string }> = ghostNodeIds.map((id) => ({ id }));
+    if (targetIds.length === 0) {
+      for (const cs of visiblePendingChangeSets) {
+        cs.ops.forEach((op, idx) => {
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          if (op.op === "add_edge") {
+            if (!op.fromRef.startsWith("tmp_")) targetIds.push({ id: op.fromRef });
+            if (!op.toRef.startsWith("tmp_")) targetIds.push({ id: op.toRef });
+          }
+        });
+      }
+    }
+    if (targetIds.length > 0) {
+      void reactFlow.fitView({
+        nodes: targetIds,
+        padding: 0.28,
+        duration: 420,
+        minZoom: 0.5,
+        maxZoom: 0.95,
+      });
+    }
+  }, [ghostNodeIds, visiblePendingChangeSets, reactFlow]);
+
+  // Smooth Camera Auto-Focus when a GraphChangeSet review panel opens (wait until ghost nodes mount & measure)
   const ghostNodeCount = useMemo(
     () => nodes.filter((n) => n.id.startsWith("ghost_") && Boolean(n.measured?.width)).length,
     [nodes],
@@ -1542,7 +1942,7 @@ function SpatialWorkflowCanvas({
             ovr?.reuseExistingNodeId !== undefined
               ? ovr.reuseExistingNodeId ?? undefined
               : op.reuseExistingNodeId;
-          targetIds.push({ id: reuseId ?? `ghost_${op.tempId}` });
+          targetIds.push({ id: reuseId ?? `ghost_${reviewingChangeSet!.id}__${op.tempId}` });
         } else if (op.op === "add_edge") {
           if (!op.fromRef.startsWith("tmp_")) targetIds.push({ id: op.fromRef });
           if (!op.toRef.startsWith("tmp_")) targetIds.push({ id: op.toRef });
@@ -1901,24 +2301,54 @@ function SpatialWorkflowCanvas({
         )}
       </ReactFlow>
 
-      {/* Top-center floating pill: pending GraphChangeSets awaiting review */}
+      {/* Top-center floating bar: quick locate + 1-click confirm all for live on-canvas AI draft nodes */}
       {!selectedDepEdge &&
         !selectedRelEdge &&
         !reviewingChangeSet &&
-        (snapshot.pendingGraphChangeSets?.length ?? 0) > 0 &&
-        onOpenChangeSetReview && (
-          <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-rule-strong bg-surface px-3 py-1.5 text-caption shadow-pop">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-wait" />
-            <span className="text-ink">
-              有 {snapshot.pendingGraphChangeSets!.length} 份建图提案待确认
+        visiblePendingChangeSets.length > 0 && (
+          <div
+            data-testid="pending-ghost-floating-bar"
+            className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-rule-strong bg-surface/95 px-3 py-1.5 text-caption shadow-pop backdrop-blur-sm"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="font-medium text-ink">
+              {ghostNodeIds.length > 0
+                ? `画布上有 ${ghostNodeIds.length} 个 AI 待确认节点`
+                : `有 ${visiblePendingChangeSets.length} 份 AI 连线变更待确认`}
             </span>
             <button
               type="button"
-              onClick={() => onOpenChangeSetReview(snapshot.pendingGraphChangeSets![0]!.id)}
-              className="rounded-btn bg-accent px-2.5 py-0.5 font-medium text-accent-fg hover:bg-accent-hover"
+              onClick={handleFocusGhostNodes}
+              className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink transition-colors hover:bg-sunken"
             >
-              预览落图
+              <Crosshair className="h-3 w-3" />
+              定位查看
             </button>
+            {totalActionableChangeSetOps > 0 && (
+              <button
+                type="button"
+                disabled={busyGhostKey !== null}
+                data-testid="confirm-all-ghost-btn"
+                onClick={() => void handleConfirmAllPending()}
+                className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+              >
+                {busyGhostKey === "__all__" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                全部确认
+              </button>
+            )}
+            {onOpenChangeSetReview && (
+              <button
+                type="button"
+                onClick={() => onOpenChangeSetReview(visiblePendingChangeSets[0]!.id)}
+                className="rounded-btn px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+              >
+                详情
+              </button>
+            )}
           </div>
         )}
 

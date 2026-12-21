@@ -86,10 +86,10 @@ export function OnboardingBar({
         className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors ${
           agentActive
             ? "border-done/35 bg-done-soft/60 text-done"
-            : "border-rule bg-paper text-ink hover:bg-sunken"
+            : "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
         }`}
       >
-        {agentActive ? <Check className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5 text-ink-2" />}
+        {agentActive ? <Check className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}
         <span>
           {agentActive
             ? "个人 AI 已连通"
@@ -107,9 +107,9 @@ export function OnboardingBar({
         className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors disabled:opacity-50 ${
           hasConsumedDispatch
             ? "border-done/35 bg-done-soft/60 text-done"
-            : !agentActive && !agentRegistered
-              ? "border-rule bg-paper text-ink-2 hover:bg-sunken hover:text-ink"
-              : "border-ink bg-ink text-ink-fg hover:bg-ink-hover"
+            : agentActive
+              ? "border-ink bg-ink text-ink-fg hover:bg-ink-hover"
+              : "border-rule bg-paper text-ink-2 hover:bg-sunken hover:text-ink"
         }`}
       >
         {hasConsumedDispatch ? (
