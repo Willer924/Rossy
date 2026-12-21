@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { hashPassword, hashPasswordAsync, verifyPassword, verifyPasswordAsync } from "../src/auth.ts";
 import { createRossyHttpServer } from "../src/http.ts";
 import { RealtimeHub } from "../src/realtime.ts";
 import { RossyService } from "../src/service.ts";
@@ -8,20 +9,30 @@ import { RossyStore } from "../src/store.ts";
 
 async function startMultiTenantServer(opts: {
   publicSignupEnabled: boolean;
+  maxTotalWorkspaces?: number;
   maxProjectsPerWorkspace?: number;
   maxNodesPerProject?: number;
+  disableRateLimit?: boolean;
+  trustProxy?: boolean;
 }) {
   const store = new RossyStore(":memory:");
   const realtime = new RealtimeHub();
   const service = new RossyService(store, realtime, {
     authMode: "strict",
     publicSignupEnabled: opts.publicSignupEnabled,
+    ...(opts.maxTotalWorkspaces !== undefined
+      ? { maxTotalWorkspaces: opts.maxTotalWorkspaces }
+      : {}),
     ...(opts.maxProjectsPerWorkspace !== undefined
       ? { maxProjectsPerWorkspace: opts.maxProjectsPerWorkspace }
       : {}),
     ...(opts.maxNodesPerProject !== undefined ? { maxNodesPerProject: opts.maxNodesPerProject } : {}),
   });
-  const server = createRossyHttpServer(service, { disableRateLimit: true, webDistDir: null });
+  const server = createRossyHttpServer(service, {
+    disableRateLimit: opts.disableRateLimit ?? true,
+    ...(opts.trustProxy !== undefined ? { trustProxy: opts.trustProxy } : {}),
+    webDistDir: null,
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const { port } = server.address() as AddressInfo;
   return {
@@ -433,6 +444,93 @@ test("Multi-tenant public signup strictly isolates workspaces, admins, agents, M
     const skillDl = await fetch(`${srv.baseUrl}/api/v1/skills/rossy-collab?download=1`);
     assert.equal(skillDl.status, 200);
     assert.match(skillDl.headers.get("content-disposition") ?? "", /attachment/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Launch hardening: CF-Connecting-IP isolates per-user signup limits, global workspace cap returns 503, SQLite busy_timeout & async scrypt work", async () => {
+  // 1. Async scrypt interoperates cleanly with sync hash/verify
+  const asyncHash = await hashPasswordAsync("secret-pass-99");
+  assert.equal(verifyPassword("secret-pass-99", asyncHash), true);
+  assert.equal(await verifyPasswordAsync("secret-pass-99", hashPassword("secret-pass-99")), true);
+  assert.equal(await verifyPasswordAsync("wrong-pass", asyncHash), false);
+
+  // 2. SQLite WAL busy_timeout and synchronous PRAGMAs are configured
+  const store = new RossyStore(":memory:");
+  try {
+    const timeoutRow = store.db.prepare("PRAGMA busy_timeout;").get() as Record<string, unknown>;
+    const syncRow = store.db.prepare("PRAGMA synchronous;").get() as Record<string, unknown>;
+    assert.equal(Number(timeoutRow.timeout ?? timeoutRow.busy_timeout ?? 0), 5000);
+    assert.equal(Number(syncRow.synchronous ?? -1), 1);
+  } finally {
+    store.close();
+  }
+
+  // 3. With trustProxy=true behind Cloudflare Tunnel, 12 distinct IPs can register without hitting
+  //    a shared 127.0.0.1 bucket, while a single IP is still throttled after 10 attempts, and
+  //    maxTotalWorkspaces enforces a clean 503 capacity guard.
+  const srv = await startMultiTenantServer({
+    publicSignupEnabled: true,
+    maxTotalWorkspaces: 12,
+    disableRateLimit: false,
+    trustProxy: true,
+  });
+  try {
+    for (let i = 1; i <= 12; i++) {
+      const res = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": `203.0.113.${i}`,
+        },
+        body: JSON.stringify({
+          displayName: `User${i}`,
+          email: `user${i}@example.com`,
+          password: "password123",
+          seedStarterNodes: false,
+        }),
+      });
+      assert.equal(res.status, 201, `Distinct CF IP #${i} should succeed`);
+      await res.body?.cancel();
+    }
+
+    // 13th distinct IP hits the global workspace cap (503) instead of exhausting disk
+    const capRes = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "203.0.113.99",
+      },
+      body: JSON.stringify({
+        displayName: "OverCap",
+        email: "overcap@example.com",
+        password: "password123",
+        seedStarterNodes: false,
+      }),
+    });
+    assert.equal(capRes.status, 503);
+
+    // Same CF IP hitting register repeatedly is still rate-limited (429) on the 11th attempt
+    let lastStatus = 0;
+    for (let j = 0; j < 11; j++) {
+      const r = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.7",
+        },
+        body: JSON.stringify({
+          displayName: "Spammer",
+          email: `spam${j}@example.com`,
+          password: "password123",
+          seedStarterNodes: false,
+        }),
+      });
+      lastStatus = r.status;
+      await r.body?.cancel();
+    }
+    assert.equal(lastStatus, 429);
   } finally {
     await srv.close();
   }

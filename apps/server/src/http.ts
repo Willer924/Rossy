@@ -391,6 +391,35 @@ function effectiveActorMemberId(
   return auth.memberId;
 }
 
+/**
+ * Extract the real client IP for per-IP rate limiting.
+ * Only trusts proxy headers when `trustProxy` is enabled (and origin is firewalled/loopback-only):
+ * 1. `CF-Connecting-IP` (Cloudflare Tunnel / CDN authoritative edge header)
+ * 2. Right-most `X-Forwarded-For` entry (appended by Nginx / Caddy)
+ * 3. Direct TCP `socket.remoteAddress`
+ */
+export function extractClientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const cfIp =
+      typeof req.headers["cf-connecting-ip"] === "string"
+        ? req.headers["cf-connecting-ip"].trim()
+        : "";
+    if (cfIp && /^[0-9a-fA-F:.]{2,64}$/.test(cfIp)) {
+      return cfIp;
+    }
+    const xff = req.headers["x-forwarded-for"];
+    if (typeof xff === "string") {
+      const rightMost = xff
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .pop();
+      if (rightMost) return rightMost;
+    }
+  }
+  return req.socket.remoteAddress || "local";
+}
+
 export function createRossyHttpServer(
   service: RossyService,
   options: { webDistDir?: string | null; disableRateLimit?: boolean; trustProxy?: boolean } = {},
@@ -420,18 +449,7 @@ export function createRossyHttpServer(
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const path = url.pathname;
     const method = req.method ?? "GET";
-    // With ROSSY_TRUST_PROXY the right-most XFF entry is the address seen by our (single)
-    // trusted proxy (nginx $proxy_add_x_forwarded_for / Caddy append it); left-most entries are
-    // client-supplied and spoofable.
-    const forwardedIp =
-      trustProxy && typeof req.headers["x-forwarded-for"] === "string"
-        ? req.headers["x-forwarded-for"]
-            .split(",")
-            .map((p) => p.trim())
-            .filter(Boolean)
-            .pop()
-        : undefined;
-    const remoteIp = forwardedIp || req.socket.remoteAddress || "local";
+    const remoteIp = extractClientIp(req, trustProxy);
 
     const reply = (statusCode: number, data: unknown) => sendJson(req, res, statusCode, data);
     const inferRequestOrigin = (): string | undefined => {
@@ -579,7 +597,7 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/auth/bootstrap") {
         authRateLimiter.checkAndRecord(`bootstrap:${remoteIp}`);
         const body = await readJsonBody(req);
-        const result = service.bootstrapWorkspace({
+        const result = await service.bootstrapWorkspaceAsync({
           workspaceName: String(body.workspaceName ?? "Rossy 协作空间"),
           ...(typeof body.workspaceDescription === "string"
             ? { workspaceDescription: body.workspaceDescription }
@@ -602,7 +620,7 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/auth/register") {
         signupRateLimiter.checkAndRecord(`register:${remoteIp}`);
         const body = await readJsonBody(req);
-        const result = service.registerPublicWorkspace({
+        const result = await service.registerPublicWorkspaceAsync({
           ...(typeof body.workspaceName === "string" ? { workspaceName: body.workspaceName } : {}),
           ...(typeof body.workspaceDescription === "string"
             ? { workspaceDescription: body.workspaceDescription }
@@ -625,7 +643,7 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/auth/login") {
         const body = await readJsonBody(req);
         authRateLimiter.checkAndRecord(`login:${remoteIp}:${String(body.email ?? "").toLowerCase()}`);
-        const result = service.loginWithPassword({
+        const result = await service.loginWithPasswordAsync({
           email: String(body.email ?? ""),
           password: String(body.password ?? ""),
           ...(typeof body.deviceLabel === "string" ? { deviceLabel: body.deviceLabel } : {}),
@@ -637,7 +655,7 @@ export function createRossyHttpServer(
       if (method === "POST" && path === "/api/v1/auth/join") {
         const body = await readJsonBody(req);
         authRateLimiter.checkAndRecord(`join:${remoteIp}`);
-        const result = service.joinWithInvite({
+        const result = await service.joinWithInviteAsync({
           inviteCode: String(body.inviteCode ?? ""),
           email: String(body.email ?? ""),
           password: String(body.password ?? ""),

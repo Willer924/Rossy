@@ -104,9 +104,11 @@ import {
   generateInviteCode,
   generateUserSessionToken,
   hashPassword,
+  hashPasswordAsync,
   hashSessionToken,
   normalizeEmail,
   verifyPassword,
+  verifyPasswordAsync,
 } from "./auth.ts";
 import { DEMO_DEFAULT_PASSWORD } from "./seed.ts";
 import type { RealtimeHub } from "./realtime.ts";
@@ -232,6 +234,7 @@ export class RossyService {
   readonly authMode: "strict" | "demo";
   readonly bootstrapToken?: string;
   readonly publicSignupEnabled: boolean;
+  readonly maxTotalWorkspaces: number;
   readonly maxProjectsPerWorkspace: number;
   readonly maxNodesPerProject: number;
   readonly maxUploadBytesPerWorkspace: number;
@@ -244,6 +247,7 @@ export class RossyService {
       authMode?: "strict" | "demo";
       bootstrapToken?: string;
       publicSignupEnabled?: boolean;
+      maxTotalWorkspaces?: number;
       maxProjectsPerWorkspace?: number;
       maxNodesPerProject?: number;
       maxUploadBytesPerWorkspace?: number;
@@ -263,6 +267,9 @@ export class RossyService {
       const v = Number(process.env[key]);
       return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
     };
+    this.maxTotalWorkspaces =
+      options.maxTotalWorkspaces ??
+      envNum("ROSSY_MAX_TOTAL_WORKSPACES", this.publicSignupEnabled ? 2000 : 100_000);
     this.maxProjectsPerWorkspace =
       options.maxProjectsPerWorkspace ??
       envNum("ROSSY_MAX_PROJECTS_PER_WORKSPACE", this.publicSignupEnabled ? 10 : 500);
@@ -6023,6 +6030,7 @@ export class RossyService {
     bootstrapToken?: string;
     initialProjectName?: string;
     deviceLabel?: string;
+    precomputedPasswordHash?: string;
   }): { user: AuthenticatedUser; sessionToken: string; project: Project } {
     if (this.store.countUserAccounts() > 0) {
       throw this.httpError("该服务器已完成初始化，请直接登录或通过邀请码加入", 409);
@@ -6044,7 +6052,8 @@ export class RossyService {
       throw this.httpError("请填写你的显示昵称", 400);
     }
     // S16: validate + hash the password BEFORE any write.
-    const passwordHash = this.hashPasswordOr400(input.password);
+    const passwordHash =
+      input.precomputedPasswordHash ?? this.hashPasswordOr400(input.password);
     const now = new Date().toISOString();
 
     // S16: all writes below are atomic; a failure leaves no orphan workspace / member.
@@ -6128,11 +6137,18 @@ export class RossyService {
     initialProjectName?: string;
     seedStarterNodes?: boolean;
     deviceLabel?: string;
+    precomputedPasswordHash?: string;
   }): { user: AuthenticatedUser; sessionToken: string; project: Project } {
     if (!this.publicSignupEnabled) {
       throw this.httpError(
         "当前服务器未开放公开注册，请联系管理员获取邀请码（或由部署者开启 ROSSY_PUBLIC_SIGNUP=true）",
         403,
+      );
+    }
+    if (this.store.countWorkspaces() >= this.maxTotalWorkspaces) {
+      throw this.httpError(
+        "当前公测实例空间注册名额已达上限，请稍后再试或使用 Docker 自托管部署",
+        503,
       );
     }
     const email = normalizeEmail(input.email);
@@ -6154,10 +6170,17 @@ export class RossyService {
       throw this.httpError("该邮箱已注册，请直接登录", 409);
     }
     // Validate & hash password before opening the DB transaction
-    const passwordHash = this.hashPasswordOr400(input.password);
+    const passwordHash =
+      input.precomputedPasswordHash ?? this.hashPasswordOr400(input.password);
     const now = new Date().toISOString();
 
     return this.store.transaction(() => {
+      if (this.store.countWorkspaces() >= this.maxTotalWorkspaces) {
+        throw this.httpError(
+          "当前公测实例空间注册名额已达上限，请稍后再试或使用 Docker 自托管部署",
+          503,
+        );
+      }
       if (this.store.getUserAccountByEmail(email)) {
         throw this.httpError("该邮箱已注册，请直接登录", 409);
       }
@@ -6265,6 +6288,90 @@ export class RossyService {
     }
   }
 
+  private async hashPasswordAsyncOr400(password: string): Promise<string> {
+    try {
+      return await hashPasswordAsync(password);
+    } catch (err) {
+      throw this.httpError(err instanceof Error ? err.message : String(err), 400);
+    }
+  }
+
+  async bootstrapWorkspaceAsync(input: {
+    workspaceName: string;
+    workspaceDescription?: string;
+    displayName: string;
+    email: string;
+    password: string;
+    bootstrapToken?: string;
+    initialProjectName?: string;
+    deviceLabel?: string;
+  }): Promise<{ user: AuthenticatedUser; sessionToken: string; project: Project }> {
+    if (this.store.countUserAccounts() > 0) {
+      throw this.httpError("该服务器已完成初始化，请直接登录或通过邀请码加入", 409);
+    }
+    if (this.bootstrapToken) {
+      const provided = (input.bootstrapToken ?? "").trim();
+      const expectedBuf = Buffer.from(this.bootstrapToken);
+      const actualBuf = Buffer.from(provided);
+      if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+        throw this.httpError("初始化令牌（ROSSY_BOOTSTRAP_TOKEN）校验失败", 403);
+      }
+    }
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes("@")) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+    if (!input.displayName.trim()) {
+      throw this.httpError("请填写你的显示昵称", 400);
+    }
+    const precomputedPasswordHash = await this.hashPasswordAsyncOr400(input.password);
+    return this.bootstrapWorkspace({ ...input, precomputedPasswordHash });
+  }
+
+  async registerPublicWorkspaceAsync(input: {
+    workspaceName?: string;
+    workspaceDescription?: string;
+    displayName: string;
+    email: string;
+    password: string;
+    initialProjectName?: string;
+    seedStarterNodes?: boolean;
+    deviceLabel?: string;
+  }): Promise<{ user: AuthenticatedUser; sessionToken: string; project: Project }> {
+    if (!this.publicSignupEnabled) {
+      throw this.httpError(
+        "当前服务器未开放公开注册，请联系管理员获取邀请码（或由部署者开启 ROSSY_PUBLIC_SIGNUP=true）",
+        403,
+      );
+    }
+    if (this.store.countWorkspaces() >= this.maxTotalWorkspaces) {
+      throw this.httpError(
+        "当前公测实例空间注册名额已达上限，请稍后再试或使用 Docker 自托管部署",
+        503,
+      );
+    }
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes("@")) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+    const displayName = input.displayName.trim();
+    if (!displayName) {
+      throw this.httpError("请填写你的显示昵称", 400);
+    }
+    if (displayName.length > 48) {
+      throw this.httpError("昵称长度不能超过 48 个字符", 400);
+    }
+    const workspaceName = (input.workspaceName ?? "").trim() || `${displayName} 的空间`;
+    if (workspaceName.length > 64) {
+      throw this.httpError("工作空间名称不能超过 64 个字符", 400);
+    }
+    if (this.store.getUserAccountByEmail(email)) {
+      throw this.httpError("该邮箱已注册，请直接登录", 409);
+    }
+    const precomputedPasswordHash = await this.hashPasswordAsyncOr400(input.password);
+    return this.registerPublicWorkspace({ ...input, precomputedPasswordHash });
+  }
+
   loginWithPassword(input: {
     email: string;
     password: string;
@@ -6273,6 +6380,19 @@ export class RossyService {
     const email = normalizeEmail(input.email);
     const account = this.store.getUserAccountByEmail(email);
     if (!account || !verifyPassword(input.password, account.passwordHash)) {
+      throw this.httpError("邮箱或密码错误", 401);
+    }
+    return this.issueUserSession(account.memberId, account.workspaceId, input.deviceLabel);
+  }
+
+  async loginWithPasswordAsync(input: {
+    email: string;
+    password: string;
+    deviceLabel?: string;
+  }): Promise<{ user: AuthenticatedUser; sessionToken: string }> {
+    const email = normalizeEmail(input.email);
+    const account = this.store.getUserAccountByEmail(email);
+    if (!account || !(await verifyPasswordAsync(input.password, account.passwordHash))) {
       throw this.httpError("邮箱或密码错误", 401);
     }
     return this.issueUserSession(account.memberId, account.workspaceId, input.deviceLabel);
@@ -6329,6 +6449,7 @@ export class RossyService {
     summary?: string;
     defaultAutonomy?: AutonomyLevel;
     deviceLabel?: string;
+    precomputedPasswordHash?: string;
   }): { user: AuthenticatedUser; sessionToken: string } {
     const invite = this.store.getInvite(input.inviteCode);
     if (!invite) {
@@ -6355,7 +6476,8 @@ export class RossyService {
       throw this.httpError("请填写显示昵称", 400);
     }
     // S16: validate + hash the password BEFORE any write.
-    const passwordHash = this.hashPasswordOr400(input.password);
+    const passwordHash =
+      input.precomputedPasswordHash ?? this.hashPasswordOr400(input.password);
 
     const now = new Date().toISOString();
     const memberId = `m_${randomUUID().slice(0, 8)}`;
@@ -6430,6 +6552,44 @@ export class RossyService {
     });
 
     return issued;
+  }
+
+  async joinWithInviteAsync(input: {
+    inviteCode: string;
+    email: string;
+    password: string;
+    displayName: string;
+    roles?: string[];
+    keywords?: string[];
+    summary?: string;
+    defaultAutonomy?: AutonomyLevel;
+    deviceLabel?: string;
+  }): Promise<{ user: AuthenticatedUser; sessionToken: string }> {
+    const invite = this.store.getInvite(input.inviteCode);
+    if (!invite) {
+      throw this.httpError("邀请码不存在，请核对后重试", 404);
+    }
+    if (invite.revokedAt) {
+      throw this.httpError("该邀请码已被管理员作废", 410);
+    }
+    if (Date.parse(invite.expiresAt) <= Date.now()) {
+      throw this.httpError("该邀请码已过期，请联系管理员重新生成", 410);
+    }
+    if (invite.usedCount >= invite.maxUses) {
+      throw this.httpError("该邀请码已达到最大使用次数", 410);
+    }
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes("@")) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+    if (this.store.getUserAccountByEmail(email)) {
+      throw this.httpError("该邮箱已注册，请直接登录", 409);
+    }
+    if (!input.displayName.trim()) {
+      throw this.httpError("请填写显示昵称", 400);
+    }
+    const precomputedPasswordHash = await this.hashPasswordAsyncOr400(input.password);
+    return this.joinWithInvite({ ...input, precomputedPasswordHash });
   }
 
   logoutSession(sessionId?: string): void {

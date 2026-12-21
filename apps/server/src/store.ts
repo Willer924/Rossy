@@ -160,6 +160,8 @@ export class RossyStore {
     }
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
   }
@@ -884,6 +886,13 @@ export class RossyStore {
   countUserAccounts(): number {
     const r = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM user_accounts")
+      .get() as Record<string, unknown>;
+    return Number(r.cnt ?? 0);
+  }
+
+  countWorkspaces(): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM workspaces")
       .get() as Record<string, unknown>;
     return Number(r.cnt ?? 0);
   }

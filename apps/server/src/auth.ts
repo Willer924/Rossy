@@ -1,6 +1,15 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
 const SCRYPT_KEYLEN = 64;
+
+function scryptAsync(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, SCRYPT_KEYLEN, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
 
 export function hashPassword(password: string): string {
   const normalized = password.trim();
@@ -20,6 +29,34 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   const [, salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;
   const actual = scryptSync(password.trim(), salt, SCRYPT_KEYLEN);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
+}
+
+/** Non-blocking scrypt hash (runs on Node libuv threadpool so concurrent auth never stalls SSE/HTTP). */
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const normalized = password.trim();
+  if (normalized.length < 6) {
+    throw new Error("密码长度至少为 6 位");
+  }
+  const salt = randomBytes(16).toString("hex");
+  const derived = (await scryptAsync(normalized, salt)).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+/** Non-blocking scrypt verification compatible with hashes created by `hashPassword` / `hashPasswordAsync`. */
+export async function verifyPasswordAsync(
+  password: string,
+  storedHash: string,
+): Promise<boolean> {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const actual = await scryptAsync(password.trim(), salt);
   const expected = Buffer.from(expectedHex, "hex");
   if (actual.length !== expected.length) return false;
   return timingSafeEqual(actual, expected);
