@@ -1101,8 +1101,9 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service);
         const viewer = service.store.getMember(auth.memberId);
         const wsId = service.resolveWorkspaceIdForMember(auth.memberId);
+        const includeArchived = url.searchParams.get("includeArchived") === "true";
         const projects = service.store
-          .listProjectsForWorkspace(wsId)
+          .listProjectsForWorkspace(wsId, { includeArchived })
           .filter((p) => canViewProject(p, viewer))
           .filter((p) => canAccessProjectQuiet(auth, p.id));
         reply(200, { projects });
@@ -1143,6 +1144,25 @@ export function createRossyHttpServer(
             ? { autoGraphFromBlockingRequest: body.autoGraphFromBlockingRequest }
             : {}),
         });
+        reply(200, { project });
+        return;
+      }
+
+      if (method === "DELETE" && patchProjectMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(patchProjectMatch[1]!);
+        const result = service.deleteProject(auth.memberId, projectId);
+        reply(200, result);
+        return;
+      }
+
+      const archiveProjectMatch = /^\/api\/v1\/projects\/([^/]+)\/archive$/.exec(path);
+      if (method === "POST" && archiveProjectMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(archiveProjectMatch[1]!);
+        const body = await readJsonBody(req);
+        const archived = typeof body.archived === "boolean" ? body.archived : true;
+        const project = service.archiveProject(auth.memberId, projectId, archived);
         reply(200, { project });
         return;
       }

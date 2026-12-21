@@ -228,6 +228,7 @@ export interface Project {
   memberIds?: string[];
   graphVersion?: number;
   autoGraphFromBlockingRequest?: boolean;
+  archivedAt?: string;
   createdAt: string;
 }
 

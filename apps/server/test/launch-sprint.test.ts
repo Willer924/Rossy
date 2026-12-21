@@ -475,3 +475,165 @@ test("Public invite preview validates code, reveals target workspace name, and f
     await srv.close();
   }
 });
+
+test("Project archive, unarchive, and hard delete clean simulated teammate data and enforce guards", async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Public signup creates starter project
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName: "测试者",
+        email: "lifecycle@example.com",
+        password: "password1234",
+        workspaceName: "项目生命周期空间",
+        includeStarterWorkflow: true,
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const reg = (await regRes.json()) as {
+      sessionToken: string;
+      user: { member: { id: string } };
+      project: { id: string; name: string };
+    };
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${reg.sessionToken}`,
+    };
+    const starterId = reg.project.id;
+
+    // 2. Register an agent token to confirm human_only guard on archive & delete
+    const agRes = await fetch(`${srv.baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "My Codex",
+        ownerMemberId: reg.user.member.id,
+        kind: "codex",
+        transport: "mcp_http",
+        autonomyCap: "L3_AUTONOMOUS",
+        presence: "online",
+      }),
+    });
+    assert.equal(agRes.status, 201);
+    const { agent } = (await agRes.json()) as { agent: { id: string; token: string } };
+    const agentHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${agent.token}`,
+      "X-Rossy-Agent-Id": agent.id,
+    };
+
+    const agentArchiveAttempt = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}/archive`,
+      { method: "POST", headers: agentHeaders, body: JSON.stringify({ archived: true }) },
+    );
+    assert.equal(agentArchiveAttempt.status, 403);
+
+    const agentDeleteAttempt = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}`,
+      { method: "DELETE", headers: agentHeaders },
+    );
+    assert.equal(agentDeleteAttempt.status, 403);
+
+    // 3. Cannot archive or delete the only active project in workspace (400)
+    const soloArchive = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}/archive`,
+      { method: "POST", headers, body: JSON.stringify({ archived: true }) },
+    );
+    assert.equal(soloArchive.status, 400);
+
+    const soloDelete = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}`,
+      { method: "DELETE", headers },
+    );
+    assert.equal(soloDelete.status, 400);
+
+    // 4. Run simulation drill inside starter project (creates virtual teammate + sim nodes)
+    const simRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}/simulate-handoff`,
+      { method: "POST", headers, body: JSON.stringify({}) },
+    );
+    assert.equal(simRes.status, 201);
+
+    // 5. Create a real formal project
+    const newProjRes = await fetch(`${srv.baseUrl}/api/v1/projects`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "正式研发项目",
+        description: "新手毕业后创建的第一个正式项目",
+        defaultTrack: "engineering",
+      }),
+    });
+    assert.equal(newProjRes.status, 201);
+    const { project: formalProject } = (await newProjRes.json()) as {
+      project: { id: string; name: string };
+    };
+
+    // 6. Archive starter project: hidden from default list, visible with includeArchived=true, and demo teammate removed
+    const archRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}/archive`,
+      { method: "POST", headers, body: JSON.stringify({ archived: true }) },
+    );
+    assert.equal(archRes.status, 200);
+    const { project: archivedStarter } = (await archRes.json()) as {
+      project: { id: string; archivedAt?: string };
+    };
+    assert.ok(archivedStarter.archivedAt);
+
+    const activeListRes = await fetch(`${srv.baseUrl}/api/v1/projects`, { headers });
+    const activeList = (await activeListRes.json()) as { projects: Array<{ id: string }> };
+    assert.deepEqual(
+      activeList.projects.map((p) => p.id),
+      [formalProject.id],
+    );
+
+    const allListRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects?includeArchived=true`,
+      { headers },
+    );
+    const allList = (await allListRes.json()) as {
+      projects: Array<{ id: string; archivedAt?: string }>;
+    };
+    assert.equal(allList.projects.length, 2);
+    assert.ok(allList.projects.find((p) => p.id === starterId)?.archivedAt);
+
+    // Demo teammate was automatically swept when archiving starter project
+    const wsRes = await fetch(`${srv.baseUrl}/api/v1/workspace`, { headers });
+    const wsData = (await wsRes.json()) as { members: Array<{ id: string }> };
+    assert.equal(wsData.members.some((m) => m.id.startsWith("m_sim_")), false);
+
+    // 7. Restore (unarchive) starter project
+    const restoreRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects/${starterId}/archive`,
+      { method: "POST", headers, body: JSON.stringify({ archived: false }) },
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoredListRes = await fetch(`${srv.baseUrl}/api/v1/projects`, { headers });
+    const restoredList = (await restoredListRes.json()) as { projects: Array<{ id: string }> };
+    assert.equal(restoredList.projects.length, 2);
+
+    // 8. Hard-delete starter project cleanly cascades all nodes and disappears from includeArchived=true
+    const delRes = await fetch(`${srv.baseUrl}/api/v1/projects/${starterId}`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as { deletedProjectId: string; removedNodeIds: string[] };
+    assert.equal(delBody.deletedProjectId, starterId);
+    assert.ok(delBody.removedNodeIds.length >= 1);
+
+    const finalListRes = await fetch(
+      `${srv.baseUrl}/api/v1/projects?includeArchived=true`,
+      { headers },
+    );
+    const finalList = (await finalListRes.json()) as { projects: Array<{ id: string }> };
+    assert.deepEqual(
+      finalList.projects.map((p) => p.id),
+      [formalProject.id],
+    );
+  } finally {
+    await srv.close();
+  }
+});

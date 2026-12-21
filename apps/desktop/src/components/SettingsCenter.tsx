@@ -1,4 +1,5 @@
 import {
+  Archive,
   Bell,
   Check,
   ChevronDown,
@@ -227,6 +228,7 @@ export function SettingsCenter({
   onToast,
   onRunSimulation,
   onClearSimulation,
+  onProjectsChanged,
   simBusy = false,
 }: {
   open: boolean;
@@ -242,6 +244,7 @@ export function SettingsCenter({
   onToast: (msg: string) => void;
   onRunSimulation?: () => void;
   onClearSimulation?: () => void;
+  onProjectsChanged?: (removedProjectId?: string) => void;
   simBusy?: boolean;
 }) {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
@@ -395,6 +398,17 @@ export function SettingsCenter({
   const [restoringNodeId, setRestoringNodeId] = useState<string | null>(null);
   const [graphMetrics, setGraphMetrics] = useState<GraphMetricsSummary | null>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const [allWorkspaceProjects, setAllWorkspaceProjects] = useState<Project[]>([]);
+  const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
+
+  const loadAllWorkspaceProjects = useCallback(async () => {
+    try {
+      const res = await rossyApi.listProjects({ includeArchived: true });
+      setAllWorkspaceProjects(res.projects);
+    } catch {
+      setAllWorkspaceProjects([]);
+    }
+  }, []);
 
   const loadDeletedNodes = useCallback(async () => {
     if (!snapshot) {
@@ -428,6 +442,7 @@ export function SettingsCenter({
   useEffect(() => {
     if (!open || section !== "project_governance" || !snapshot) return;
     void loadDeletedNodes();
+    void loadAllWorkspaceProjects();
     if (isProjectAdmin) {
       void loadGraphMetrics();
     }
@@ -2842,6 +2857,164 @@ export function SettingsCenter({
                       </button>
                     )}
                   </div>
+                </section>
+
+                {/* Workspace Projects Archive / Restore / Delete Management */}
+                <section
+                  data-testid="workspace-projects-lifecycle-section"
+                  className="space-y-3 rounded-card border border-rule bg-surface p-5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Archive className="h-4 w-4 text-accent" />
+                        <h4 className="text-section font-semibold text-ink">
+                          空间项目管理（隐藏与删除）
+                        </h4>
+                      </div>
+                      <p className="mt-1 text-caption text-ink-3">
+                        已隐藏的项目（如快速上手项目）不会出现在左侧项目列表中，可随时在此恢复显示或彻底删除。空间内至少保留 1 个活跃项目。
+                      </p>
+                    </div>
+                  </div>
+
+                  {allWorkspaceProjects.length > 0 ? (
+                    <div className="divide-y divide-rule rounded-tag border border-rule bg-paper text-caption">
+                      {(() => {
+                        const activeCount = allWorkspaceProjects.filter((p) => !p.archivedAt).length;
+                        return allWorkspaceProjects.map((proj) => {
+                          const isArchived = Boolean(proj.archivedAt);
+                          const isCurrent = snapshot.project.id === proj.id;
+                          const canMutateThis = isWorkspaceAdmin || Boolean(proj.adminMemberIds?.includes(currentMemberId));
+                          const canHideOrDelete = isArchived || activeCount > 1;
+                          const isBusy = busyProjectId === proj.id;
+                          return (
+                            <div
+                              key={proj.id}
+                              className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`text-body font-medium ${
+                                      isArchived ? "text-ink-3" : "text-ink"
+                                    }`}
+                                  >
+                                    {proj.name}
+                                  </span>
+                                  {isCurrent && !isArchived && (
+                                    <span className="rounded-tag bg-accent-soft px-1.5 py-0.5 text-accent">
+                                      当前项目
+                                    </span>
+                                  )}
+                                  {isArchived ? (
+                                    <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-3">
+                                      已隐藏
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-tag bg-done-soft/60 px-1.5 py-0.5 text-done">
+                                      活跃
+                                    </span>
+                                  )}
+                                </div>
+                                {proj.description && (
+                                  <div className="mt-0.5 truncate text-ink-3">{proj.description}</div>
+                                )}
+                              </div>
+
+                              {canMutateThis && (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {isArchived ? (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={async () => {
+                                        setBusyProjectId(proj.id);
+                                        try {
+                                          await rossyApi.archiveProject(proj.id, false);
+                                          onToast(`已恢复显示项目 ${proj.name}`);
+                                          await loadAllWorkspaceProjects();
+                                          onProjectsChanged?.();
+                                        } catch (err) {
+                                          onToast(err instanceof Error ? err.message : String(err));
+                                        } finally {
+                                          setBusyProjectId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                      恢复显示
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || !canHideOrDelete}
+                                      title={
+                                        canHideOrDelete
+                                          ? "从侧边栏隐藏该项目（可随时恢复）"
+                                          : "至少需要保留 1 个活跃项目"
+                                      }
+                                      onClick={async () => {
+                                        setBusyProjectId(proj.id);
+                                        try {
+                                          await rossyApi.archiveProject(proj.id, true);
+                                          onToast(`已隐藏项目 ${proj.name}`);
+                                          await loadAllWorkspaceProjects();
+                                          onProjectsChanged?.(proj.id);
+                                        } catch (err) {
+                                          onToast(err instanceof Error ? err.message : String(err));
+                                        } finally {
+                                          setBusyProjectId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-40"
+                                    >
+                                      <Archive className="h-3 w-3" />
+                                      隐藏
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || !canHideOrDelete}
+                                    title={
+                                      canHideOrDelete
+                                        ? "永久删除该项目及所有节点和文档"
+                                        : "至少需要保留 1 个活跃项目"
+                                    }
+                                    onClick={() =>
+                                      setConfirmAction({
+                                        title: `彻底删除项目 ${proj.name}？`,
+                                        description:
+                                          "将永久删除该项目下的全部节点、交接文档与建图记录，且无法恢复。",
+                                        confirmLabel: "彻底删除",
+                                        danger: true,
+                                        run: async () => {
+                                          await rossyApi.deleteProject(proj.id);
+                                          onToast(`已彻底删除项目 ${proj.name}`);
+                                          await loadAllWorkspaceProjects();
+                                          onProjectsChanged?.(proj.id);
+                                        },
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-btn border border-collide/30 bg-surface px-2.5 py-1 font-medium text-collide hover:bg-collide-soft/50 disabled:opacity-40"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    彻底删除
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="rounded-tag border border-dashed border-rule px-4 py-3 text-caption text-ink-3">
+                      暂无项目数据
+                    </div>
+                  )}
                 </section>
 
                 {/* Four-Platform Chat Bot Notification Channels (Feishu / DingTalk / WeCom / Slack) */}

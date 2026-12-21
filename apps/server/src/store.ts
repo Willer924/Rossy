@@ -617,6 +617,7 @@ export class RossyStore {
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "graph_version", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("projects", "archived_at", "TEXT");
     this.ensureColumn("members", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
     this.ensureColumn("members", "email", "TEXT");
     this.ensureColumn("members", "workspace_role", "TEXT NOT NULL DEFAULT 'member'");
@@ -747,21 +748,24 @@ export class RossyStore {
         r.auto_graph_from_blocking_request === undefined || r.auto_graph_from_blocking_request === null
           ? true
           : Boolean(r.auto_graph_from_blocking_request),
+      ...(r.archived_at ? { archivedAt: String(r.archived_at) } : {}),
       createdAt: String(r.created_at),
     };
   }
 
-  listProjects(): Project[] {
-    const rows = this.db
-      .prepare("SELECT * FROM projects ORDER BY created_at ASC")
-      .all() as Array<Record<string, unknown>>;
+  listProjects(opts?: { includeArchived?: boolean }): Project[] {
+    const sql = opts?.includeArchived
+      ? "SELECT * FROM projects ORDER BY created_at ASC"
+      : "SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at ASC";
+    const rows = this.db.prepare(sql).all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapProject(r));
   }
 
-  listProjectsForWorkspace(workspaceId: string): Project[] {
-    const rows = this.db
-      .prepare("SELECT * FROM projects WHERE workspace_id = ? ORDER BY created_at ASC")
-      .all(workspaceId) as Array<Record<string, unknown>>;
+  listProjectsForWorkspace(workspaceId: string, opts?: { includeArchived?: boolean }): Project[] {
+    const sql = opts?.includeArchived
+      ? "SELECT * FROM projects WHERE workspace_id = ? ORDER BY created_at ASC"
+      : "SELECT * FROM projects WHERE workspace_id = ? AND archived_at IS NULL ORDER BY created_at ASC";
+    const rows = this.db.prepare(sql).all(workspaceId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapProject(r));
   }
 
@@ -778,8 +782,8 @@ export class RossyStore {
         `INSERT INTO projects (
            id, workspace_id, name, description, default_track, max_auto_hops,
            repo_urls_json, admin_member_ids_json, member_ids_json,
-           graph_version, auto_graph_from_blocking_request, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           graph_version, auto_graph_from_blocking_request, archived_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            workspace_id = excluded.workspace_id,
            name = excluded.name,
@@ -789,7 +793,8 @@ export class RossyStore {
            repo_urls_json = excluded.repo_urls_json,
            admin_member_ids_json = excluded.admin_member_ids_json,
            member_ids_json = excluded.member_ids_json,
-           auto_graph_from_blocking_request = excluded.auto_graph_from_blocking_request`,
+           auto_graph_from_blocking_request = excluded.auto_graph_from_blocking_request,
+           archived_at = excluded.archived_at`,
       )
       .run(
         project.id,
@@ -803,6 +808,7 @@ export class RossyStore {
         JSON.stringify(project.memberIds ?? []),
         project.graphVersion ?? 1,
         project.autoGraphFromBlockingRequest === false ? 0 : 1,
+        project.archivedAt ?? null,
         project.createdAt,
       );
   }
@@ -2984,6 +2990,74 @@ export class RossyStore {
         .get(`%"${demoMemberId}"%`, `%"${demoMemberId}"%`) as { cnt: number };
       if ((stillReferenced?.cnt ?? 0) === 0) {
         this.db.prepare("DELETE FROM members WHERE id = ?").run(demoMemberId);
+      }
+
+      return { removedNodeIds };
+    });
+  }
+
+  /**
+   * Permanently deletes a project and all its child nodes, threads, artifacts,
+   * graph changesets, dispatches, runs, groups, and chat bots in one transaction.
+   */
+  hardDeleteProject(projectId: string, demoMemberId?: string): { removedNodeIds: string[] } {
+    return this.transaction(() => {
+      const nodeRows = this.db
+        .prepare("SELECT id FROM work_nodes WHERE project_id = ?")
+        .all(projectId) as Array<{ id: string }>;
+      const removedNodeIds = nodeRows.map((r) => String(r.id));
+
+      const blobs = this.db
+        .prepare("SELECT artifact_id, storage_path FROM artifact_blobs WHERE project_id = ?")
+        .all(projectId) as Array<{ artifact_id: string; storage_path: string }>;
+      for (const b of blobs) {
+        this.memoryArtifacts.delete(String(b.artifact_id));
+        if (b.storage_path && String(b.storage_path) !== ":memory:" && existsSync(String(b.storage_path))) {
+          try {
+            rmSync(String(b.storage_path), { force: true });
+          } catch {
+            // ignore unlink failures
+          }
+        }
+      }
+
+      if (removedNodeIds.length > 0) {
+        const ph = removedNodeIds.map(() => "?").join(", ");
+        this.db
+          .prepare(
+            `DELETE FROM ownership_votes
+             WHERE request_id IN (SELECT id FROM thread_items WHERE node_id IN (${ph}))`,
+          )
+          .run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM unified_elicitations WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM private_drafts WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM worktree_snapshots WHERE node_id IN (${ph})`).run(...removedNodeIds);
+        this.db.prepare(`DELETE FROM thread_items WHERE node_id IN (${ph})`).run(...removedNodeIds);
+      }
+
+      this.db.prepare("DELETE FROM artifact_blobs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM agent_runs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM agent_dispatches WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM graph_metric_events WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM graph_edge_origins WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM graph_changesets WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM project_chat_bots WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM project_groups WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM webhook_deliveries WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM mcp_audit_logs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM work_nodes WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
+
+      if (demoMemberId) {
+        const stillReferenced = this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM work_nodes
+             WHERE owner_member_ids_json LIKE ? OR pending_owner_member_ids_json LIKE ?`,
+          )
+          .get(`%"${demoMemberId}"%`, `%"${demoMemberId}"%`) as { cnt: number };
+        if ((stillReferenced?.cnt ?? 0) === 0) {
+          this.db.prepare("DELETE FROM members WHERE id = ?").run(demoMemberId);
+        }
       }
 
       return { removedNodeIds };

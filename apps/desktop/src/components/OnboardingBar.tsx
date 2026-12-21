@@ -1,26 +1,27 @@
-import { Check, Plug, Sparkles, Trash2, UserPlus, X } from "lucide-react";
-import type { ProjectSnapshot } from "../types";
+import { Check, FolderPlus, Plug, Sparkles, Trash2, UserPlus, X } from "lucide-react";
+import type { Project, ProjectSnapshot } from "../types";
+import type { OnboardingStage } from "./OnboardingSpotlightModal";
 
 export function OnboardingBar({
   snapshot,
+  projects,
   currentMemberId,
+  showFullJourney,
   dismissed,
   simBusy,
   onDismiss,
-  onOpenAgentSetup,
-  onRunSimulation,
+  onOpenStage,
   onClearSimulation,
-  onOpenInvite,
 }: {
   snapshot: ProjectSnapshot;
+  projects: Project[];
   currentMemberId: string;
+  showFullJourney: boolean;
   dismissed: boolean;
   simBusy: boolean;
   onDismiss: () => void;
-  onOpenAgentSetup: () => void;
-  onRunSimulation: () => void;
+  onOpenStage: (stage: OnboardingStage) => void;
   onClearSimulation: () => void;
-  onOpenInvite: () => void;
 }) {
   const myAgents = snapshot.agents.filter(
     (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
@@ -33,10 +34,18 @@ export function OnboardingBar({
   );
   const realMemberCount = snapshot.members.filter((m) => !m.id.startsWith("m_sim_")).length;
   const teamJoined = realMemberCount >= 2;
+  const hasFormalProject = projects.some((p) => p.name !== "快速上手项目");
 
-  const doneCount =
-    (agentActive ? 1 : 0) + (hasConsumedDispatch ? 1 : 0) + (teamJoined ? 1 : 0);
-  const allDone = doneCount === 3;
+  const totalSteps = showFullJourney ? 4 : 1;
+  const doneCount = showFullJourney
+    ? (agentActive ? 1 : 0) +
+      (hasConsumedDispatch ? 1 : 0) +
+      (teamJoined ? 1 : 0) +
+      (hasFormalProject ? 1 : 0)
+    : agentActive
+      ? 1
+      : 0;
+  const allDone = doneCount === totalSteps;
 
   // Even after dismissal or completion, if a simulation drill is still active, show a slim cleanup bar.
   if (dismissed || allDone) {
@@ -67,6 +76,14 @@ export function OnboardingBar({
     );
   }
 
+  const nextStage: OnboardingStage = !agentActive
+    ? "connect"
+    : !hasConsumedDispatch
+      ? "simulate"
+      : !teamJoined
+        ? "invite"
+        : "graduate";
+
   return (
     <div
       data-testid="onboarding-checklist-bar"
@@ -76,17 +93,19 @@ export function OnboardingBar({
         <Sparkles className="h-3.5 w-3.5 text-accent" />
         <span>快速上手</span>
         <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-2">
-          {doneCount}/3
+          {doneCount}/{totalSteps}
         </span>
       </div>
 
       <button
         type="button"
-        onClick={onOpenAgentSetup}
+        onClick={() => onOpenStage("connect")}
         className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors ${
           agentActive
             ? "border-done/35 bg-done-soft/60 text-done"
-            : "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+            : nextStage === "connect"
+              ? "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+              : "border-rule bg-paper text-ink-2 hover:bg-sunken hover:text-ink"
         }`}
       >
         {agentActive ? <Check className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}
@@ -99,51 +118,78 @@ export function OnboardingBar({
         </span>
       </button>
 
-      <button
-        type="button"
-        disabled={simBusy}
-        onClick={onRunSimulation}
-        data-testid="onboarding-simulate-btn"
-        className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors disabled:opacity-50 ${
-          hasConsumedDispatch
-            ? "border-done/35 bg-done-soft/60 text-done"
-            : agentActive
-              ? "border-ink bg-ink text-ink-fg hover:bg-ink-hover"
-              : "border-rule bg-paper text-ink-2 hover:bg-sunken hover:text-ink"
-        }`}
-      >
-        {hasConsumedDispatch ? (
-          <Check className="h-3.5 w-3.5" />
-        ) : (
-          <Sparkles className="h-3.5 w-3.5" />
-        )}
-        <span>
-          {simBusy
-            ? "生成演示中…"
-            : hasConsumedDispatch
-              ? "已体验零复制直读"
-              : hasSimulatedDrill
-                ? "2. 重新触发模拟交接"
-                : "2. 体验模拟队友交接"}
-        </span>
-      </button>
+      {showFullJourney && (
+        <>
+          <button
+            type="button"
+            disabled={simBusy}
+            onClick={() => onOpenStage("simulate")}
+            data-testid="onboarding-simulate-btn"
+            className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors disabled:opacity-50 ${
+              hasConsumedDispatch
+                ? "border-done/35 bg-done-soft/60 text-done"
+                : nextStage === "simulate"
+                  ? "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+                  : "border-rule bg-paper text-ink-2 hover:bg-sunken hover:text-ink"
+            }`}
+          >
+            {hasConsumedDispatch ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {simBusy
+                ? "生成演示中…"
+                : hasConsumedDispatch
+                  ? "已体验模拟交接"
+                  : hasSimulatedDrill
+                    ? "2. 继续模拟交接"
+                    : "2. 体验模拟队友交接"}
+            </span>
+          </button>
 
-      <button
-        type="button"
-        onClick={onOpenInvite}
-        className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors ${
-          teamJoined
-            ? "border-done/35 bg-done-soft/60 text-done"
-            : "border-rule bg-paper text-ink hover:bg-sunken"
-        }`}
-      >
-        {teamJoined ? (
-          <Check className="h-3.5 w-3.5" />
-        ) : (
-          <UserPlus className="h-3.5 w-3.5 text-ink-2" />
-        )}
-        <span>{teamJoined ? `已有 ${realMemberCount} 位成员` : "3. 邀请 1 位队友"}</span>
-      </button>
+          <button
+            type="button"
+            onClick={() => onOpenStage("invite")}
+            data-testid="onboarding-invite-btn"
+            className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors ${
+              teamJoined
+                ? "border-done/35 bg-done-soft/60 text-done"
+                : nextStage === "invite"
+                  ? "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+                  : "border-rule bg-paper text-ink hover:bg-sunken"
+            }`}
+          >
+            {teamJoined ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <UserPlus className="h-3.5 w-3.5" />
+            )}
+            <span>{teamJoined ? `已有 ${realMemberCount} 位成员` : "3. 邀请队友（可选）"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenStage("graduate")}
+            data-testid="onboarding-graduate-btn"
+            className={`inline-flex items-center gap-1.5 rounded-btn border px-2.5 py-1 font-medium transition-colors ${
+              hasFormalProject
+                ? "border-done/35 bg-done-soft/60 text-done"
+                : nextStage === "graduate"
+                  ? "border-ink bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+                  : "border-rule bg-paper text-ink hover:bg-sunken"
+            }`}
+          >
+            {hasFormalProject ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <FolderPlus className="h-3.5 w-3.5" />
+            )}
+            <span>{hasFormalProject ? "已建正式项目" : "4. 新建正式项目"}</span>
+          </button>
+        </>
+      )}
 
       <div className="ml-auto flex items-center gap-1.5">
         {hasSimulatedDrill && (

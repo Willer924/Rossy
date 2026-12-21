@@ -7114,6 +7114,64 @@ export class RossyService {
     return updated;
   }
 
+  archiveProject(actorMemberId: string, projectId: string, archived: boolean): Project {
+    const actor = this.store.getMember(actorMemberId);
+    const project = this.store.getProject(projectId);
+    if (!project) throw this.httpError("项目不存在", 404);
+    if (this.authMode === "strict" && !isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可隐藏或恢复项目", 403);
+    }
+    const wsId = project.workspaceId ?? "ws_default";
+    if (archived && !project.archivedAt) {
+      const otherActive = this.store
+        .listProjectsForWorkspace(wsId, { includeArchived: false })
+        .filter((p) => p.id !== projectId);
+      if (otherActive.length === 0) {
+        throw this.httpError("至少需要保留 1 个活跃项目，请先新建正式项目后再隐藏当前项目", 400);
+      }
+      // Also wipe any solo simulation drill & virtual demo teammate when archiving a starter sandbox.
+      this.store.hardDeleteSimulatedDrill(projectId, this.demoTeammateId(wsId));
+    }
+    const fresh = this.store.getProject(projectId) ?? project;
+    const updated: Project = {
+      ...fresh,
+      ...(archived ? { archivedAt: fresh.archivedAt ?? new Date().toISOString() } : { archivedAt: undefined }),
+    };
+    this.store.upsertProject(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: archived ? "project.archived" : "project.unarchived", projectId },
+    });
+    return updated;
+  }
+
+  deleteProject(
+    actorMemberId: string,
+    projectId: string,
+  ): { deletedProjectId: string; removedNodeIds: string[] } {
+    const actor = this.store.getMember(actorMemberId);
+    const project = this.store.getProject(projectId);
+    if (!project) throw this.httpError("项目不存在", 404);
+    if (this.authMode === "strict" && !isProjectAdmin(project, actor)) {
+      throw this.httpError("仅项目管理员或工作空间管理员可删除项目", 403);
+    }
+    const wsId = project.workspaceId ?? "ws_default";
+    const otherActive = this.store
+      .listProjectsForWorkspace(wsId, { includeArchived: false })
+      .filter((p) => p.id !== projectId);
+    if (otherActive.length === 0) {
+      throw this.httpError("至少需要保留 1 个活跃项目，请先新建其他项目后再删除", 400);
+    }
+    const res = this.store.hardDeleteProject(projectId, this.demoTeammateId(wsId));
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "project.deleted", projectId },
+    });
+    return { deletedProjectId: projectId, removedNodeIds: res.removedNodeIds };
+  }
+
   // ---- Agent Execution Runs (Wave 2 Dual-Track Execution Loop) ----
 
   createAgentRun(input: {

@@ -440,7 +440,7 @@ export function AuthScreen({
       return;
     }
     if (status?.turnstileSiteKey && !turnstileToken) {
-      setError("请先完成下方的安全人机验证");
+      setError("请先完成安全人机验证");
       return;
     }
     const setSending = purpose === "register" ? setRegCodeSending : setResetCodeSending;
@@ -513,7 +513,7 @@ export function AuthScreen({
       return;
     }
     if (!status?.emailVerificationRequired && status?.turnstileSiteKey && !turnstileToken) {
-      setError("请先完成下方的安全人机验证");
+      setError("请先完成安全人机验证");
       return;
     }
     setBusy(true);

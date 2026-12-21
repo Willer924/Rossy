@@ -210,6 +210,8 @@ export interface Project {
   graphVersion?: number;
   /** Whether human-approved cross-member blocking requests auto-link or materialize upstream nodes (default true). */
   autoGraphFromBlockingRequest?: boolean;
+  /** Soft-archived (hidden from active project picker; restorable or permanently deletable in Settings). */
+  archivedAt?: string;
   createdAt: string;
 }
 

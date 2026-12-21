@@ -129,6 +129,8 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/dispatch-agent$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/chat-bots(\/[^/]+(\/test)?)?$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/simulate-handoff$/.test(path) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/archive$/.test(path)) ||
+    (m === "DELETE" && /^\/api\/v1\/projects\/[^/]+$/.test(path)) ||
     (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/graph-metrics$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {

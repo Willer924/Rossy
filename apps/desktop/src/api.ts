@@ -415,7 +415,10 @@ export const rossyApi = {
       },
     ),
 
-  listProjects: () => apiJson<{ projects: Project[] }>("/api/v1/projects"),
+  listProjects: (opts?: { includeArchived?: boolean }) =>
+    apiJson<{ projects: Project[] }>(
+      opts?.includeArchived ? "/api/v1/projects?includeArchived=true" : "/api/v1/projects",
+    ),
 
   createProject: (input: {
     name: string;
@@ -426,6 +429,21 @@ export const rossyApi = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+
+  archiveProject: (projectId: string, archived = true) =>
+    apiJson<{ project: Project }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/archive`,
+      {
+        method: "POST",
+        body: JSON.stringify({ archived }),
+      },
+    ),
+
+  deleteProject: (projectId: string) =>
+    apiJson<{ deletedProjectId: string; removedNodeIds: string[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}`,
+      { method: "DELETE" },
+    ),
 
   getSnapshot: (projectId: string, viewerMemberId: string) =>
     apiJson<ProjectSnapshot>(

@@ -21,8 +21,10 @@ import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import type { AgentKind, ProjectSnapshot, SavedAccountProfile } from "../types";
 import {
   AntigravityIcon,
+  AppleOsIcon,
   ClaudeIcon,
   CodexIcon,
+  WindowsOsIcon,
   WorkBuddyIcon,
 } from "./BrandIcons";
 
@@ -99,9 +101,14 @@ function buildInstallerCommand(opts: {
   return `curl -sS ${installerUrl} -o /tmp/install-rossy-plugin.mjs && node /tmp/install-rossy-plugin.mjs ${args}`;
 }
 
-function buildAiInstallPrompt(clientLabel: string, command: string): string {
+function buildAiInstallPrompt(
+  clientLabel: string,
+  command: string,
+  os: "unix" | "windows",
+): string {
+  const osLabel = os === "windows" ? "Windows PowerShell" : "macOS / Linux";
   return [
-    `请帮我把 Rossy 团队协作插件安装到本机的 ${clientLabel}（直接运行下面这行命令即可，安装完成后告诉我结果）：`,
+    `请帮我把 Rossy 团队协作插件安装到本机的 ${clientLabel}（当前命令针对 ${osLabel}，直接运行下面这行命令即可；若你的本机操作系统不同，请自动改用对应系统的 curl / PowerShell 语法下载脚本并传入相同参数执行，完成后告诉我结果）：`,
     "",
     command,
   ].join("\n");
@@ -125,6 +132,8 @@ export interface AgentConnectFlowProps {
   onRefresh: () => void;
   onToast: (msg: string) => void;
   onRunSimulation?: () => void;
+  onConnectedContinue?: () => void;
+  connectedCtaLabel?: string;
   onCloseModal?: () => void;
   simBusy?: boolean;
   /** Compact variant when rendered inside the dedicated modal vs settings page */
@@ -137,6 +146,8 @@ export function AgentConnectFlow({
   onRefresh,
   onToast,
   onRunSimulation,
+  onConnectedContinue,
+  connectedCtaLabel,
   onCloseModal,
   simBusy = false,
   variant = "embedded",
@@ -163,7 +174,9 @@ export function AgentConnectFlow({
   });
 
   const [installMethod, setInstallMethod] = useState<"ai_prompt" | "terminal">("ai_prompt");
-  const [targetOs, setTargetOs] = useState<"unix" | "windows">(detectDefaultOs);
+  const detectedOs = useMemo(() => detectDefaultOs(), []);
+  const [targetOs, setTargetOs] = useState<"unix" | "windows">(detectedOs);
+  const [osSwitchedNotice, setOsSwitchedNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [issuedByKind, setIssuedByKind] = useState<Partial<Record<AgentKind, IssuedTokenEntry>>>({});
   const [desktopInstalledKinds, setDesktopInstalledKinds] = useState<
@@ -207,10 +220,12 @@ export function AgentConnectFlow({
     : "";
 
   const generatedAiPrompt = generatedCommand
-    ? buildAiInstallPrompt(activeClientMeta.label, generatedCommand)
+    ? buildAiInstallPrompt(activeClientMeta.label, generatedCommand, targetOs)
     : "";
 
   const activeCopyText = installMethod === "ai_prompt" ? generatedAiPrompt : generatedCommand;
+  const osDisplayName = targetOs === "windows" ? "Windows" : "macOS / Linux";
+  const osShortLabel = targetOs === "windows" ? "Windows" : "macOS / Linux";
 
   async function writeClipboard(text: string): Promise<boolean> {
     try {
@@ -310,6 +325,38 @@ export function AgentConnectFlow({
     }
   }
 
+  async function handleSelectTargetOs(nextOs: "unix" | "windows") {
+    if (nextOs === targetOs) return;
+    setTargetOs(nextOs);
+    setCopiedFlag(null);
+    if (!issuedForSelected) {
+      setOsSwitchedNotice(false);
+      return;
+    }
+    const nextCmd = buildInstallerCommand({
+      os: nextOs,
+      client: activeClientMeta.id,
+      serverUrl,
+      agentId: issuedForSelected.agentId,
+      token: issuedForSelected.token,
+    });
+    const nextText =
+      installMethod === "ai_prompt"
+        ? buildAiInstallPrompt(activeClientMeta.label, nextCmd, nextOs)
+        : nextCmd;
+    const label = nextOs === "windows" ? "Windows" : "macOS / Linux";
+    const ok = await writeClipboard(nextText);
+    if (ok) {
+      setOsSwitchedNotice(false);
+      setCopiedFlag(installMethod);
+      setTimeout(() => setCopiedFlag(null), 3200);
+      onToast(`已切换为 ${label} 指令并自动更新剪贴板`);
+    } else {
+      setOsSwitchedNotice(true);
+      onToast(`已切换为 ${label} 指令，请点击下方按钮重新复制`);
+    }
+  }
+
   async function handleWebOneClickCopy(forceRotate = false) {
     const entry = await ensureTokenIssued(forceRotate);
     if (!entry) return;
@@ -321,15 +368,18 @@ export function AgentConnectFlow({
       token: entry.token,
     });
     const textToCopy =
-      installMethod === "ai_prompt" ? buildAiInstallPrompt(activeClientMeta.label, cmd) : cmd;
+      installMethod === "ai_prompt"
+        ? buildAiInstallPrompt(activeClientMeta.label, cmd, targetOs)
+        : cmd;
     const ok = await writeClipboard(textToCopy);
+    setOsSwitchedNotice(false);
     if (ok) {
       setCopiedFlag(installMethod);
       setTimeout(() => setCopiedFlag(null), 3200);
       onToast(
         installMethod === "ai_prompt"
-          ? `已复制安装指令！直接粘贴到 ${activeClientMeta.label} 对话框发送即可`
-          : `已复制 ${activeClientMeta.label} 安装命令，粘贴到终端回车即可`,
+          ? `已复制 ${osDisplayName} 安装指令！直接粘贴到 ${activeClientMeta.label} 对话框发送即可`
+          : `已复制 ${osDisplayName} 的 ${activeClientMeta.label} 安装命令，粘贴到${targetOs === "windows" ? " PowerShell " : "终端"}回车即可`,
       );
     } else {
       onToast("已生成指令，请点击下方文本框手动复制");
@@ -502,12 +552,59 @@ export function AgentConnectFlow({
           </div>
         ) : (
           <div className="space-y-3">
+            {/* Prominent, always-visible OS Selector bar so Windows & macOS users never copy the wrong command */}
+            <div
+              data-testid="wizard-os-switcher"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-rule-strong bg-paper px-3 py-2"
+            >
+              <div className="flex items-center gap-2 text-caption">
+                <span className="font-semibold text-ink">目标系统</span>
+                <span className="text-ink-3">
+                  {targetOs === detectedOs ? "已按当前设备自动选中" : "已手动切换"}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="选择安装目标操作系统"
+                className="inline-flex items-center rounded-btn border border-rule-strong bg-surface p-0.5 text-caption shadow-card"
+              >
+                <button
+                  type="button"
+                  data-testid="wizard-os-unix"
+                  aria-pressed={targetOs === "unix"}
+                  onClick={() => void handleSelectTargetOs("unix")}
+                  className={`inline-flex items-center gap-1.5 rounded-tag px-2.5 py-1 font-semibold transition-all ${
+                    targetOs === "unix"
+                      ? "bg-ink text-ink-fg shadow-card"
+                      : "text-ink-2 hover:bg-sunken hover:text-ink"
+                  }`}
+                >
+                  <AppleOsIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>macOS / Linux</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="wizard-os-windows"
+                  aria-pressed={targetOs === "windows"}
+                  onClick={() => void handleSelectTargetOs("windows")}
+                  className={`inline-flex items-center gap-1.5 rounded-tag px-2.5 py-1 font-semibold transition-all ${
+                    targetOs === "windows"
+                      ? "bg-ink text-ink-fg shadow-card"
+                      : "text-ink-2 hover:bg-sunken hover:text-ink"
+                  }`}
+                >
+                  <WindowsOsIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span>Windows</span>
+                </button>
+              </div>
+            </div>
+
             <p className="text-caption leading-relaxed text-ink-2">
               {installMethod === "ai_prompt"
-                ? `不用手动打开终端。点击下方按钮后，直接粘贴到你平时聊天的 ${activeClientMeta.label} 对话框发送，点一次允许运行即可自动装好。`
+                ? `不用手动打开终端。点击下方按钮复制 ${osDisplayName} 指令后，直接粘贴到你平时聊天的 ${activeClientMeta.label} 对话框发送，点一次允许运行即可自动装好。`
                 : targetOs === "windows"
-                  ? `点击下方按钮自动生成并复制命令，打开 PowerShell 粘贴并回车即可；${activeClientMeta.restartHint}。`
-                  : `点击下方按钮自动生成并复制命令，打开终端粘贴并回车即可；${activeClientMeta.restartHint}。`}
+                  ? `点击下方按钮自动生成并复制 Windows 命令，打开 PowerShell 粘贴并回车即可；${activeClientMeta.restartHint}。`
+                  : `点击下方按钮自动生成并复制 macOS / Linux 命令，打开终端粘贴并回车即可；${activeClientMeta.restartHint}。`}
             </p>
 
             <button
@@ -524,15 +621,15 @@ export function AgentConnectFlow({
               {busy ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>正在为你生成专属安装指令…</span>
+                  <span>正在为你生成 {osShortLabel} 专属安装指令…</span>
                 </>
               ) : copiedFlag === installMethod ? (
                 <>
                   <Check className="h-4 w-4" />
                   <span>
                     {installMethod === "ai_prompt"
-                      ? `已复制！现在去 ${activeClientMeta.label} 粘贴并发送`
-                      : `已复制！现在去${targetOs === "windows" ? " PowerShell " : "终端"}粘贴并回车`}
+                      ? `已复制 ${osShortLabel} 指令！现在去 ${activeClientMeta.label} 粘贴发送`
+                      : `已复制 ${osShortLabel} 命令！现在去${targetOs === "windows" ? " PowerShell " : "终端"}粘贴回车`}
                   </span>
                 </>
               ) : (
@@ -540,12 +637,16 @@ export function AgentConnectFlow({
                   <Copy className="h-4 w-4" />
                   <span>
                     {installMethod === "ai_prompt"
-                      ? issuedForSelected
-                        ? `复制发给 ${activeClientMeta.label} 的安装指令`
-                        : `生成并复制指令，发给 ${activeClientMeta.label} 自动装`
-                      : issuedForSelected
-                        ? `复制 ${activeClientMeta.label} 终端安装命令`
-                        : `生成并复制 ${activeClientMeta.label} 终端安装命令`}
+                      ? osSwitchedNotice
+                        ? `复制新的 ${osShortLabel} 安装指令`
+                        : issuedForSelected
+                          ? `复制 ${osShortLabel} 指令，发给 ${activeClientMeta.label}`
+                          : `生成并复制 ${osShortLabel} 指令，发给 ${activeClientMeta.label} 自动装`
+                      : osSwitchedNotice
+                        ? `复制新的 ${osShortLabel} 终端命令`
+                        : issuedForSelected
+                          ? `复制 ${osShortLabel} 终端安装命令`
+                          : `生成并复制 ${osShortLabel} 终端安装命令`}
                   </span>
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                 </>
@@ -559,33 +660,29 @@ export function AgentConnectFlow({
                   <span className="inline-flex items-center gap-1.5 font-medium text-ink">
                     <CheckCircle2 className="h-3.5 w-3.5 text-done" />
                     <span>
-                      已内置你的专属令牌（
-                      {targetOs === "windows" ? "Windows" : "macOS / Linux"}）
+                      已内置你的专属令牌 ·{" "}
+                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink">
+                        {osDisplayName}
+                      </span>
                     </span>
                   </span>
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTargetOs((os) => (os === "unix" ? "windows" : "unix"));
-                        setCopiedFlag(null);
-                      }}
-                      className="text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 hover:text-ink"
-                    >
-                      切到 {targetOs === "windows" ? "macOS / Linux" : "Windows"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleWebOneClickCopy(true)}
-                      className="inline-flex items-center gap-1 text-ink-2 hover:text-ink disabled:opacity-50"
-                      title="重新签发一枚新令牌并复制"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      换新令牌
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleWebOneClickCopy(true)}
+                    className="inline-flex items-center gap-1 text-ink-2 hover:text-ink disabled:opacity-50"
+                    title="重新签发一枚新令牌并复制"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    换新令牌
+                  </button>
                 </div>
+
+                {osSwitchedNotice && (
+                  <div className="rounded-btn border border-accent/35 bg-accent-soft/50 px-2.5 py-1.5 text-caption font-medium text-accent">
+                    已切换为 {osDisplayName} 命令，请点击上方主按钮或右侧按钮重新复制。
+                  </div>
+                )}
 
                 <pre
                   data-testid="plugin-oneliner-pre"
@@ -608,22 +705,8 @@ export function AgentConnectFlow({
               </div>
             )}
 
-            {/* Quiet OS switch & Desktop native 1-click hint */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-ink-3">
-              {!issuedForSelected ? (
-                <button
-                  type="button"
-                  onClick={() => setTargetOs((os) => (os === "unix" ? "windows" : "unix"))}
-                  className="hover:text-ink"
-                >
-                  当前已自动识别为 {targetOs === "windows" ? "Windows" : "macOS / Linux"} ·{" "}
-                  <span className="underline decoration-rule-strong decoration-dashed underline-offset-4">
-                    切换系统
-                  </span>
-                </button>
-              ) : (
-                <span />
-              )}
+            {/* Desktop native 1-click download hint */}
+            <div className="flex flex-wrap items-center justify-end gap-2 text-caption text-ink-3">
               <a
                 href="https://github.com/Willer924/Rossy/releases"
                 target="_blank"
@@ -688,18 +771,27 @@ export function AgentConnectFlow({
                 现在可以触发一次模拟队友交接，体验上游文档自动直达你的 {activeClientMeta.label}。
               </p>
             </div>
-            {onRunSimulation && (
+            {(onConnectedContinue || onRunSimulation) && (
               <button
                 type="button"
+                data-testid="wizard-connected-continue-btn"
                 disabled={simBusy}
                 onClick={() => {
-                  onCloseModal?.();
-                  onRunSimulation();
+                  if (onConnectedContinue) {
+                    onConnectedContinue();
+                  } else if (onRunSimulation) {
+                    onCloseModal?.();
+                    onRunSimulation();
+                  }
                 }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-ink px-3.5 py-2 text-caption font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>{simBusy ? "生成演练中…" : "去体验模拟队友交接"}</span>
+                <span>
+                  {simBusy
+                    ? "生成演练中…"
+                    : connectedCtaLabel ?? "下一步：体验模拟队友交接"}
+                </span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}

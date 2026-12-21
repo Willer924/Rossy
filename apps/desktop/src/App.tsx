@@ -50,8 +50,12 @@ import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
 import { NodeCreateDialog, type NodeCreatePreset } from "./components/NodeCreateDialog";
-import { AgentConnectModal } from "./components/AgentConnectWizard";
 import { OnboardingBar } from "./components/OnboardingBar";
+import {
+  OnboardingSpotlightModal,
+  SimulationMissionCard,
+  type OnboardingStage,
+} from "./components/OnboardingSpotlightModal";
 import { RightInspector } from "./components/RightInspector";
 import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
 import { WorkflowGraph } from "./components/WorkflowGraph";
@@ -170,9 +174,12 @@ export function App() {
     serverUrl: string;
     email?: string;
   } | null>(null);
-  const [showAgentConnectModal, setShowAgentConnectModal] = useState(false);
-  const [agentConnectWelcomeMode, setAgentConnectWelcomeMode] = useState(false);
+  const [onboardingModalStage, setOnboardingModalStage] = useState<OnboardingStage | null>(null);
+  const [onboardingWelcomeMode, setOnboardingWelcomeMode] = useState(false);
+  const [simulationGuideActive, setSimulationGuideActive] = useState(false);
   const welcomeCheckedProfileKeyRef = useRef<string | null>(null);
+  const prevHasLiveAgentRef = useRef<boolean | null>(null);
+  const simAutoAdvancedRef = useRef(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialQuery.settings,
@@ -537,6 +544,12 @@ export function App() {
     setOfflineFailures(0);
     setRealtimeState("connecting");
     notifiedConflictsRef.current.clear();
+    setOnboardingModalStage(null);
+    setOnboardingWelcomeMode(false);
+    setSimulationGuideActive(false);
+    prevHasLiveAgentRef.current = null;
+    simAutoAdvancedRef.current = false;
+    welcomeCheckedProfileKeyRef.current = null;
   }, []);
 
   const handleSessionExpired = useCallback(
@@ -549,7 +562,9 @@ export function App() {
       setShowAddAccountModal(false);
       setReauthTarget(null);
       setSettingsSection(null);
-      setShowAgentConnectModal(false);
+      setOnboardingModalStage(null);
+      setOnboardingWelcomeMode(false);
+      setSimulationGuideActive(false);
     },
     [resetWorkspaceState],
   );
@@ -747,7 +762,7 @@ export function App() {
       showNewProject ||
       showNewGroupModal ||
       showAddAccountModal ||
-      showAgentConnectModal ||
+      onboardingModalStage !== null ||
       pendingDeleteNode,
   );
   const hasOpenModal = Boolean(settingsSection || hasBlockingDialog);
@@ -1335,11 +1350,14 @@ export function App() {
   }
 
   const currentMember = snapshot?.members.find((m) => m.id === currentMemberId);
+  const isCurrentUserWorkspaceAdmin = Boolean(
+    activeProfile?.authMode === "demo" ||
+      currentMember?.workspaceRole === "admin" ||
+      activeProfile?.workspaceRole === "admin",
+  );
   const canRenameProject = Boolean(
     snapshot &&
-      (activeProfile?.authMode === "demo" ||
-        currentMember?.workspaceRole === "admin" ||
-        activeProfile?.workspaceRole === "admin" ||
+      (isCurrentUserWorkspaceAdmin ||
         snapshot.project.adminMemberIds?.includes(currentMemberId)),
   );
 
@@ -1525,19 +1543,26 @@ export function App() {
     }
   }, [welcomeSeenStorageKey]);
 
+  const hasLivePersonalAgent = Boolean(
+    activeProfile &&
+      snapshot?.agents.some(
+        (a) =>
+          a.ownerMemberId === activeProfile.memberId &&
+          !a.revokedAt &&
+          Boolean(a.lastHeartbeatAt),
+      ),
+  );
+  const hasSimulatedDrill = Boolean(
+    snapshot?.nodes.some((n) => n.id.startsWith("node_sim_")),
+  );
+
   // Spotlight first-run welcome modal: automatically invite brand-new users (who have no live AI yet)
   // to connect their personal AI before exploring the rest of the workspace.
   useEffect(() => {
     if (!activeProfile || !isProfileSessionValid(activeProfile) || !snapshot || !welcomeSeenStorageKey) {
       return;
     }
-    const hasLiveAgent = snapshot.agents.some(
-      (a) =>
-        a.ownerMemberId === activeProfile.memberId &&
-        !a.revokedAt &&
-        Boolean(a.lastHeartbeatAt),
-    );
-    if (hasLiveAgent) {
+    if (hasLivePersonalAgent) {
       markWelcomeSeen();
       welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
       return;
@@ -1550,15 +1575,91 @@ export function App() {
     } catch {
       // ignore storage errors
     }
-    setAgentConnectWelcomeMode(true);
-    setShowAgentConnectModal(true);
+    setOnboardingWelcomeMode(true);
+    setOnboardingModalStage("connect");
   }, [
     activeProfile,
     snapshot,
+    hasLivePersonalAgent,
     welcomeSeenStorageKey,
     settingsSection,
     showAddAccountModal,
     markWelcomeSeen,
+  ]);
+
+  // If a brand-new founder closed Step 1, installed their AI in terminal, and it connects live
+  // for the first time while still on the starter sandbox, celebrate & open Stage 2 spotlight!
+  useEffect(() => {
+    if (!activeProfile || !isProfileSessionValid(activeProfile) || !snapshot) {
+      prevHasLiveAgentRef.current = null;
+      return;
+    }
+    const prev = prevHasLiveAgentRef.current;
+    prevHasLiveAgentRef.current = hasLivePersonalAgent;
+    if (
+      prev === false &&
+      hasLivePersonalAgent &&
+      isCurrentUserWorkspaceAdmin &&
+      !onboardingDismissed &&
+      onboardingModalStage === null &&
+      !simulationGuideActive &&
+      !settingsSection &&
+      !showAddAccountModal
+    ) {
+      const hasOnlyStarter =
+        projects.length === 1 && projects[0]?.name === "快速上手项目";
+      const hasConsumed = (snapshot.agentDispatches ?? []).some(
+        (d) => d.status === "consumed_by_agent",
+      );
+      if (hasOnlyStarter && !hasConsumed) {
+        setOnboardingWelcomeMode(false);
+        setOnboardingModalStage("simulate");
+      }
+    }
+  }, [
+    activeProfile,
+    snapshot,
+    hasLivePersonalAgent,
+    isCurrentUserWorkspaceAdmin,
+    onboardingDismissed,
+    onboardingModalStage,
+    simulationGuideActive,
+    settingsSection,
+    showAddAccountModal,
+    projects,
+  ]);
+
+  // Auto-advance from Stage 2B live canvas mission card to Stage 3 (Invite) once both
+  // doc consumption by personal AI and AI draft node resolution are completed!
+  useEffect(() => {
+    if (!simulationGuideActive || !snapshot || !hasSimulatedDrill || onboardingModalStage !== null) {
+      return;
+    }
+    const simDispatchConsumed = (snapshot.agentDispatches ?? []).some(
+      (d) =>
+        d.recipientMemberId === currentMemberId &&
+        (d.senderMemberId.startsWith("m_sim_") || d.sourceNodeId.startsWith("node_sim_")) &&
+        d.status === "consumed_by_agent",
+    );
+    const hasPendingSimChangeSet = (snapshot.pendingGraphChangeSets ?? []).some(
+      (cs) =>
+        cs.proposedByMemberId.startsWith("m_sim_") || cs.summary.startsWith("演示提案"),
+    );
+    if (simDispatchConsumed && !hasPendingSimChangeSet && !simAutoAdvancedRef.current) {
+      simAutoAdvancedRef.current = true;
+      const timer = window.setTimeout(() => {
+        setSimulationGuideActive(false);
+        setOnboardingWelcomeMode(false);
+        setOnboardingModalStage("invite");
+      }, 900);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    simulationGuideActive,
+    snapshot,
+    hasSimulatedDrill,
+    onboardingModalStage,
+    currentMemberId,
   ]);
 
   const handleRunSimulation = useCallback(async () => {
@@ -1566,13 +1667,17 @@ export function App() {
     setSimBusy(true);
     try {
       const res = await rossyApi.simulateTeammateHandoff(activeProjectId);
+      simAutoAdvancedRef.current = false;
+      setOnboardingModalStage(null);
+      setOnboardingWelcomeMode(false);
+      setSimulationGuideActive(true);
       setActiveTab("workflow");
       setWorkflowViewMode("map");
       setInspectorCollapsed(false);
       refreshWorkspace();
       setSelectedNodeId(res.downstreamNodeId);
       showToast(
-        "已生成模拟队友交接与 AI 待确认节点：可在右侧同意推送文档，或直接在画布点击确认新建节点",
+        "已进入实景演练：左下角任务卡会陪你完成文档直读与画布确认新建节点",
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -1589,6 +1694,7 @@ export function App() {
       if (selectedNodeId && res.removedNodeIds.includes(selectedNodeId)) {
         setSelectedNodeId(null);
       }
+      setSimulationGuideActive(false);
       setReviewingChangeSetId(null);
       refreshWorkspace();
       showToast("已清理全部单人演练数据");
@@ -1598,6 +1704,56 @@ export function App() {
       setSimBusy(false);
     }
   }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy]);
+
+  const handleGraduateCreateProject = useCallback(
+    async (input: {
+      name: string;
+      description: string;
+      defaultTrack: ProjectTrack;
+      starterProjectId?: string;
+      starterCleanupAction: "archive" | "delete" | "keep";
+    }): Promise<boolean> => {
+      try {
+        const res = await rossyApi.createProject({
+          name: input.name,
+          description: input.description,
+          defaultTrack: input.defaultTrack,
+        });
+        let cleanupNote = "";
+        if (input.starterProjectId && input.starterProjectId !== res.project.id) {
+          if (input.starterCleanupAction === "archive") {
+            await rossyApi.archiveProject(input.starterProjectId, true);
+            cleanupNote = "，已隐藏快速上手项目";
+          } else if (input.starterCleanupAction === "delete") {
+            await rossyApi.deleteProject(input.starterProjectId);
+            cleanupNote = "，已彻底删除快速上手项目";
+          }
+        }
+        markWelcomeSeen();
+        handleDismissOnboarding();
+        setOnboardingModalStage(null);
+        setOnboardingWelcomeMode(false);
+        setSimulationGuideActive(false);
+        setSelectedNodeId(null);
+        setReviewingChangeSetId(null);
+        setFilter(INITIAL_FILTER);
+        setActiveTab("workflow");
+        await loadProjectsAndSnapshot(res.project.id, currentMemberId);
+        showToast(`已创建正式项目 ${res.project.name}${cleanupNote}`);
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [
+      currentMemberId,
+      handleDismissOnboarding,
+      loadProjectsAndSnapshot,
+      markWelcomeSeen,
+      showToast,
+    ],
+  );
 
   // Require a valid authenticated session whenever no profile exists or the active session has expired
   if (!activeProfile || !isProfileSessionValid(activeProfile)) {
@@ -2054,8 +2210,8 @@ export function App() {
                 type="button"
                 onClick={() => {
                   if (personalAgentStatus.state === "unconfigured") {
-                    setAgentConnectWelcomeMode(false);
-                    setShowAgentConnectModal(true);
+                    setOnboardingWelcomeMode(false);
+                    setOnboardingModalStage("connect");
                   } else {
                     setSettingsSection("my_agents");
                   }
@@ -2803,17 +2959,17 @@ export function App() {
             {activeTab === "workflow" && (
               <OnboardingBar
                 snapshot={snapshot}
+                projects={projects}
                 currentMemberId={currentMemberId}
+                showFullJourney={isCurrentUserWorkspaceAdmin}
                 dismissed={onboardingDismissed}
                 simBusy={simBusy}
                 onDismiss={handleDismissOnboarding}
-                onOpenAgentSetup={() => {
-                  setAgentConnectWelcomeMode(false);
-                  setShowAgentConnectModal(true);
+                onOpenStage={(stage) => {
+                  setOnboardingWelcomeMode(false);
+                  setOnboardingModalStage(stage);
                 }}
-                onRunSimulation={() => void handleRunSimulation()}
                 onClearSimulation={() => void handleClearSimulation()}
-                onOpenInvite={() => setSettingsSection("members_invites")}
               />
             )}
 
@@ -2863,6 +3019,41 @@ export function App() {
                     onToast={showToast}
                   />
                 )}
+
+                {simulationGuideActive &&
+                  hasSimulatedDrill &&
+                  onboardingModalStage === null &&
+                  workflowViewMode === "map" && (
+                    <SimulationMissionCard
+                      snapshot={snapshot}
+                      currentMemberId={currentMemberId}
+                      approvingDispatchId={approvingBannerId}
+                      onFocusNode={(nid) => {
+                        handleSelectNode(nid);
+                        setInspectorCollapsed(false);
+                      }}
+                      onApproveDispatch={async (dispatchId) => {
+                        setApprovingBannerId(dispatchId);
+                        try {
+                          await rossyApi.approveAgentDispatch(dispatchId);
+                          showToast(
+                            "已同意并推给个人 Agent，回到你的 AI 对话框发一句话即可体验零复制直读",
+                          );
+                          await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setApprovingBannerId(null);
+                        }
+                      }}
+                      onContinueToInvite={() => {
+                        setSimulationGuideActive(false);
+                        setOnboardingWelcomeMode(false);
+                        setOnboardingModalStage("invite");
+                      }}
+                      onDismiss={() => setSimulationGuideActive(false)}
+                    />
+                  )}
               </div>
 
               {activeTab === "inbox" && (
@@ -3066,17 +3257,32 @@ export function App() {
         />
       )}
 
-      {/* Focused 3-Step Personal AI Connect Wizard Modal (frosted spotlight for newcomers) */}
-      <AgentConnectModal
-        open={showAgentConnectModal}
-        welcomeMode={agentConnectWelcomeMode}
+      {/* Unified 4-Stage Frosted Spotlight Onboarding Modal */}
+      <OnboardingSpotlightModal
+        open={onboardingModalStage !== null}
+        stage={onboardingModalStage ?? "connect"}
+        welcomeMode={onboardingWelcomeMode}
+        showFullJourney={isCurrentUserWorkspaceAdmin}
         snapshot={snapshot}
+        projects={projects}
         activeProfile={activeProfile}
-        onClose={() => {
-          setShowAgentConnectModal(false);
-          setAgentConnectWelcomeMode(false);
+        simBusy={simBusy}
+        onChangeStage={(nextStage) => {
+          if (onboardingWelcomeMode) markWelcomeSeen();
+          setOnboardingModalStage(nextStage);
         }}
-        onSkipWelcome={markWelcomeSeen}
+        onClose={() => {
+          if (onboardingWelcomeMode) markWelcomeSeen();
+          setOnboardingModalStage(null);
+          setOnboardingWelcomeMode(false);
+        }}
+        onFinishOnboarding={() => {
+          markWelcomeSeen();
+          handleDismissOnboarding();
+          setOnboardingModalStage(null);
+          setOnboardingWelcomeMode(false);
+          setSimulationGuideActive(false);
+        }}
         onDisplayNameUpdated={(nextName) => {
           updateProfileMemberMetadata(activeProfile.id, { displayName: nextName });
           setSavedProfiles(listSavedProfiles());
@@ -3085,9 +3291,9 @@ export function App() {
         }}
         onRefresh={refreshWorkspace}
         onToast={showToast}
-        onRunSimulation={() => void handleRunSimulation()}
+        onStartSimulation={handleRunSimulation}
         onOpenFullSettings={() => setSettingsSection("my_agents")}
-        simBusy={simBusy}
+        onGraduateCreateProject={handleGraduateCreateProject}
       />
 
       {/* Full-Screen Settings Center (works even when offline so Server URL is always reachable!) */}
@@ -3105,6 +3311,17 @@ export function App() {
         onToast={showToast}
         onRunSimulation={() => void handleRunSimulation()}
         onClearSimulation={() => void handleClearSimulation()}
+        onProjectsChanged={(removedProjectId) => {
+          const nextTarget =
+            removedProjectId && removedProjectId === activeProjectId
+              ? undefined
+              : activeProjectId;
+          if (removedProjectId && removedProjectId === activeProjectId) {
+            setSelectedNodeId(null);
+            setReviewingChangeSetId(null);
+          }
+          void loadProjectsAndSnapshot(nextTarget, currentMemberId);
+        }}
         simBusy={simBusy}
       />
 
