@@ -1551,10 +1551,12 @@ export function AuthScreen({
         {/* Bottom Editorial Copy + Ecosystem Pills + Trust Footer */}
         <div className="relative z-10">
           <h1 className="text-display font-bold tracking-tight text-ink xl:text-[26px] xl:leading-[34px]">
-            人和个人 Agent，在同一张图上协同。
+            用你自己的 AI，做整个团队的协作。
           </h1>
-          <p className="mt-2.5 max-w-[540px] text-body leading-relaxed text-ink-2">
-            不用统一模型，也不用再手动复制粘贴。上游定稿一键推给你的个人 Agent 零复制直读，依赖变化、代码冲突与建图提案实时同步在一张画布上。
+          <p className="mt-2.5 max-w-[520px] text-body leading-relaxed text-ink-2">
+            专为多人与多 Agent 打造的工作流画布。
+            <br className="hidden sm:inline" />
+            跨人交接自动流转，关键决策与文档授权始终由本人把关。
           </p>
 
           <div className="mt-4 space-y-2 text-caption">
