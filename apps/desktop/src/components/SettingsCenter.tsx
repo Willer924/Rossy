@@ -294,6 +294,11 @@ export function SettingsCenter({
   const [profKeywords, setProfKeywords] = useState("");
   const [profSummary, setProfSummary] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [showChangePwd, setShowChangePwd] = useState(false);
+  const [curPwd, setCurPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmNewPwd, setConfirmNewPwd] = useState("");
+  const [changingPwd, setChangingPwd] = useState(false);
 
   useEffect(() => {
     if (!open || !currentMember) return;
@@ -1113,6 +1118,118 @@ export function SettingsCenter({
                         {savingProfile ? "正在保存…" : "保存资料"}
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {snapshot && (
+                  <div className="rounded-card border border-rule bg-surface p-5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-body font-medium text-ink">修改登录密码</div>
+                        <div className="text-caption text-ink-3">
+                          修改后其他设备上的登录会话将自动下线
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowChangePwd((v) => !v);
+                          setCurPwd("");
+                          setNewPwd("");
+                          setConfirmNewPwd("");
+                        }}
+                        className="rounded-btn border border-rule-strong bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-hover"
+                      >
+                        {showChangePwd ? "收起" : "修改密码"}
+                      </button>
+                    </div>
+                    {showChangePwd && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (newPwd.trim().length < 6) {
+                            onToast("新密码长度至少为 6 位");
+                            return;
+                          }
+                          if (newPwd !== confirmNewPwd) {
+                            onToast("两次输入的新密码不一致");
+                            return;
+                          }
+                          setChangingPwd(true);
+                          void rossyApi
+                            .changePassword({ currentPassword: curPwd, newPassword: newPwd })
+                            .then((res) => {
+                              setCurPwd("");
+                              setNewPwd("");
+                              setConfirmNewPwd("");
+                              setShowChangePwd(false);
+                              onToast(
+                                res.revokedOtherSessions > 0
+                                  ? `密码已修改，已下线其他 ${res.revokedOtherSessions} 个设备会话`
+                                  : "登录密码已修改",
+                              );
+                            })
+                            .catch((err) => {
+                              onToast(err instanceof Error ? err.message : String(err));
+                            })
+                            .finally(() => setChangingPwd(false));
+                        }}
+                        className="mt-4 space-y-3 border-t border-rule pt-4"
+                      >
+                        <div>
+                          <label className="mb-1 block text-caption font-medium text-ink-2">
+                            当前密码
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            value={curPwd}
+                            onChange={(e) => setCurPwd(e.target.value)}
+                            className={inputCls}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="mb-1 block text-caption font-medium text-ink-2">
+                              新密码（至少 6 位）
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={6}
+                              autoComplete="new-password"
+                              value={newPwd}
+                              onChange={(e) => setNewPwd(e.target.value)}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-caption font-medium text-ink-2">
+                              确认新密码
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={6}
+                              autoComplete="new-password"
+                              value={confirmNewPwd}
+                              onChange={(e) => setConfirmNewPwd(e.target.value)}
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={changingPwd}
+                            className="rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                          >
+                            {changingPwd ? "正在提交…" : "确认修改密码"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 )}
               </div>

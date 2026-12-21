@@ -193,6 +193,8 @@ export const rossyApi = {
       initialProjectName?: string;
       seedStarterNodes?: boolean;
       deviceLabel?: string;
+      verificationCode?: string;
+      turnstileToken?: string;
     },
   ) =>
     apiJson<{ user: AuthenticatedUser; sessionToken: string; project: Project }>(
@@ -201,6 +203,47 @@ export const rossyApi = {
       undefined,
       { baseUrl, skipAuth: true },
     ),
+
+  sendEmailVerificationCode: (
+    baseUrl: string,
+    input: {
+      email: string;
+      purpose: "register" | "reset_password";
+      turnstileToken?: string;
+    },
+  ) =>
+    apiJson<{
+      ok: true;
+      cooldownSeconds: number;
+      expiresInMinutes: number;
+      message: string;
+    }>(
+      "/api/v1/auth/send-code",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  resetPasswordWithCode: (
+    baseUrl: string,
+    input: {
+      email: string;
+      code: string;
+      newPassword: string;
+    },
+  ) =>
+    apiJson<{ ok: true; revokedSessions: number }>(
+      "/api/v1/auth/reset-password",
+      { method: "POST", body: JSON.stringify(input) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  changePassword: (input: { currentPassword: string; newPassword: string }) =>
+    apiJson<{ ok: true; revokedOtherSessions: number }>("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
   login: (
     baseUrl: string,

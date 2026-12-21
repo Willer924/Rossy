@@ -60,6 +60,9 @@ export interface AuthStatusResponse {
   initialized: boolean;
   requiresBootstrapToken: boolean;
   publicSignupEnabled?: boolean;
+  emailVerificationRequired?: boolean;
+  passwordResetEnabled?: boolean;
+  turnstileSiteKey?: string;
   workspace: Workspace | null;
   demoAccounts?: Array<{
     memberId: string;

@@ -36,6 +36,7 @@ import {
   WeComIcon,
   WorkBuddyIcon,
 } from "./BrandIcons";
+import { TurnstileWidget } from "./TurnstileWidget";
 import {
   detectDefaultServerUrl,
   isLocalServerUrl,
@@ -52,7 +53,7 @@ import type {
 import { getDesktopDeviceLabel } from "../utils/platform";
 import { applyThemeMode, resolveThemeMode } from "../utils/theme";
 
-type AuthTab = "login" | "register" | "join" | "bootstrap";
+type AuthTab = "login" | "register" | "join" | "bootstrap" | "reset";
 
 const SPECIALTY_PRESETS = ["产品", "设计", "前端", "后端", "测试", "运营"] as const;
 
@@ -106,6 +107,7 @@ export function AuthScreen({
   const [tab, setTab] = useState<AuthTab>(() => (initialInviteCode ? "join" : "login"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
     resolveThemeMode(loadDeviceSettings().themeMode ?? "light"),
@@ -123,9 +125,23 @@ export function AuthScreen({
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
+  const [regCode, setRegCode] = useState("");
+  const [regCodeSending, setRegCodeSending] = useState(false);
+  const [regCodeCooldown, setRegCodeCooldown] = useState(0);
   const [regWsName, setRegWsName] = useState("");
   const [regStarterNodes, setRegStarterNodes] = useState(true);
   const [showRegOptions, setShowRegOptions] = useState(false);
+
+  // Reset password via email OTP form
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
+  const [resetCodeSending, setResetCodeSending] = useState(false);
+  const [resetCodeCooldown, setResetCodeCooldown] = useState(0);
+
+  // Cloudflare Turnstile token (shared per active form view)
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
 
   // Join with invite form
   const [inviteRaw, setInviteRaw] = useState(initialInviteCode);
@@ -281,10 +297,25 @@ export function AuthScreen({
     };
   }, [status, serverUrl, probeServer]);
 
+  useEffect(() => {
+    if (regCodeCooldown <= 0) return;
+    const t = setTimeout(() => setRegCodeCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [regCodeCooldown]);
+
+  useEffect(() => {
+    if (resetCodeCooldown <= 0) return;
+    const t = setTimeout(() => setResetCodeCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resetCodeCooldown]);
+
   function switchTab(next: AuthTab) {
     setTab(next);
     setError(null);
+    setNotice(null);
     setShowPassword(false);
+    setTurnstileToken("");
+    setTurnstileResetNonce((n) => n + 1);
   }
 
   function handleToggleTheme() {
@@ -406,14 +437,93 @@ export function AuthScreen({
     }
   }
 
+  async function handleSendOtpCode(purpose: "register" | "reset_password") {
+    const cleanUrl = serverUrl.trim().replace(/\/$/, "");
+    const targetEmail = (purpose === "register" ? regEmail : resetEmail).trim();
+    if (!targetEmail || !targetEmail.includes("@")) {
+      setError("请先填写有效的邮箱地址");
+      return;
+    }
+    if (status?.turnstileSiteKey && !turnstileToken) {
+      setError("请先完成下方的安全人机验证");
+      return;
+    }
+    const setSending = purpose === "register" ? setRegCodeSending : setResetCodeSending;
+    const setCooldown = purpose === "register" ? setRegCodeCooldown : setResetCodeCooldown;
+    setSending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await rossyApi.sendEmailVerificationCode(cleanUrl, {
+        email: targetEmail,
+        purpose,
+        ...(turnstileToken ? { turnstileToken } : {}),
+      });
+      setCooldown(res.cooldownSeconds || 60);
+      setNotice(res.message);
+      if (status?.turnstileSiteKey) {
+        setTurnstileToken("");
+        setTurnstileResetNonce((n) => n + 1);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      if (status?.turnstileSiteKey) {
+        setTurnstileToken("");
+        setTurnstileResetNonce((n) => n + 1);
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleResetPassword() {
+    const cleanUrl = serverUrl.trim().replace(/\/$/, "");
+    const targetEmail = resetEmail.trim();
+    const cleanCode = resetCode.trim();
+    if (!targetEmail || !cleanCode || !resetNewPassword) {
+      setError("请完整填写邮箱、6 位验证码和新密码");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await rossyApi.resetPasswordWithCode(cleanUrl, {
+        email: targetEmail,
+        code: cleanCode,
+        newPassword: resetNewPassword,
+      });
+      setEmail(targetEmail);
+      setPassword("");
+      setResetCode("");
+      setResetNewPassword("");
+      setTab("login");
+      setShowPassword(false);
+      setNotice("密码已重置成功，原登录会话已失效，请使用新密码登录。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRegister() {
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
     if (!regName.trim() || !regEmail.trim() || !regPassword) {
       setError("请填写昵称、邮箱和密码");
       return;
     }
+    if (status?.emailVerificationRequired && !/^\d{6}$/.test(regCode.trim())) {
+      setError("请先获取并填写 6 位邮箱验证码");
+      return;
+    }
+    if (!status?.emailVerificationRequired && status?.turnstileSiteKey && !turnstileToken) {
+      setError("请先完成下方的安全人机验证");
+      return;
+    }
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await rossyApi.registerWorkspace(cleanUrl, {
         displayName: regName.trim(),
@@ -422,11 +532,17 @@ export function AuthScreen({
         ...(regWsName.trim() ? { workspaceName: regWsName.trim() } : {}),
         seedStarterNodes: regStarterNodes,
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
+        ...(status?.emailVerificationRequired ? { verificationCode: regCode.trim() } : {}),
+        ...(!status?.emailVerificationRequired && turnstileToken ? { turnstileToken } : {}),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (!status?.emailVerificationRequired && status?.turnstileSiteKey) {
+        setTurnstileToken("");
+        setTurnstileResetNonce((n) => n + 1);
+      }
     } finally {
       setBusy(false);
     }
@@ -502,6 +618,24 @@ export function AuthScreen({
           </h2>
           <p className="mt-1 text-body text-ink-2">
             粘贴队友发来的邀请码或链接，核验团队后直接加入协作画布
+          </p>
+        </div>
+      ) : tab === "reset" ? (
+        /* Dedicated Reset Password Header */
+        <div className="mb-5">
+          <button
+            type="button"
+            onClick={() => switchTab("login")}
+            className="mb-3 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 -ml-1.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>返回登录</span>
+          </button>
+          <h2 className="text-display font-semibold tracking-tight text-ink">
+            重置登录密码
+          </h2>
+          <p className="mt-1 text-body text-ink-2">
+            通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效
           </p>
         </div>
       ) : (
@@ -604,6 +738,17 @@ export function AuthScreen({
         </div>
       )}
 
+      {notice && (
+        <div
+          role="status"
+          data-testid="auth-notice"
+          className="rossy-fade-up mb-4 flex items-start gap-2 rounded-btn border border-done/35 bg-done-soft px-3 py-2.5 text-caption text-done"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="leading-relaxed">{notice}</span>
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -644,9 +789,22 @@ export function AuthScreen({
           </div>
 
           <div>
-            <label htmlFor="rossy-login-password" className="mb-1.5 block font-medium text-ink-2">
-              密码
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="rossy-login-password" className="font-medium text-ink-2">
+                密码
+              </label>
+              <button
+                type="button"
+                data-testid="auth-forgot-password"
+                onClick={() => {
+                  setResetEmail(email.trim());
+                  switchTab("reset");
+                }}
+                className="text-caption font-medium text-ink-3 transition-colors hover:text-ink"
+              >
+                忘记密码？
+              </button>
+            </div>
             <div className="group relative flex items-center">
               <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
               <input
@@ -770,6 +928,55 @@ export function AuthScreen({
               />
             </div>
           </div>
+
+          {status.emailVerificationRequired && (
+            <div>
+              <label htmlFor="rossy-reg-code" className="mb-1.5 block font-medium text-ink-2">
+                邮箱验证码
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="group relative flex flex-1 items-center">
+                  <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                  <input
+                    id="rossy-reg-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    required
+                    value={regCode}
+                    onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="输入 6 位数字验证码"
+                    data-testid="reg-verification-code"
+                    className={`${fieldInputCls} font-mono tracking-widest`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={regCodeSending || regCodeCooldown > 0 || !regEmail.trim()}
+                  onClick={() => void handleSendOtpCode("register")}
+                  data-testid="reg-send-code"
+                  className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {regCodeSending
+                    ? "发送中…"
+                    : regCodeCooldown > 0
+                      ? `${regCodeCooldown}s 后重发`
+                      : "获取验证码"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {status.turnstileSiteKey && (
+            <TurnstileWidget
+              siteKey={status.turnstileSiteKey}
+              theme={resolvedTheme}
+              serverUrl={serverUrl}
+              resetNonce={turnstileResetNonce}
+              onToken={setTurnstileToken}
+            />
+          )}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1318,8 +1525,159 @@ export function AuthScreen({
         </form>
       )}
 
+      {/* TAB 5: Forgot / Reset Password via Email OTP */}
+      {tab === "reset" && (
+        <div className="rossy-fade-up space-y-4 text-caption">
+          {!status?.passwordResetEnabled ? (
+            <div className="rounded-card border border-rule bg-paper/75 p-4 text-body leading-relaxed text-ink-2">
+              <p className="font-medium text-ink">当前服务器暂未开启邮箱自助找回密码</p>
+              <p className="mt-1.5 text-caption text-ink-3">
+                私有部署请联系工作空间管理员协助重置；如需启用自助找回，部署者在环境变量配置 ROSSY_RESEND_API_KEY 后即可自动生效。
+              </p>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleResetPassword();
+              }}
+              className="space-y-3.5"
+            >
+              <div>
+                <label htmlFor="rossy-reset-email" className="mb-1.5 block font-medium text-ink-2">
+                  注册邮箱
+                </label>
+                <div className="group relative flex items-center">
+                  <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                  <input
+                    id="rossy-reset-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    autoFocus={mode === "fullscreen"}
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="name@yourteam.com"
+                    data-testid="reset-email"
+                    className={fieldInputCls}
+                  />
+                </div>
+              </div>
+
+              {status.turnstileSiteKey && (
+                <TurnstileWidget
+                  siteKey={status.turnstileSiteKey}
+                  theme={resolvedTheme}
+                  serverUrl={serverUrl}
+                  resetNonce={turnstileResetNonce}
+                  onToken={setTurnstileToken}
+                />
+              )}
+
+              <div>
+                <label htmlFor="rossy-reset-code" className="mb-1.5 block font-medium text-ink-2">
+                  邮箱验证码
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="group relative flex flex-1 items-center">
+                    <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-reset-code"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      value={resetCode}
+                      onChange={(e) =>
+                        setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                      }
+                      placeholder="输入 6 位数字验证码"
+                      data-testid="reset-code"
+                      className={`${fieldInputCls} font-mono tracking-widest`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={resetCodeSending || resetCodeCooldown > 0 || !resetEmail.trim()}
+                    onClick={() => void handleSendOtpCode("reset_password")}
+                    data-testid="reset-send-code"
+                    className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {resetCodeSending
+                      ? "发送中…"
+                      : resetCodeCooldown > 0
+                        ? `${resetCodeCooldown}s 后重发`
+                        : "获取验证码"}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label htmlFor="rossy-reset-password" className="font-medium text-ink-2">
+                    设置新密码
+                  </label>
+                  <span
+                    className={`inline-flex items-center gap-1 text-caption transition-colors ${
+                      resetNewPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
+                    }`}
+                  >
+                    {resetNewPassword.length >= 6 && <Check className="h-3 w-3" />}
+                    <span>{resetNewPassword.length >= 6 ? "已满足 6 位" : "至少 6 位"}</span>
+                  </span>
+                </div>
+                <div className="group relative flex items-center">
+                  <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                  <input
+                    id="rossy-reset-password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder="输入至少 6 位新密码"
+                    data-testid="reset-new-password"
+                    className={passwordInputCls}
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                    className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                data-testid="reset-submit"
+                className={primaryBtnCls}
+              >
+                {busy ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>正在重置密码…</span>
+                  </>
+                ) : (
+                  <>
+                    <span>确认重置密码</span>
+                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
       {/* Option A: Subtle Dashed Invite Ticket Banner below Login / Register */}
-      {tab !== "join" && (
+      {tab !== "join" && tab !== "reset" && (
         <button
           type="button"
           data-testid="auth-tab-join"

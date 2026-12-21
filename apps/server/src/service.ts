@@ -102,14 +102,24 @@ import {
 } from "../../../packages/mcp-server/src/tools.ts";
 import {
   generateInviteCode,
+  generateNumericOtpCode,
   generateUserSessionToken,
   hashPassword,
   hashPasswordAsync,
   hashSessionToken,
+  hashVerificationCode,
   normalizeEmail,
   verifyPassword,
   verifyPasswordAsync,
+  verifyVerificationCodeHash,
 } from "./auth.ts";
+import {
+  createTurnstileVerifier,
+  ResendEmailSender,
+  type EmailSender,
+  type EmailVerificationPurpose,
+  type TurnstileVerifier,
+} from "./email.ts";
 import { DEMO_DEFAULT_PASSWORD } from "./seed.ts";
 import type { RealtimeHub } from "./realtime.ts";
 import type {
@@ -234,6 +244,11 @@ export class RossyService {
   readonly authMode: "strict" | "demo";
   readonly bootstrapToken?: string;
   readonly publicSignupEnabled: boolean;
+  readonly emailVerificationEnabled: boolean;
+  readonly turnstileSiteKey?: string;
+  private readonly emailSender: EmailSender;
+  private readonly verifyTurnstile: TurnstileVerifier;
+  private readonly turnstileRequired: boolean;
   readonly maxTotalWorkspaces: number;
   readonly maxProjectsPerWorkspace: number;
   readonly maxNodesPerProject: number;
@@ -247,6 +262,11 @@ export class RossyService {
       authMode?: "strict" | "demo";
       bootstrapToken?: string;
       publicSignupEnabled?: boolean;
+      emailVerificationEnabled?: boolean;
+      emailSender?: EmailSender;
+      turnstileSiteKey?: string;
+      turnstileSecretKey?: string;
+      turnstileVerifier?: TurnstileVerifier;
       maxTotalWorkspaces?: number;
       maxProjectsPerWorkspace?: number;
       maxNodesPerProject?: number;
@@ -263,6 +283,31 @@ export class RossyService {
     this.publicSignupEnabled =
       options.publicSignupEnabled ??
       /^(1|true|yes|on)$/i.test(process.env.ROSSY_PUBLIC_SIGNUP ?? "");
+    this.emailSender = options.emailSender ?? new ResendEmailSender();
+    const explicitEmailVerify = process.env.ROSSY_EMAIL_VERIFICATION;
+    this.emailVerificationEnabled =
+      options.emailVerificationEnabled ??
+      (explicitEmailVerify !== undefined && explicitEmailVerify.trim() !== ""
+        ? /^(1|true|yes|on)$/i.test(explicitEmailVerify)
+        : this.emailSender.isConfigured());
+    const siteKey = (options.turnstileSiteKey ?? process.env.ROSSY_TURNSTILE_SITE_KEY ?? "").trim();
+    const secretKey = (
+      options.turnstileSecretKey ??
+      process.env.ROSSY_TURNSTILE_SECRET_KEY ??
+      ""
+    ).trim();
+    if (options.turnstileVerifier) {
+      this.turnstileSiteKey = siteKey || "test-turnstile-site-key";
+      this.verifyTurnstile = options.turnstileVerifier;
+      this.turnstileRequired = true;
+    } else if (siteKey && secretKey) {
+      this.turnstileSiteKey = siteKey;
+      this.verifyTurnstile = createTurnstileVerifier(secretKey);
+      this.turnstileRequired = true;
+    } else {
+      this.verifyTurnstile = async () => true;
+      this.turnstileRequired = false;
+    }
     const envNum = (key: string, fallback: number): number => {
       const v = Number(process.env[key]);
       return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
@@ -319,6 +364,8 @@ export class RossyService {
           createdAt: now.toISOString(),
         });
       }
+      const otpCutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000).toISOString();
+      this.store.purgeExpiredEmailCodes(otpCutoff);
     } catch {
       // ignore startup sweep issues on closed DBs
     }
@@ -5934,6 +5981,9 @@ export class RossyService {
     initialized: boolean;
     requiresBootstrapToken: boolean;
     publicSignupEnabled: boolean;
+    emailVerificationRequired: boolean;
+    passwordResetEnabled: boolean;
+    turnstileSiteKey?: string;
     workspace: Workspace | null;
     demoAccounts?: Array<{
       memberId: string;
@@ -5947,11 +5997,18 @@ export class RossyService {
     const workspace = this.publicSignupEnabled ? null : (this.store.listWorkspaces()[0] ?? null);
     const initialized = accounts.length > 0;
     const members = this.store.listMembers();
+    const emailConfigured = this.emailSender.isConfigured();
     return {
       authMode: this.authMode,
       initialized,
       requiresBootstrapToken: !initialized && !this.publicSignupEnabled && Boolean(this.bootstrapToken),
       publicSignupEnabled: this.publicSignupEnabled,
+      emailVerificationRequired:
+        this.publicSignupEnabled && this.emailVerificationEnabled && emailConfigured,
+      passwordResetEnabled: emailConfigured,
+      ...(this.turnstileRequired && this.turnstileSiteKey
+        ? { turnstileSiteKey: this.turnstileSiteKey }
+        : {}),
       workspace,
       ...(this.authMode === "demo"
         ? {
@@ -6137,6 +6194,8 @@ export class RossyService {
     initialProjectName?: string;
     seedStarterNodes?: boolean;
     deviceLabel?: string;
+    verificationCode?: string;
+    verifiedCodeId?: string;
     precomputedPasswordHash?: string;
   }): { user: AuthenticatedUser; sessionToken: string; project: Project } {
     if (!this.publicSignupEnabled) {
@@ -6169,6 +6228,10 @@ export class RossyService {
     if (this.store.getUserAccountByEmail(email)) {
       throw this.httpError("该邮箱已注册，请直接登录", 409);
     }
+    const requiresOtp = this.emailVerificationEnabled && this.emailSender.isConfigured();
+    const codeIdToConsume =
+      input.verifiedCodeId ??
+      (requiresOtp ? this.verifyEmailCodeOutsideTx(email, "register", input.verificationCode) : undefined);
     // Validate & hash password before opening the DB transaction
     const passwordHash =
       input.precomputedPasswordHash ?? this.hashPasswordOr400(input.password);
@@ -6183,6 +6246,12 @@ export class RossyService {
       }
       if (this.store.getUserAccountByEmail(email)) {
         throw this.httpError("该邮箱已注册，请直接登录", 409);
+      }
+      if (codeIdToConsume) {
+        const consumed = this.store.consumeEmailVerificationCode(codeIdToConsume, 5, now);
+        if (!consumed) {
+          throw this.httpError("邮箱验证码已失效或已被使用，请重新获取", 400);
+        }
       }
       const wsId = `ws_${randomUUID().slice(0, 8)}`;
       const baseSlug =
@@ -6337,6 +6406,9 @@ export class RossyService {
     initialProjectName?: string;
     seedStarterNodes?: boolean;
     deviceLabel?: string;
+    verificationCode?: string;
+    turnstileToken?: string;
+    remoteIp?: string;
   }): Promise<{ user: AuthenticatedUser; sessionToken: string; project: Project }> {
     if (!this.publicSignupEnabled) {
       throw this.httpError(
@@ -6368,8 +6440,223 @@ export class RossyService {
     if (this.store.getUserAccountByEmail(email)) {
       throw this.httpError("该邮箱已注册，请直接登录", 409);
     }
+    const requiresOtp = this.emailVerificationEnabled && this.emailSender.isConfigured();
+    let verifiedCodeId: string | undefined;
+    if (requiresOtp) {
+      verifiedCodeId = this.verifyEmailCodeOutsideTx(email, "register", input.verificationCode);
+    } else if (this.turnstileRequired) {
+      const ok = await this.verifyTurnstile(input.turnstileToken ?? "", input.remoteIp);
+      if (!ok) {
+        throw this.httpError("安全验证未通过，请重新完成人机校验后再试", 400);
+      }
+    }
     const precomputedPasswordHash = await this.hashPasswordAsyncOr400(input.password);
-    return this.registerPublicWorkspace({ ...input, precomputedPasswordHash });
+    return this.registerPublicWorkspace({
+      ...input,
+      ...(verifiedCodeId ? { verifiedCodeId } : {}),
+      precomputedPasswordHash,
+    });
+  }
+
+  /**
+   * Validates an email OTP outside a rolled-back transaction so failed attempts persist
+   * reliably in SQLite; the returned row id is then consumed atomically inside the write transaction.
+   */
+  private verifyEmailCodeOutsideTx(
+    email: string,
+    purpose: EmailVerificationPurpose,
+    rawCode?: string,
+  ): string {
+    const MAX_ATTEMPTS = 5;
+    const code = (rawCode ?? "").trim();
+    if (!/^\d{6}$/.test(code)) {
+      throw this.httpError("请输入 6 位数字邮箱验证码", 400);
+    }
+    const latest = this.store.getLatestUnusedEmailVerificationCode(email, purpose);
+    if (!latest || Date.parse(latest.expiresAt) <= Date.now()) {
+      throw this.httpError("邮箱验证码不存在或已过期，请重新获取", 400);
+    }
+    if (latest.attempts >= MAX_ATTEMPTS) {
+      throw this.httpError("验证码错误次数过多，已作废，请重新获取新验证码", 429);
+    }
+    if (!verifyVerificationCodeHash(email, purpose, code, latest.codeHash)) {
+      this.store.incrementEmailCodeAttempts(latest.id);
+      const remaining = Math.max(0, MAX_ATTEMPTS - (latest.attempts + 1));
+      throw this.httpError(
+        remaining > 0
+          ? `邮箱验证码不正确（还可重试 ${remaining} 次）`
+          : "验证码错误次数过多，已作废，请重新获取新验证码",
+        remaining > 0 ? 400 : 429,
+      );
+    }
+    return latest.id;
+  }
+
+  async sendEmailVerificationCode(input: {
+    email: string;
+    purpose: EmailVerificationPurpose;
+    turnstileToken?: string;
+    remoteIp?: string;
+  }): Promise<{
+    ok: true;
+    cooldownSeconds: number;
+    expiresInMinutes: number;
+    message: string;
+  }> {
+    const COOLDOWN_SECONDS = 60;
+    const DAILY_LIMIT = 5;
+    const EXPIRES_MINUTES = 10;
+
+    if (!this.emailSender.isConfigured()) {
+      throw this.httpError("当前服务器未启用邮件验证码服务，请联系管理员", 503);
+    }
+    if (input.purpose !== "register" && input.purpose !== "reset_password") {
+      throw this.httpError("不支持的验证码用途", 400);
+    }
+    const email = normalizeEmail(input.email);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+
+    if (this.turnstileRequired) {
+      const ok = await this.verifyTurnstile(input.turnstileToken ?? "", input.remoteIp);
+      if (!ok) {
+        throw this.httpError("安全验证未通过，请刷新验证后重试", 400);
+      }
+    }
+
+    if (input.purpose === "register") {
+      if (!this.publicSignupEnabled) {
+        throw this.httpError("当前服务器未开放公开注册", 403);
+      }
+      if (this.store.countWorkspaces() >= this.maxTotalWorkspaces) {
+        throw this.httpError("当前公测实例空间注册名额已达上限，请稍后再试", 503);
+      }
+      if (this.store.getUserAccountByEmail(email)) {
+        throw this.httpError("该邮箱已注册，请直接登录或点击忘记密码", 409);
+      }
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const latest = this.store.getLatestEmailVerificationCode(email, input.purpose);
+    if (latest) {
+      const elapsedSec = Math.floor((nowMs - Date.parse(latest.createdAt)) / 1000);
+      if (elapsedSec < COOLDOWN_SECONDS) {
+        const wait = Math.max(1, COOLDOWN_SECONDS - elapsedSec);
+        throw this.httpError(`发送过于频繁，请 ${wait} 秒后再试`, 429);
+      }
+    }
+    const since24h = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+    if (this.store.countEmailCodesSentSince(email, since24h) >= DAILY_LIMIT) {
+      throw this.httpError("该邮箱今日验证码发送次数已达上限，请明天再试", 429);
+    }
+
+    // Anti-enumeration for password reset: silently succeed without leaking whether an email exists.
+    if (input.purpose === "reset_password" && !this.store.getUserAccountByEmail(email)) {
+      return {
+        ok: true,
+        cooldownSeconds: COOLDOWN_SECONDS,
+        expiresInMinutes: EXPIRES_MINUTES,
+        message: "如果该邮箱已注册，6 位验证码已发送至你的收件箱",
+      };
+    }
+
+    const code = generateNumericOtpCode(6);
+    const rowId = `otp_${randomUUID().slice(0, 10)}`;
+    const expiresAt = new Date(nowMs + EXPIRES_MINUTES * 60 * 1000).toISOString();
+    this.store.invalidateUnusedEmailCodes(email, input.purpose, nowIso);
+    this.store.insertEmailVerificationCode({
+      id: rowId,
+      email,
+      purpose: input.purpose,
+      codeHash: hashVerificationCode(email, input.purpose, code),
+      attempts: 0,
+      expiresAt,
+      createdAt: nowIso,
+    });
+
+    const sent = await this.emailSender.sendVerificationCode({
+      to: email,
+      code,
+      purpose: input.purpose,
+      expiresInMinutes: EXPIRES_MINUTES,
+      publicUrl: this.publicBaseUrlHint || process.env.ROSSY_PUBLIC_URL || "https://getrossy.me",
+    });
+    if (!sent.ok) {
+      this.store.invalidateUnusedEmailCodes(email, input.purpose, new Date().toISOString());
+      throw this.httpError(
+        `验证码邮件发送失败，请稍后重试${sent.error ? `（${sent.error}）` : ""}`,
+        502,
+      );
+    }
+
+    return {
+      ok: true,
+      cooldownSeconds: COOLDOWN_SECONDS,
+      expiresInMinutes: EXPIRES_MINUTES,
+      message:
+        input.purpose === "reset_password"
+          ? "如果该邮箱已注册，6 位验证码已发送至你的收件箱"
+          : "6 位验证码已发送至你的邮箱，10 分钟内有效",
+    };
+  }
+
+  async resetPasswordWithCodeAsync(input: {
+    email: string;
+    code: string;
+    newPassword: string;
+  }): Promise<{ ok: true; revokedSessions: number }> {
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes("@")) {
+      throw this.httpError("请填写有效的邮箱地址", 400);
+    }
+    const newPasswordHash = await this.hashPasswordAsyncOr400(input.newPassword);
+    const codeId = this.verifyEmailCodeOutsideTx(email, "reset_password", input.code);
+    const account = this.store.getUserAccountByEmail(email);
+    if (!account) {
+      throw this.httpError("邮箱验证码不存在或已过期，请重新获取", 400);
+    }
+    const now = new Date().toISOString();
+    const revokedSessions = this.store.transaction(() => {
+      const consumed = this.store.consumeEmailVerificationCode(codeId, 5, now);
+      if (!consumed) {
+        throw this.httpError("邮箱验证码已失效或已被使用，请重新获取", 400);
+      }
+      this.store.updateUserAccountPassword(account.memberId, newPasswordHash, now);
+      return this.store.revokeAllUserSessionsForMember(account.memberId, now);
+    });
+    return { ok: true, revokedSessions };
+  }
+
+  async changePasswordAsync(input: {
+    memberId: string;
+    currentSessionId?: string;
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ ok: true; revokedOtherSessions: number }> {
+    const account = this.store.getUserAccountByMemberId(input.memberId);
+    if (!account) {
+      throw this.httpError("账号不存在", 404);
+    }
+    const valid = await verifyPasswordAsync(input.currentPassword, account.passwordHash);
+    if (!valid) {
+      throw this.httpError("当前密码不正确", 401);
+    }
+    if (input.currentPassword.trim() === input.newPassword.trim()) {
+      throw this.httpError("新密码不能与当前密码相同", 400);
+    }
+    const newPasswordHash = await this.hashPasswordAsyncOr400(input.newPassword);
+    const now = new Date().toISOString();
+    const revokedOtherSessions = this.store.transaction(() => {
+      this.store.updateUserAccountPassword(account.memberId, newPasswordHash, now);
+      return this.store.revokeAllUserSessionsForMember(
+        account.memberId,
+        now,
+        input.currentSessionId,
+      );
+    });
+    return { ok: true, revokedOtherSessions };
   }
 
   loginWithPassword(input: {

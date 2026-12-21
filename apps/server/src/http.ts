@@ -437,6 +437,10 @@ export function createRossyHttpServer(
     maxAttempts: options.disableRateLimit ? 10000 : 10,
     windowMs: 60 * 60 * 1000,
   });
+  const emailCodeRateLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: options.disableRateLimit ? 10000 : 8,
+    windowMs: 60 * 60 * 1000,
+  });
 
   return createServer(async (req, res) => {
     setCors(req, res);
@@ -617,6 +621,33 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "POST" && path === "/api/v1/auth/send-code") {
+        emailCodeRateLimiter.checkAndRecord(`send-code:${remoteIp}`);
+        const body = await readJsonBody(req);
+        const result = await service.sendEmailVerificationCode({
+          email: String(body.email ?? ""),
+          purpose: String(body.purpose ?? "") as "register" | "reset_password",
+          ...(typeof body.turnstileToken === "string"
+            ? { turnstileToken: body.turnstileToken }
+            : {}),
+          remoteIp,
+        });
+        reply(200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/auth/reset-password") {
+        authRateLimiter.checkAndRecord(`reset-password:${remoteIp}`);
+        const body = await readJsonBody(req);
+        const result = await service.resetPasswordWithCodeAsync({
+          email: String(body.email ?? ""),
+          code: String(body.code ?? ""),
+          newPassword: String(body.newPassword ?? ""),
+        });
+        reply(200, result);
+        return;
+      }
+
       if (method === "POST" && path === "/api/v1/auth/register") {
         signupRateLimiter.checkAndRecord(`register:${remoteIp}`);
         const body = await readJsonBody(req);
@@ -635,6 +666,13 @@ export function createRossyHttpServer(
             ? { seedStarterNodes: body.seedStarterNodes }
             : {}),
           ...(typeof body.deviceLabel === "string" ? { deviceLabel: body.deviceLabel } : {}),
+          ...(typeof body.verificationCode === "string"
+            ? { verificationCode: body.verificationCode }
+            : {}),
+          ...(typeof body.turnstileToken === "string"
+            ? { turnstileToken: body.turnstileToken }
+            : {}),
+          remoteIp,
         });
         reply(201, result);
         return;
@@ -696,6 +734,20 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service);
         service.logoutSession(auth.sessionId);
         reply(200, { ok: true });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/auth/change-password") {
+        const auth = resolveAuth(req, service);
+        authRateLimiter.checkAndRecord(`change-password:${remoteIp}:${auth.memberId}`);
+        const body = await readJsonBody(req);
+        const result = await service.changePasswordAsync({
+          memberId: auth.memberId,
+          ...(auth.sessionId ? { currentSessionId: auth.sessionId } : {}),
+          currentPassword: String(body.currentPassword ?? ""),
+          newPassword: String(body.newPassword ?? ""),
+        });
+        reply(200, result);
         return;
       }
 

@@ -101,6 +101,17 @@ export interface StoredUserAccount {
   updatedAt: string;
 }
 
+export interface StoredEmailVerificationCode {
+  id: string;
+  email: string;
+  purpose: "register" | "reset_password";
+  codeHash: string;
+  attempts: number;
+  expiresAt: string;
+  usedAt?: string;
+  createdAt: string;
+}
+
 export interface StoredUserSession {
   id: string;
   memberId: string;
@@ -584,6 +595,20 @@ export class RossyStore {
 
       CREATE INDEX IF NOT EXISTS idx_project_chat_bots_project
         ON project_chat_bots (project_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS email_verification_codes (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_codes_lookup
+        ON email_verification_codes (email, purpose, created_at DESC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -995,6 +1020,139 @@ export class RossyStore {
     this.db
       .prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ?")
       .run(nowIso, sessionId);
+  }
+
+  revokeAllUserSessionsForMember(
+    memberId: string,
+    nowIso: string,
+    exceptSessionId?: string,
+  ): number {
+    if (exceptSessionId) {
+      const res = this.db
+        .prepare(
+          "UPDATE user_sessions SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL AND id != ?",
+        )
+        .run(nowIso, memberId, exceptSessionId);
+      return Number(res.changes ?? 0);
+    }
+    const res = this.db
+      .prepare("UPDATE user_sessions SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL")
+      .run(nowIso, memberId);
+    return Number(res.changes ?? 0);
+  }
+
+  updateUserAccountPassword(memberId: string, passwordHash: string, updatedAt: string): void {
+    this.db
+      .prepare("UPDATE user_accounts SET password_hash = ?, updated_at = ? WHERE member_id = ?")
+      .run(passwordHash, updatedAt, memberId);
+  }
+
+  private mapEmailVerificationCode(r: Record<string, unknown>): StoredEmailVerificationCode {
+    return {
+      id: String(r.id),
+      email: String(r.email),
+      purpose: String(r.purpose) as "register" | "reset_password",
+      codeHash: String(r.code_hash),
+      attempts: Number(r.attempts ?? 0),
+      expiresAt: String(r.expires_at),
+      ...(r.used_at ? { usedAt: String(r.used_at) } : {}),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  insertEmailVerificationCode(row: StoredEmailVerificationCode): void {
+    this.db
+      .prepare(
+        `INSERT INTO email_verification_codes (
+           id, email, purpose, code_hash, attempts, expires_at, used_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.email.trim().toLowerCase(),
+        row.purpose,
+        row.codeHash,
+        row.attempts,
+        row.expiresAt,
+        row.usedAt ?? null,
+        row.createdAt,
+      );
+  }
+
+  getLatestEmailVerificationCode(
+    email: string,
+    purpose: "register" | "reset_password",
+  ): StoredEmailVerificationCode | undefined {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM email_verification_codes
+         WHERE lower(email) = lower(?) AND purpose = ?
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(email.trim(), purpose) as Record<string, unknown> | undefined;
+    return r ? this.mapEmailVerificationCode(r) : undefined;
+  }
+
+  getLatestUnusedEmailVerificationCode(
+    email: string,
+    purpose: "register" | "reset_password",
+  ): StoredEmailVerificationCode | undefined {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM email_verification_codes
+         WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(email.trim(), purpose) as Record<string, unknown> | undefined;
+    return r ? this.mapEmailVerificationCode(r) : undefined;
+  }
+
+  countEmailCodesSentSince(email: string, sinceIso: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM email_verification_codes
+         WHERE lower(email) = lower(?) AND created_at >= ?`,
+      )
+      .get(email.trim(), sinceIso) as Record<string, unknown>;
+    return Number(r.cnt ?? 0);
+  }
+
+  invalidateUnusedEmailCodes(
+    email: string,
+    purpose: "register" | "reset_password",
+    nowIso: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE email_verification_codes
+         SET used_at = ?
+         WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL`,
+      )
+      .run(nowIso, email.trim(), purpose);
+  }
+
+  incrementEmailCodeAttempts(id: string): void {
+    this.db
+      .prepare("UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?")
+      .run(id);
+  }
+
+  consumeEmailVerificationCode(id: string, maxAttempts: number, nowIso: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE email_verification_codes
+         SET used_at = ?
+         WHERE id = ? AND used_at IS NULL AND attempts < ? AND expires_at > ?`,
+      )
+      .run(nowIso, id, maxAttempts, nowIso);
+    return Number(res.changes ?? 0) === 1;
+  }
+
+  purgeExpiredEmailCodes(cutoffIso: string): number {
+    const res = this.db
+      .prepare("DELETE FROM email_verification_codes WHERE created_at < ?")
+      .run(cutoffIso);
+    return Number(res.changes ?? 0);
   }
 
   countActiveSessionsForMember(memberId: string): number {

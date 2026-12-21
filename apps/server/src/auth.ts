@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
 const SCRYPT_KEYLEN = 64;
 
@@ -64,6 +64,29 @@ export async function verifyPasswordAsync(
 
 export function hashSessionToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("hex");
+}
+
+export function generateNumericOtpCode(digits = 6): string {
+  const max = 10 ** digits;
+  return randomInt(0, max).toString().padStart(digits, "0");
+}
+
+export function hashVerificationCode(email: string, purpose: string, code: string): string {
+  return createHash("sha256")
+    .update(`rossy-otp-v1:${normalizeEmail(email)}:${purpose}:${code.trim()}`)
+    .digest("hex");
+}
+
+export function verifyVerificationCodeHash(
+  email: string,
+  purpose: string,
+  code: string,
+  expectedHash: string,
+): boolean {
+  const actual = Buffer.from(hashVerificationCode(email, purpose, code), "hex");
+  const expected = Buffer.from(expectedHash, "hex");
+  if (actual.length === 0 || actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
 }
 
 export function generateUserSessionToken(): { rawToken: string; tokenHash: string } {

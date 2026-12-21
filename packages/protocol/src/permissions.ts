@@ -112,6 +112,9 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/auth/register" ||
     path === "/api/v1/auth/login" ||
     path === "/api/v1/auth/join" ||
+    path === "/api/v1/auth/send-code" ||
+    path === "/api/v1/auth/reset-password" ||
+    path === "/api/v1/auth/change-password" ||
     path === "/api/v1/auth/profile" ||
     /^\/api\/v1\/drafts\/[^/]+\/decision$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/governance$/.test(path) ||
