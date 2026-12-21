@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Sparkles,
   Terminal,
+  User,
   X,
   Zap,
 } from "lucide-react";
@@ -745,6 +746,7 @@ export function AgentConnectModal({
   activeProfile,
   onClose,
   onSkipWelcome,
+  onDisplayNameUpdated,
   onRefresh,
   onToast,
   onRunSimulation,
@@ -757,12 +759,38 @@ export function AgentConnectModal({
   activeProfile: SavedAccountProfile;
   onClose: () => void;
   onSkipWelcome?: () => void;
+  onDisplayNameUpdated?: (displayName: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
   onRunSimulation?: () => void;
   onOpenFullSettings: () => void;
   simBusy?: boolean;
 }) {
+  const [nameDraft, setNameDraft] = useState(activeProfile.displayName);
+  const [savingName, setSavingName] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setNameDraft(activeProfile.displayName);
+    }
+  }, [open, activeProfile.displayName]);
+
+  const trimmedDraft = nameDraft.trim();
+  const isNameDirty = Boolean(trimmedDraft && trimmedDraft !== activeProfile.displayName);
+
+  async function handleSaveWelcomeName() {
+    if (!trimmedDraft || trimmedDraft === activeProfile.displayName) return;
+    setSavingName(true);
+    try {
+      await rossyApi.updateMyProfile({ displayName: trimmedDraft });
+      onDisplayNameUpdated?.(trimmedDraft);
+      onToast(`显示昵称已更新为 ${trimmedDraft}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingName(false);
+    }
+  }
   const isAnyAgentActive = Boolean(
     snapshot?.agents.some(
       (a) =>
@@ -834,7 +862,43 @@ export function AgentConnectModal({
         </div>
 
         {/* Focused 3-step Body */}
-        <div className="overflow-y-auto px-6 py-5">
+        <div className="space-y-4 overflow-y-auto px-6 py-5">
+          {welcomeMode && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveWelcomeName();
+              }}
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-rule bg-paper px-3.5 py-2.5 text-caption"
+            >
+              <label
+                htmlFor="rossy-welcome-display-name"
+                className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink-2"
+              >
+                <User className="h-3.5 w-3.5 text-ink-3" />
+                <span>怎么称呼你？</span>
+              </label>
+              <div className="flex min-w-[200px] flex-1 items-center gap-2">
+                <input
+                  id="rossy-welcome-display-name"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={48}
+                  placeholder="例如：林晨（可稍后在设置中修改）"
+                  className="h-8 flex-1 rounded-btn border border-rule-strong bg-surface px-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+                />
+                {isNameDirty && (
+                  <button
+                    type="submit"
+                    disabled={savingName}
+                    className="h-8 shrink-0 rounded-btn bg-ink px-3 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                  >
+                    {savingName ? "保存中…" : "保存"}
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
           <AgentConnectFlow
             snapshot={snapshot}
             activeProfile={activeProfile}

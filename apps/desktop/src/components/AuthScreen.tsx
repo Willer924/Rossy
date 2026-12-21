@@ -17,7 +17,6 @@ import {
   Mail,
   Moon,
   Server,
-  SlidersHorizontal,
   Sparkles,
   Sun,
   Ticket,
@@ -121,16 +120,12 @@ export function AuthScreen({
   const [email, setEmail] = useState(prefillEmail);
   const [password, setPassword] = useState("");
 
-  // Public self-registration form (isolated workspace per signup)
-  const [regName, setRegName] = useState("");
+  // Public self-registration form (minimal: email + OTP + password; display name editable after login)
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regCode, setRegCode] = useState("");
   const [regCodeSending, setRegCodeSending] = useState(false);
   const [regCodeCooldown, setRegCodeCooldown] = useState(0);
-  const [regWsName, setRegWsName] = useState("");
-  const [regStarterNodes, setRegStarterNodes] = useState(true);
-  const [showRegOptions, setShowRegOptions] = useState(false);
 
   // Reset password via email OTP form
   const [resetEmail, setResetEmail] = useState("");
@@ -509,8 +504,8 @@ export function AuthScreen({
 
   async function handleRegister() {
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
-    if (!regName.trim() || !regEmail.trim() || !regPassword) {
-      setError("请填写昵称、邮箱和密码");
+    if (!regEmail.trim() || !regPassword) {
+      setError("请填写邮箱和密码");
       return;
     }
     if (status?.emailVerificationRequired && !/^\d{6}$/.test(regCode.trim())) {
@@ -526,11 +521,9 @@ export function AuthScreen({
     setNotice(null);
     try {
       const res = await rossyApi.registerWorkspace(cleanUrl, {
-        displayName: regName.trim(),
         email: regEmail.trim(),
         password: regPassword,
-        ...(regWsName.trim() ? { workspaceName: regWsName.trim() } : {}),
-        seedStarterNodes: regStarterNodes,
+        seedStarterNodes: true,
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
         ...(status?.emailVerificationRequired ? { verificationCode: regCode.trim() } : {}),
         ...(!status?.emailVerificationRequired && turnstileToken ? { turnstileToken } : {}),
@@ -641,7 +634,7 @@ export function AuthScreen({
       ) : (
         /* Primary Login / Register Header + Minimalist Underline Tabs */
         <>
-          <div className="mb-5">
+          <div className="mb-4">
             <h2 className="text-display font-semibold tracking-tight text-ink">
               {mode === "modal"
                 ? "添加或切换账号"
@@ -655,7 +648,7 @@ export function AuthScreen({
               {mode === "modal"
                 ? "登录后保存在本机，可在左下角随时切换多个空间"
                 : tab === "register"
-                  ? "填 3 项即可开启专属画布，数据与其他团队严格隔离"
+                  ? "邮箱即可开启专属画布，昵称与空间名可在登录后随时设置"
                   : tab === "bootstrap"
                     ? "你将成为该私有部署工作空间的管理员"
                     : status?.publicSignupEnabled
@@ -667,7 +660,7 @@ export function AuthScreen({
           {primaryTabs.length > 1 && (
             <div
               role="tablist"
-              className="mb-5 flex items-center gap-6 border-b border-rule"
+              className="mb-4 flex items-center gap-6 border-b border-rule"
             >
               {primaryTabs.map((item) => {
                 const active = tab === item.id;
@@ -881,34 +874,15 @@ export function AuthScreen({
         </form>
       )}
 
-      {/* TAB 2: Public Self-Registration (Calm 3-field single column + collapsible preferences) */}
+      {/* TAB 2: Public Self-Registration (Ultra-compact so CTA always stays above the fold on 13" laptops) */}
       {tab === "register" && status?.publicSignupEnabled && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
             void handleRegister();
           }}
-          className="rossy-fade-up space-y-3.5 text-caption"
+          className="rossy-fade-up space-y-3 text-caption"
         >
-          <div>
-            <label htmlFor="rossy-reg-name" className="mb-1.5 block font-medium text-ink-2">
-              你的名字
-            </label>
-            <div className="group relative flex items-center">
-              <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                id="rossy-reg-name"
-                required
-                autoFocus={mode === "fullscreen"}
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                placeholder="例如：林晨"
-                data-testid="reg-display-name"
-                className={fieldInputCls}
-              />
-            </div>
-          </div>
-
           <div>
             <label htmlFor="rossy-reg-email" className="mb-1.5 block font-medium text-ink-2">
               工作邮箱
@@ -920,6 +894,7 @@ export function AuthScreen({
                 type="email"
                 autoComplete="email"
                 required
+                autoFocus={mode === "fullscreen"}
                 value={regEmail}
                 onChange={(e) => setRegEmail(e.target.value)}
                 placeholder="you@yourteam.com"
@@ -928,6 +903,16 @@ export function AuthScreen({
               />
             </div>
           </div>
+
+          {status.turnstileSiteKey && (
+            <TurnstileWidget
+              siteKey={status.turnstileSiteKey}
+              theme={resolvedTheme}
+              serverUrl={serverUrl}
+              resetNonce={turnstileResetNonce}
+              onToken={setTurnstileToken}
+            />
+          )}
 
           {status.emailVerificationRequired && (
             <div>
@@ -948,7 +933,7 @@ export function AuthScreen({
                     onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     placeholder="输入 6 位数字验证码"
                     data-testid="reg-verification-code"
-                    className={`${fieldInputCls} font-mono tracking-widest`}
+                    className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                   />
                 </div>
                 <button
@@ -966,16 +951,6 @@ export function AuthScreen({
                 </button>
               </div>
             </div>
-          )}
-
-          {status.turnstileSiteKey && (
-            <TurnstileWidget
-              siteKey={status.turnstileSiteKey}
-              theme={resolvedTheme}
-              serverUrl={serverUrl}
-              resetNonce={turnstileResetNonce}
-              onToken={setTurnstileToken}
-            />
           )}
 
           <div>
@@ -1016,79 +991,6 @@ export function AuthScreen({
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-          </div>
-
-          {/* Collapsible Space Initial Preferences (keeps default registration ultra-light) */}
-          <div className="rounded-btn border border-rule bg-paper/70">
-            <button
-              type="button"
-              onClick={() => setShowRegOptions((v) => !v)}
-              aria-expanded={showRegOptions}
-              className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-sunken/70"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-                <span className="truncate text-caption text-ink-2">
-                  <span className="font-medium text-ink">空间初始设置</span>
-                  <span className="mx-1.5 text-ink-3">·</span>
-                  <span className="text-ink-3">
-                    {regWsName.trim() || "按昵称命名"} ·{" "}
-                    {regStarterNodes ? "含 3 个示例节点" : "空白画布"}
-                  </span>
-                </span>
-              </div>
-              <ChevronDown
-                className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${
-                  showRegOptions ? "rotate-180" : ""
-                }`}
-              />
-            </button>
-
-            {showRegOptions && (
-              <div className="space-y-3 border-t border-rule px-3 py-3">
-                <div>
-                  <label
-                    htmlFor="rossy-reg-wsname"
-                    className="mb-1.5 block font-medium text-ink-2"
-                  >
-                    工作空间名称（可选）
-                  </label>
-                  <input
-                    id="rossy-reg-wsname"
-                    value={regWsName}
-                    onChange={(e) => setRegWsName(e.target.value)}
-                    placeholder="留空按你的名字自动命名"
-                    data-testid="reg-workspace-name"
-                    className={plainInputCls}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-medium text-ink">预置 3 个双轨入门示例节点</div>
-                    <div className="text-caption text-ink-3">
-                      方便首次上手体验，进工作台后可随时删除
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={regStarterNodes}
-                    aria-label="预置 3 个双轨入门示例节点"
-                    onClick={() => setRegStarterNodes((v) => !v)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      regStarterNodes ? "bg-ink" : "bg-rule-strong"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 rounded-full bg-surface shadow-card transition-transform ${
-                        regStarterNodes ? "translate-x-[18px]" : "translate-x-[3px]"
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           <button
@@ -1594,7 +1496,7 @@ export function AuthScreen({
                       }
                       placeholder="输入 6 位数字验证码"
                       data-testid="reset-code"
-                      className={`${fieldInputCls} font-mono tracking-widest`}
+                      className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                     />
                   </div>
                   <button
@@ -2030,7 +1932,7 @@ export function AuthScreen({
       </aside>
 
       {/* Right Column: Clean Breathing Auth Form */}
-      <main className="flex flex-col justify-between bg-surface px-6 py-6 sm:px-10 sm:py-8">
+      <main className="flex flex-col justify-between bg-surface px-6 py-4 sm:px-10 sm:py-5">
         {/* Top Utility Row (Mobile logo + Desktop Releases / GitHub / Theme Toggle) */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 lg:invisible">
@@ -2080,7 +1982,7 @@ export function AuthScreen({
         </div>
 
         {/* Centered Form */}
-        <div className="mx-auto my-4 w-full max-w-[404px]">{authFormPanel}</div>
+        <div className="mx-auto my-2 w-full max-w-[404px]">{authFormPanel}</div>
 
         {/* Subtle Bottom Hint */}
         <div className="text-center text-caption text-ink-3">

@@ -187,7 +187,7 @@ export const rossyApi = {
     input: {
       workspaceName?: string;
       workspaceDescription?: string;
-      displayName: string;
+      displayName?: string;
       email: string;
       password: string;
       initialProjectName?: string;

@@ -42,6 +42,7 @@ import {
   removeSavedProfile,
   saveDeviceSettings,
   setActiveProfileId,
+  updateProfileMemberMetadata,
 } from "./authStorage";
 import { AuthScreen } from "./components/AuthScreen";
 import { GraphChangeSetReviewPanel } from "./components/GraphChangeSetReviewPanel";
@@ -1489,6 +1490,115 @@ export function App() {
     return Math.round(sum / snapshot.nodes.length);
   }, [snapshot]);
 
+  const activeWorkspaceId = activeProfile?.workspaceId ?? "default";
+  const onboardingDismissed = useMemo(() => {
+    if (onboardingDismissedMap[activeWorkspaceId] !== undefined) {
+      return onboardingDismissedMap[activeWorkspaceId]!;
+    }
+    try {
+      return localStorage.getItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`) === "1";
+    } catch {
+      return false;
+    }
+  }, [activeWorkspaceId, onboardingDismissedMap]);
+
+  const handleDismissOnboarding = useCallback(() => {
+    setOnboardingDismissedMap((prev) => ({ ...prev, [activeWorkspaceId]: true }));
+    try {
+      localStorage.setItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeWorkspaceId]);
+
+  const welcomeSeenStorageKey =
+    activeProfile && isProfileSessionValid(activeProfile)
+      ? `rossy_ai_welcome_seen::${activeProfile.serverUrl}::${activeProfile.memberId}`
+      : null;
+
+  const markWelcomeSeen = useCallback(() => {
+    if (!welcomeSeenStorageKey) return;
+    try {
+      localStorage.setItem(welcomeSeenStorageKey, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [welcomeSeenStorageKey]);
+
+  // Spotlight first-run welcome modal: automatically invite brand-new users (who have no live AI yet)
+  // to connect their personal AI before exploring the rest of the workspace.
+  useEffect(() => {
+    if (!activeProfile || !isProfileSessionValid(activeProfile) || !snapshot || !welcomeSeenStorageKey) {
+      return;
+    }
+    const hasLiveAgent = snapshot.agents.some(
+      (a) =>
+        a.ownerMemberId === activeProfile.memberId &&
+        !a.revokedAt &&
+        Boolean(a.lastHeartbeatAt),
+    );
+    if (hasLiveAgent) {
+      markWelcomeSeen();
+      welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
+      return;
+    }
+    if (welcomeCheckedProfileKeyRef.current === welcomeSeenStorageKey) return;
+    if (settingsSection || showAddAccountModal) return;
+    welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
+    try {
+      if (localStorage.getItem(welcomeSeenStorageKey) === "1") return;
+    } catch {
+      // ignore storage errors
+    }
+    setAgentConnectWelcomeMode(true);
+    setShowAgentConnectModal(true);
+  }, [
+    activeProfile,
+    snapshot,
+    welcomeSeenStorageKey,
+    settingsSection,
+    showAddAccountModal,
+    markWelcomeSeen,
+  ]);
+
+  const handleRunSimulation = useCallback(async () => {
+    if (!activeProjectId || simBusy) return;
+    setSimBusy(true);
+    try {
+      const res = await rossyApi.simulateTeammateHandoff(activeProjectId);
+      setActiveTab("workflow");
+      setWorkflowViewMode("map");
+      setInspectorCollapsed(false);
+      refreshWorkspace();
+      setSelectedNodeId(res.downstreamNodeId);
+      showToast(
+        "已生成模拟队友交接与 AI 待确认节点：可在右侧同意推送文档，或直接在画布点击确认新建节点",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSimBusy(false);
+    }
+  }, [activeProjectId, refreshWorkspace, showToast, simBusy]);
+
+  const handleClearSimulation = useCallback(async () => {
+    if (!activeProjectId || simBusy) return;
+    setSimBusy(true);
+    try {
+      const res = await rossyApi.clearSimulatedTeammateHandoff(activeProjectId);
+      if (selectedNodeId && res.removedNodeIds.includes(selectedNodeId)) {
+        setSelectedNodeId(null);
+      }
+      setReviewingChangeSetId(null);
+      refreshWorkspace();
+      showToast("已清理全部单人演练数据");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSimBusy(false);
+    }
+  }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy]);
+
   // Require a valid authenticated session whenever no profile exists or the active session has expired
   if (!activeProfile || !isProfileSessionValid(activeProfile)) {
     const otherValidProfiles = savedProfiles.filter((p) => isProfileSessionValid(p));
@@ -1600,112 +1710,6 @@ export function App() {
     (filter.timeRange !== "all" ? 1 : 0) +
     (filter.track !== "all" ? 1 : 0) +
     (filter.groupId === "__ungrouped__" ? 1 : 0);
-
-  const activeWorkspaceId = activeProfile?.workspaceId ?? "default";
-  const onboardingDismissed = useMemo(() => {
-    if (onboardingDismissedMap[activeWorkspaceId] !== undefined) {
-      return onboardingDismissedMap[activeWorkspaceId]!;
-    }
-    try {
-      return localStorage.getItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`) === "1";
-    } catch {
-      return false;
-    }
-  }, [activeWorkspaceId, onboardingDismissedMap]);
-
-  const handleDismissOnboarding = useCallback(() => {
-    setOnboardingDismissedMap((prev) => ({ ...prev, [activeWorkspaceId]: true }));
-    try {
-      localStorage.setItem(`rossy.onboarding.dismissed.${activeWorkspaceId}`, "1");
-    } catch {
-      // ignore storage errors
-    }
-  }, [activeWorkspaceId]);
-
-  const welcomeSeenStorageKey = activeProfile
-    ? `rossy_ai_welcome_seen::${activeProfile.serverUrl}::${activeProfile.memberId}`
-    : null;
-
-  const markWelcomeSeen = useCallback(() => {
-    if (!welcomeSeenStorageKey) return;
-    try {
-      localStorage.setItem(welcomeSeenStorageKey, "1");
-    } catch {
-      // ignore storage errors
-    }
-  }, [welcomeSeenStorageKey]);
-
-  // Spotlight first-run welcome modal: automatically invite brand-new users (who have no live AI yet)
-  // to connect their personal AI before exploring the rest of the workspace.
-  useEffect(() => {
-    if (!activeProfile || !snapshot || !welcomeSeenStorageKey) return;
-    const hasLiveAgent = snapshot.agents.some(
-      (a) =>
-        a.ownerMemberId === activeProfile.memberId &&
-        !a.revokedAt &&
-        Boolean(a.lastHeartbeatAt),
-    );
-    if (hasLiveAgent) {
-      markWelcomeSeen();
-      welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
-      return;
-    }
-    if (welcomeCheckedProfileKeyRef.current === welcomeSeenStorageKey) return;
-    if (settingsSection || showAddAccountModal) return;
-    welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
-    try {
-      if (localStorage.getItem(welcomeSeenStorageKey) === "1") return;
-    } catch {
-      // ignore storage errors
-    }
-    setAgentConnectWelcomeMode(true);
-    setShowAgentConnectModal(true);
-  }, [
-    activeProfile,
-    snapshot,
-    welcomeSeenStorageKey,
-    settingsSection,
-    showAddAccountModal,
-    markWelcomeSeen,
-  ]);
-
-  const handleRunSimulation = useCallback(async () => {
-    if (!activeProjectId || simBusy) return;
-    setSimBusy(true);
-    try {
-      const res = await rossyApi.simulateTeammateHandoff(activeProjectId);
-      setActiveTab("workflow");
-      setWorkflowViewMode("map");
-      setInspectorCollapsed(false);
-      refreshWorkspace();
-      setSelectedNodeId(res.downstreamNodeId);
-      showToast(
-        "已生成模拟队友交接与 AI 待确认节点：可在右侧同意推送文档，或直接在画布点击确认新建节点",
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSimBusy(false);
-    }
-  }, [activeProjectId, refreshWorkspace, showToast, simBusy]);
-
-  const handleClearSimulation = useCallback(async () => {
-    if (!activeProjectId || simBusy) return;
-    setSimBusy(true);
-    try {
-      const res = await rossyApi.clearSimulatedTeammateHandoff(activeProjectId);
-      if (selectedNodeId && res.removedNodeIds.includes(selectedNodeId)) {
-        setSelectedNodeId(null);
-      }
-      setReviewingChangeSetId(null);
-      refreshWorkspace();
-      showToast("已清理全部单人演练数据");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSimBusy(false);
-    }
-  }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy]);
 
   // Visible active filter chips (zero hidden filter state!)
   const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
@@ -3073,6 +3077,12 @@ export function App() {
           setAgentConnectWelcomeMode(false);
         }}
         onSkipWelcome={markWelcomeSeen}
+        onDisplayNameUpdated={(nextName) => {
+          updateProfileMemberMetadata(activeProfile.id, { displayName: nextName });
+          setSavedProfiles(listSavedProfiles());
+          setActiveProfile((prev) => (prev ? { ...prev, displayName: nextName } : prev));
+          refreshWorkspace();
+        }}
         onRefresh={refreshWorkspace}
         onToast={showToast}
         onRunSimulation={() => void handleRunSimulation()}

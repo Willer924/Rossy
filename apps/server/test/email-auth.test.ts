@@ -188,12 +188,11 @@ test("Email OTP signup, cooldown, 5-attempt lockout, Turnstile guard, password r
     assert.equal(send2.status, 200);
     const freshRegisterCode = mailer.sent[1]!.code;
 
-    // 6. Register succeeds with fresh OTP, and code cannot be reused
+    // 6. Register succeeds with fresh OTP (even without explicit displayName -> defaults cleanly from email)
     const regOk = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        displayName: "林晨",
         email: "linchen@example.com",
         password: "oldpassword123",
         verificationCode: freshRegisterCode,
@@ -201,7 +200,11 @@ test("Email OTP signup, cooldown, 5-attempt lockout, Turnstile guard, password r
       }),
     });
     assert.equal(regOk.status, 201);
-    const regBody = (await regOk.json()) as { sessionToken: string };
+    const regBody = (await regOk.json()) as {
+      sessionToken: string;
+      user: { member: { displayName: string } };
+    };
+    assert.equal(regBody.user.member.displayName, "linchen");
     const session1 = regBody.sessionToken;
 
     // Create a second active session (e.g. another device)

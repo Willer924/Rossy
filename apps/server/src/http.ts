@@ -656,7 +656,9 @@ export function createRossyHttpServer(
           ...(typeof body.workspaceDescription === "string"
             ? { workspaceDescription: body.workspaceDescription }
             : {}),
-          displayName: String(body.displayName ?? ""),
+          ...(typeof body.displayName === "string" && body.displayName.trim()
+            ? { displayName: body.displayName }
+            : {}),
           email: String(body.email ?? ""),
           password: String(body.password ?? ""),
           ...(typeof body.initialProjectName === "string"

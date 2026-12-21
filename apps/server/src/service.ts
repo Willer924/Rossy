@@ -6185,10 +6185,16 @@ export class RossyService {
    * Atomically creates an isolated Workspace, an admin Member + UserAccount, an initial project
    * with an optional 3-node dual-track starter workflow, and issues a live session token.
    */
+  private deriveDefaultDisplayName(email: string): string {
+    const local = normalizeEmail(email).split("@")[0] ?? "";
+    const cleaned = local.replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "").slice(0, 24);
+    return cleaned || "新成员";
+  }
+
   registerPublicWorkspace(input: {
     workspaceName?: string;
     workspaceDescription?: string;
-    displayName: string;
+    displayName?: string;
     email: string;
     password: string;
     initialProjectName?: string;
@@ -6214,10 +6220,7 @@ export class RossyService {
     if (!email || !email.includes("@")) {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
-    const displayName = input.displayName.trim();
-    if (!displayName) {
-      throw this.httpError("请填写你的显示昵称", 400);
-    }
+    const displayName = (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email);
     if (displayName.length > 48) {
       throw this.httpError("昵称长度不能超过 48 个字符", 400);
     }
@@ -6400,7 +6403,7 @@ export class RossyService {
   async registerPublicWorkspaceAsync(input: {
     workspaceName?: string;
     workspaceDescription?: string;
-    displayName: string;
+    displayName?: string;
     email: string;
     password: string;
     initialProjectName?: string;
@@ -6426,10 +6429,7 @@ export class RossyService {
     if (!email || !email.includes("@")) {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
-    const displayName = input.displayName.trim();
-    if (!displayName) {
-      throw this.httpError("请填写你的显示昵称", 400);
-    }
+    const displayName = (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email);
     if (displayName.length > 48) {
       throw this.httpError("昵称长度不能超过 48 个字符", 400);
     }
