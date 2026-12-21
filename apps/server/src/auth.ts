@@ -1,4 +1,12 @@
-import { createHash, randomBytes, randomInt, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  scrypt,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
 
 const SCRYPT_KEYLEN = 64;
 
@@ -87,6 +95,105 @@ export function verifyVerificationCodeHash(
   const expected = Buffer.from(expectedHash, "hex");
   if (actual.length === 0 || actual.length !== expected.length) return false;
   return timingSafeEqual(actual, expected);
+}
+
+export interface AuthChallenge {
+  challengeId: string;
+  salt: string;
+  difficulty: number;
+  expiresAt: string;
+  signature: string;
+}
+
+export interface AuthChallengeProof extends AuthChallenge {
+  nonce: string;
+}
+
+export function hasLeadingZeroBits(digest: Buffer, bits: number): boolean {
+  if (bits <= 0) return true;
+  const fullBytes = Math.floor(bits / 8);
+  const remBits = bits % 8;
+  for (let i = 0; i < fullBytes; i++) {
+    if (digest[i] !== 0) return false;
+  }
+  if (remBits > 0) {
+    const mask = (0xff << (8 - remBits)) & 0xff;
+    if (((digest[fullBytes] ?? 0xff) & mask) !== 0) return false;
+  }
+  return true;
+}
+
+export function signAuthChallenge(
+  secret: string,
+  payload: Omit<AuthChallenge, "signature">,
+): string {
+  return createHmac("sha256", secret)
+    .update(
+      `rossy-challenge-v1:${payload.challengeId}:${payload.salt}:${payload.difficulty}:${payload.expiresAt}`,
+    )
+    .digest("hex");
+}
+
+export function createSignedAuthChallenge(
+  secret: string,
+  difficulty: number,
+  ttlMs = 5 * 60 * 1000,
+): AuthChallenge {
+  const challengeId = `chg_${randomBytes(12).toString("hex")}`;
+  const salt = randomBytes(12).toString("hex");
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const payload = { challengeId, salt, difficulty, expiresAt };
+  return {
+    ...payload,
+    signature: signAuthChallenge(secret, payload),
+  };
+}
+
+export function verifyAuthChallengeProof(
+  secret: string,
+  proof: Partial<AuthChallengeProof> | undefined | null,
+  minDifficulty: number,
+  nowMs = Date.now(),
+): { ok: true; challengeId: string; expiresAtMs: number } | { ok: false; reason: string } {
+  if (
+    !proof ||
+    typeof proof.challengeId !== "string" ||
+    typeof proof.salt !== "string" ||
+    typeof proof.difficulty !== "number" ||
+    typeof proof.expiresAt !== "string" ||
+    typeof proof.signature !== "string" ||
+    typeof proof.nonce !== "string"
+  ) {
+    return { ok: false, reason: "missing_fields" };
+  }
+  if (proof.difficulty < minDifficulty || proof.difficulty > 24) {
+    return { ok: false, reason: "invalid_difficulty" };
+  }
+  const expiresAtMs = Date.parse(proof.expiresAt);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+    return { ok: false, reason: "expired" };
+  }
+  const expectedSigHex = signAuthChallenge(secret, {
+    challengeId: proof.challengeId,
+    salt: proof.salt,
+    difficulty: proof.difficulty,
+    expiresAt: proof.expiresAt,
+  });
+  const actualBuf = Buffer.from(proof.signature, "hex");
+  const expectedBuf = Buffer.from(expectedSigHex, "hex");
+  if (actualBuf.length === 0 || actualBuf.length !== expectedBuf.length) {
+    return { ok: false, reason: "bad_signature" };
+  }
+  if (!timingSafeEqual(actualBuf, expectedBuf)) {
+    return { ok: false, reason: "bad_signature" };
+  }
+  const digest = createHash("sha256")
+    .update(`${proof.challengeId}:${proof.salt}:${proof.nonce}`)
+    .digest();
+  if (!hasLeadingZeroBits(digest, proof.difficulty)) {
+    return { ok: false, reason: "invalid_proof" };
+  }
+  return { ok: true, challengeId: proof.challengeId, expiresAtMs };
 }
 
 export function generateUserSessionToken(): { rawToken: string; tokenHash: string } {

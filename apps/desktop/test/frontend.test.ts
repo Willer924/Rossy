@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
+import { createSignedAuthChallenge, verifyAuthChallengeProof } from "../../../apps/server/src/auth.ts";
+import { sha256Utf8, solveAuthChallenge } from "../src/utils/authChallenge.ts";
 import type {
   AgentInfo,
   EnrichedWorkNode,
@@ -836,4 +839,24 @@ test("isProfileSessionValid rejects expired or empty-token profiles and upsertSa
     if (prevSession === undefined) delete (globalThis as Record<string, unknown>).sessionStorage;
     else (globalThis as Record<string, unknown>).sessionStorage = prevSession;
   }
+});
+
+test("Pure-JS sha256Utf8 matches Node crypto byte-for-byte and solveAuthChallenge passes server verification", async () => {
+  const samples = [
+    "",
+    "hello rossy",
+    "chg_abc:salt_123:42",
+    "你好 Rossy 多人协作画布 — UTF-8 多字节校验测试超过六十四字节分块边界 0123456789abcdef0123456789abcdef",
+  ];
+  for (const s of samples) {
+    const actualHex = Buffer.from(sha256Utf8(s)).toString("hex");
+    const expectedHex = createHash("sha256").update(s, "utf8").digest("hex");
+    assert.equal(actualHex, expectedHex);
+  }
+
+  const secret = "test-challenge-secret-key";
+  const challenge = createSignedAuthChallenge(secret, 12);
+  const proof = await solveAuthChallenge(challenge);
+  const verified = verifyAuthChallengeProof(secret, proof, 12);
+  assert.equal(verified.ok, true);
 });

@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   CHANGESET_STALE_AFTER_DAYS,
   DEFAULT_AGENT_SCOPES,
@@ -101,6 +101,7 @@ import {
   ROSSY_MCP_TOOLS,
 } from "../../../packages/mcp-server/src/tools.ts";
 import {
+  createSignedAuthChallenge,
   generateInviteCode,
   generateNumericOtpCode,
   generateUserSessionToken,
@@ -109,9 +110,12 @@ import {
   hashSessionToken,
   hashVerificationCode,
   normalizeEmail,
+  verifyAuthChallengeProof,
   verifyPassword,
   verifyPasswordAsync,
   verifyVerificationCodeHash,
+  type AuthChallenge,
+  type AuthChallengeProof,
 } from "./auth.ts";
 import {
   createTurnstileVerifier,
@@ -249,6 +253,10 @@ export class RossyService {
   private readonly emailSender: EmailSender;
   private readonly verifyTurnstile: TurnstileVerifier;
   private readonly turnstileRequired: boolean;
+  readonly antiAbuseChallengeRequired: boolean;
+  readonly antiAbuseChallengeDifficulty: number;
+  private readonly challengeSecret: string;
+  private readonly usedChallengeIds = new Map<string, number>();
   readonly maxTotalWorkspaces: number;
   readonly maxProjectsPerWorkspace: number;
   readonly maxNodesPerProject: number;
@@ -267,6 +275,8 @@ export class RossyService {
       turnstileSiteKey?: string;
       turnstileSecretKey?: string;
       turnstileVerifier?: TurnstileVerifier;
+      antiAbuseChallengeEnabled?: boolean;
+      antiAbuseChallengeDifficulty?: number;
       maxTotalWorkspaces?: number;
       maxProjectsPerWorkspace?: number;
       maxNodesPerProject?: number;
@@ -308,6 +318,20 @@ export class RossyService {
       this.verifyTurnstile = async () => true;
       this.turnstileRequired = false;
     }
+    const explicitChallenge = process.env.ROSSY_ANTI_ABUSE_CHALLENGE;
+    this.antiAbuseChallengeRequired =
+      options.antiAbuseChallengeEnabled ??
+      (explicitChallenge !== undefined && explicitChallenge.trim() !== ""
+        ? /^(1|true|yes|on)$/i.test(explicitChallenge)
+        : false);
+    const rawDiff =
+      options.antiAbuseChallengeDifficulty ??
+      Number(process.env.ROSSY_ANTI_ABUSE_DIFFICULTY ?? 15);
+    this.antiAbuseChallengeDifficulty = Number.isFinite(rawDiff)
+      ? Math.max(8, Math.min(20, Math.floor(rawDiff)))
+      : 15;
+    this.challengeSecret =
+      (process.env.ROSSY_CHALLENGE_SECRET ?? "").trim() || randomBytes(32).toString("hex");
     const envNum = (key: string, fallback: number): number => {
       const v = Number(process.env[key]);
       return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
@@ -5984,6 +6008,7 @@ export class RossyService {
     emailVerificationRequired: boolean;
     passwordResetEnabled: boolean;
     turnstileSiteKey?: string;
+    antiAbuseChallengeRequired: boolean;
     workspace: Workspace | null;
     demoAccounts?: Array<{
       memberId: string;
@@ -6009,6 +6034,7 @@ export class RossyService {
       ...(this.turnstileRequired && this.turnstileSiteKey
         ? { turnstileSiteKey: this.turnstileSiteKey }
         : {}),
+      antiAbuseChallengeRequired: this.antiAbuseChallengeRequired && !this.turnstileRequired,
       workspace,
       ...(this.authMode === "demo"
         ? {
@@ -6411,8 +6437,12 @@ export class RossyService {
     deviceLabel?: string;
     verificationCode?: string;
     turnstileToken?: string;
+    honeypot?: string;
     remoteIp?: string;
   }): Promise<{ user: AuthenticatedUser; sessionToken: string; project: Project }> {
+    if (input.honeypot && input.honeypot.trim().length > 0) {
+      throw this.httpError("请求校验未通过，请刷新页面重试", 400);
+    }
     if (!this.publicSignupEnabled) {
       throw this.httpError(
         "当前服务器未开放公开注册，请联系管理员获取邀请码（或由部署者开启 ROSSY_PUBLIC_SIGNUP=true）",
@@ -6492,10 +6522,42 @@ export class RossyService {
     return latest.id;
   }
 
+  issueAuthChallenge(): AuthChallenge {
+    return createSignedAuthChallenge(this.challengeSecret, this.antiAbuseChallengeDifficulty);
+  }
+
+  private verifyAndConsumeAuthChallenge(
+    proof: Partial<AuthChallengeProof> | undefined,
+    honeypot?: string,
+  ): void {
+    if (honeypot && honeypot.trim().length > 0) {
+      throw this.httpError("请求校验未通过，请刷新页面重试", 400);
+    }
+    const nowMs = Date.now();
+    for (const [id, exp] of this.usedChallengeIds) {
+      if (exp <= nowMs) this.usedChallengeIds.delete(id);
+    }
+    const check = verifyAuthChallengeProof(
+      this.challengeSecret,
+      proof,
+      this.antiAbuseChallengeDifficulty,
+      nowMs,
+    );
+    if (!check.ok) {
+      throw this.httpError("安全校验未通过或已过期，请重新点击获取验证码", 400);
+    }
+    if (this.usedChallengeIds.has(check.challengeId)) {
+      throw this.httpError("安全校验已使用，请重新点击获取验证码", 400);
+    }
+    this.usedChallengeIds.set(check.challengeId, check.expiresAtMs);
+  }
+
   async sendEmailVerificationCode(input: {
     email: string;
     purpose: EmailVerificationPurpose;
     turnstileToken?: string;
+    challengeProof?: Partial<AuthChallengeProof>;
+    honeypot?: string;
     remoteIp?: string;
   }): Promise<{
     ok: true;
@@ -6518,11 +6580,17 @@ export class RossyService {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
 
+    if (input.honeypot && input.honeypot.trim().length > 0) {
+      throw this.httpError("请求校验未通过，请刷新页面重试", 400);
+    }
+
     if (this.turnstileRequired) {
       const ok = await this.verifyTurnstile(input.turnstileToken ?? "", input.remoteIp);
       if (!ok) {
         throw this.httpError("安全验证未通过，请刷新验证后重试", 400);
       }
+    } else if (this.antiAbuseChallengeRequired) {
+      this.verifyAndConsumeAuthChallenge(input.challengeProof, input.honeypot);
     }
 
     if (input.purpose === "register") {

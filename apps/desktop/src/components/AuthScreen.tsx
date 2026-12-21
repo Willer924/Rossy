@@ -36,6 +36,7 @@ import {
   WorkBuddyIcon,
 } from "./BrandIcons";
 import { TurnstileWidget } from "./TurnstileWidget";
+import { solveAuthChallenge } from "../utils/authChallenge";
 import {
   detectDefaultServerUrl,
   isLocalServerUrl,
@@ -134,9 +135,10 @@ export function AuthScreen({
   const [resetCodeSending, setResetCodeSending] = useState(false);
   const [resetCodeCooldown, setResetCodeCooldown] = useState(0);
 
-  // Cloudflare Turnstile token (shared per active form view)
+  // Cloudflare Turnstile token (shared per active form view) & invisible bot honeypot
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
 
   // Join with invite form
   const [inviteRaw, setInviteRaw] = useState(initialInviteCode);
@@ -449,10 +451,17 @@ export function AuthScreen({
     setError(null);
     setNotice(null);
     try {
+      let challengeProof: Awaited<ReturnType<typeof solveAuthChallenge>> | undefined;
+      if (status?.antiAbuseChallengeRequired && !status?.turnstileSiteKey) {
+        const { challenge } = await rossyApi.getAuthChallenge(cleanUrl);
+        challengeProof = await solveAuthChallenge(challenge);
+      }
       const res = await rossyApi.sendEmailVerificationCode(cleanUrl, {
         email: targetEmail,
         purpose,
         ...(turnstileToken ? { turnstileToken } : {}),
+        ...(challengeProof ? { challengeProof } : {}),
+        ...(honeypot ? { honeypot } : {}),
       });
       setCooldown(res.cooldownSeconds || 60);
       setNotice(res.message);
@@ -527,6 +536,7 @@ export function AuthScreen({
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
         ...(status?.emailVerificationRequired ? { verificationCode: regCode.trim() } : {}),
         ...(!status?.emailVerificationRequired && turnstileToken ? { turnstileToken } : {}),
+        ...(honeypot ? { honeypot } : {}),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
@@ -883,6 +893,17 @@ export function AuthScreen({
           }}
           className="rossy-fade-up space-y-3 text-caption"
         >
+          {/* Invisible honeypot trap against automated form-filling bots */}
+          <input
+            type="text"
+            name="company_website"
+            tabIndex={-1}
+            autoComplete="off"
+            aria-hidden="true"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+            className="sr-only"
+          />
           <div>
             <label htmlFor="rossy-reg-email" className="mb-1.5 block font-medium text-ink-2">
               工作邮箱

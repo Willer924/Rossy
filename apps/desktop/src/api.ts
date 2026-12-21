@@ -8,6 +8,8 @@ import type {
   AgentKind,
   AgentScope,
   ArtifactRef,
+  AuthChallenge,
+  AuthChallengeProof,
   AuthenticatedUser,
   AuthStatusResponse,
   AutonomyLevel,
@@ -154,6 +156,12 @@ export const rossyApi = {
       skipAuth: true,
     }),
 
+  getAuthChallenge: (baseUrl: string) =>
+    apiJson<{ challenge: AuthChallenge }>("/api/v1/auth/challenge", {}, undefined, {
+      baseUrl,
+      skipAuth: true,
+    }),
+
   previewInvite: (baseUrl: string, code: string) =>
     apiJson<InvitePreviewResponse>(
       `/api/v1/auth/invite-preview?code=${encodeURIComponent(code)}`,
@@ -195,6 +203,7 @@ export const rossyApi = {
       deviceLabel?: string;
       verificationCode?: string;
       turnstileToken?: string;
+      honeypot?: string;
     },
   ) =>
     apiJson<{ user: AuthenticatedUser; sessionToken: string; project: Project }>(
@@ -210,6 +219,8 @@ export const rossyApi = {
       email: string;
       purpose: "register" | "reset_password";
       turnstileToken?: string;
+      challengeProof?: AuthChallengeProof;
+      honeypot?: string;
     },
   ) =>
     apiJson<{

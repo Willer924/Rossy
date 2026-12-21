@@ -591,6 +591,13 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "GET" && path === "/api/v1/auth/challenge") {
+        authRateLimiter.checkAndRecord(`auth-challenge:${remoteIp}`);
+        res.setHeader("Cache-Control", "no-store");
+        reply(200, { challenge: service.issueAuthChallenge() });
+        return;
+      }
+
       if (method === "GET" && path === "/api/v1/auth/invite-preview") {
         authRateLimiter.checkAndRecord(`invite-preview:${remoteIp}`);
         const code = (url.searchParams.get("code") ?? "").trim();
@@ -630,6 +637,10 @@ export function createRossyHttpServer(
           ...(typeof body.turnstileToken === "string"
             ? { turnstileToken: body.turnstileToken }
             : {}),
+          ...(body.challengeProof && typeof body.challengeProof === "object"
+            ? { challengeProof: body.challengeProof as Record<string, unknown> }
+            : {}),
+          ...(typeof body.honeypot === "string" ? { honeypot: body.honeypot } : {}),
           remoteIp,
         });
         reply(200, result);
@@ -674,6 +685,7 @@ export function createRossyHttpServer(
           ...(typeof body.turnstileToken === "string"
             ? { turnstileToken: body.turnstileToken }
             : {}),
+          ...(typeof body.honeypot === "string" ? { honeypot: body.honeypot } : {}),
           remoteIp,
         });
         reply(201, result);

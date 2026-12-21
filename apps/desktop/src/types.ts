@@ -63,6 +63,7 @@ export interface AuthStatusResponse {
   emailVerificationRequired?: boolean;
   passwordResetEnabled?: boolean;
   turnstileSiteKey?: string;
+  antiAbuseChallengeRequired?: boolean;
   workspace: Workspace | null;
   demoAccounts?: Array<{
     memberId: string;
@@ -71,6 +72,18 @@ export interface AuthStatusResponse {
     workspaceRole: WorkspaceRole;
     defaultPassword: string;
   }>;
+}
+
+export interface AuthChallenge {
+  challengeId: string;
+  salt: string;
+  difficulty: number;
+  expiresAt: string;
+  signature: string;
+}
+
+export interface AuthChallengeProof extends AuthChallenge {
+  nonce: string;
 }
 
 export interface InvitePreviewResponse {

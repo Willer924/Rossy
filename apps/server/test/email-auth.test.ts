@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { hasLeadingZeroBits, type AuthChallenge } from "../src/auth.ts";
 import type { EmailSender, EmailVerificationPayload } from "../src/email.ts";
 import { createRossyHttpServer } from "../src/http.ts";
 import { RealtimeHub } from "../src/realtime.ts";
@@ -28,6 +30,8 @@ async function startEmailAuthServer(opts: {
   emailSender?: EmailSender;
   emailVerificationEnabled?: boolean;
   turnstileVerifier?: (token: string, remoteIp?: string) => Promise<boolean>;
+  antiAbuseChallengeEnabled?: boolean;
+  antiAbuseChallengeDifficulty?: number;
   disableRateLimit?: boolean;
 } = {}) {
   const store = new RossyStore(":memory:");
@@ -40,6 +44,12 @@ async function startEmailAuthServer(opts: {
       ? { emailVerificationEnabled: opts.emailVerificationEnabled }
       : {}),
     ...(opts.turnstileVerifier ? { turnstileVerifier: opts.turnstileVerifier } : {}),
+    ...(opts.antiAbuseChallengeEnabled !== undefined
+      ? { antiAbuseChallengeEnabled: opts.antiAbuseChallengeEnabled }
+      : {}),
+    ...(opts.antiAbuseChallengeDifficulty !== undefined
+      ? { antiAbuseChallengeDifficulty: opts.antiAbuseChallengeDifficulty }
+      : {}),
   });
   const server = createRossyHttpServer(service, {
     disableRateLimit: opts.disableRateLimit ?? true,
@@ -303,6 +313,103 @@ test("Email OTP signup, cooldown, 5-attempt lockout, Turnstile guard, password r
       body: JSON.stringify({ email: "linchen@example.com", password: "brandnewpassword789" }),
     });
     assert.equal(newLogin.status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Self-hosted invisible anti-abuse challenge blocks missing/invalid/replayed proofs and tripped honeypot", async () => {
+  const mailer = new MemoryEmailSender();
+  const srv = await startEmailAuthServer({
+    emailSender: mailer,
+    emailVerificationEnabled: true,
+    antiAbuseChallengeEnabled: true,
+    antiAbuseChallengeDifficulty: 10,
+  });
+  try {
+    // 1. /auth/status advertises antiAbuseChallengeRequired=true without external Turnstile key
+    const statusRes = await fetch(`${srv.baseUrl}/api/v1/auth/status`);
+    assert.equal(statusRes.status, 200);
+    const status = (await statusRes.json()) as {
+      antiAbuseChallengeRequired: boolean;
+      turnstileSiteKey?: string;
+    };
+    assert.equal(status.antiAbuseChallengeRequired, true);
+    assert.equal(status.turnstileSiteKey, undefined);
+
+    // 2. Missing challenge proof is rejected (400)
+    const missingProof = await fetch(`${srv.baseUrl}/api/v1/auth/send-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "vpnuser@example.com", purpose: "register" }),
+    });
+    assert.equal(missingProof.status, 400);
+
+    // 3. Fetch challenge and solve locally
+    const chgRes = await fetch(`${srv.baseUrl}/api/v1/auth/challenge`);
+    assert.equal(chgRes.status, 200);
+    const { challenge } = (await chgRes.json()) as { challenge: AuthChallenge };
+    let nonce = 0;
+    while (true) {
+      const digest = createHash("sha256")
+        .update(`${challenge.challengeId}:${challenge.salt}:${nonce}`)
+        .digest();
+      if (hasLeadingZeroBits(digest, challenge.difficulty)) break;
+      nonce++;
+    }
+    const validProof = { ...challenge, nonce: String(nonce) };
+
+    // 4. Tampered signature fails (400)
+    const badSig = await fetch(`${srv.baseUrl}/api/v1/auth/send-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "vpnuser@example.com",
+        purpose: "register",
+        challengeProof: { ...validProof, signature: "0".repeat(64) },
+      }),
+    });
+    assert.equal(badSig.status, 400);
+
+    // 5. Tripped honeypot fails (400) without consuming challenge or sending email
+    const botTrap = await fetch(`${srv.baseUrl}/api/v1/auth/send-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "vpnuser@example.com",
+        purpose: "register",
+        challengeProof: validProof,
+        honeypot: "https://spam-bot.invalid",
+      }),
+    });
+    assert.equal(botTrap.status, 400);
+    assert.equal(mailer.sent.length, 0);
+
+    // 6. Valid proof succeeds (200) and sends OTP
+    const okRes = await fetch(`${srv.baseUrl}/api/v1/auth/send-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "vpnuser@example.com",
+        purpose: "register",
+        challengeProof: validProof,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(mailer.sent.length, 1);
+
+    // 7. Replaying the exact same proof for another email is rejected (400)
+    const replayRes = await fetch(`${srv.baseUrl}/api/v1/auth/send-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "another@example.com",
+        purpose: "register",
+        challengeProof: validProof,
+      }),
+    });
+    assert.equal(replayRes.status, 400);
+    assert.equal(mailer.sent.length, 1);
   } finally {
     await srv.close();
   }
