@@ -1,6 +1,7 @@
 import {
   Bell,
   Check,
+  ChevronDown,
   Copy,
   Download,
   KeyRound,
@@ -13,9 +14,8 @@ import {
   Search,
   Send,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Sun,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -56,6 +56,7 @@ import type {
   WorkspaceRole,
 } from "../types";
 import { formatRelativeTime } from "../utils/workflow";
+import { AgentConnectFlow } from "./AgentConnectWizard";
 import { GroupSwatch, IdentityDot } from "./Identity";
 import { ConfirmDialog } from "./ui/Dialog";
 
@@ -93,7 +94,7 @@ const SECTION_META: Array<{
     id: "my_agents",
     group: "我的 Agent 与本机",
     label: "我的 Agent",
-    scopeHint: "一行安装插件（MCP + Skill + 零复制 Hook）、权限与调用记录",
+    scopeHint: "3 步快速接入你的个人 AI，管理权限与调用记录",
     keywords: "agent mcp hook plugin 插件 一行 安装 codex claude cursor antigravity workbuddy openclaw langgraph webhook token 令牌 权限 审计 模拟",
   },
   {
@@ -156,40 +157,6 @@ const GROUP_COLORS: Array<{ id: GroupColor; label: string }> = [
   { id: "stone", label: "暖灰" },
 ];
 
-type PluginCliClient = "antigravity" | "codex" | "workbuddy" | "claude";
-
-const PLUGIN_CLI_CLIENTS: Array<{
-  id: PluginCliClient;
-  agentKind: AgentKind;
-  label: string;
-  hookNote: string;
-}> = [
-  {
-    id: "antigravity",
-    agentKind: "antigravity",
-    label: "Antigravity",
-    hookNote: "PreInvocation 自动注入",
-  },
-  {
-    id: "codex",
-    agentKind: "codex",
-    label: "Codex",
-    hookNote: "UserPromptSubmit 自动注入",
-  },
-  {
-    id: "workbuddy",
-    agentKind: "workbuddy",
-    label: "WorkBuddy",
-    hookNote: "UserPromptSubmit 自动注入",
-  },
-  {
-    id: "claude",
-    agentKind: "claude_code",
-    label: "Claude Code",
-    hookNote: "UserPromptSubmit 自动注入",
-  },
-];
-
 const CHAT_BOT_PLATFORMS: Array<{
   id: ChatBotPlatform;
   label: string;
@@ -232,26 +199,6 @@ const CHAT_BOT_EVENT_OPTIONS: Array<{ id: ChatBotEventType; label: string }> = [
   { id: "artifact.handoff_delivered", label: "AI 文档交接" },
   { id: "graph_changeset.proposed", label: "待确认建图提案" },
 ];
-
-function buildPluginOneLiner(opts: {
-  os: "unix" | "windows";
-  client: PluginCliClient;
-  serverUrl: string;
-  agentId?: string;
-  token?: string;
-}): string {
-  const cleanServer = opts.serverUrl.replace(/\/+$/, "");
-  const installerUrl = `${cleanServer}/api/v1/plugins/install-rossy-plugin.mjs`;
-  const args = [`--client ${opts.client}`];
-  if (opts.agentId && opts.token) {
-    args.push(`--server ${cleanServer}`, `--agent-id ${opts.agentId}`, `--token ${opts.token}`);
-  }
-  const argStr = args.join(" ");
-  if (opts.os === "windows") {
-    return `curl.exe -sS ${installerUrl} -o "$env:TEMP\\install-rossy-plugin.mjs" ; node "$env:TEMP\\install-rossy-plugin.mjs" ${argStr}`;
-  }
-  return `curl -sS ${installerUrl} -o /tmp/install-rossy-plugin.mjs && node /tmp/install-rossy-plugin.mjs ${argStr}`;
-}
 
 function generateRandomWebhookSecret(): string {
   const bytes = new Uint8Array(24);
@@ -362,10 +309,8 @@ export function SettingsCenter({
   const [detected, setDetected] = useState<DetectedLocalAgent[]>(FALLBACK_AGENTS);
   const [installingKind, setInstallingKind] = useState<AgentKind | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
-  const [pluginClient, setPluginClient] = useState<PluginCliClient>("codex");
-  const [pluginOs, setPluginOs] = useState<"unix" | "windows">(() =>
-    typeof navigator !== "undefined" && /win/i.test(navigator.userAgent) ? "windows" : "unix",
-  );
+  const [showAdvancedAgentSetup, setShowAdvancedAgentSetup] = useState(false);
+  const [showAgentAuditLogs, setShowAgentAuditLogs] = useState(false);
   // ---- Section 7: Chat Bot Notification Channels state ----
   const [botPlatform, setBotPlatform] = useState<ChatBotPlatform>("feishu");
   const [botName, setBotName] = useState("飞书项目群");
@@ -672,16 +617,15 @@ export function SettingsCenter({
           throw writeErr;
         }
       } else {
-      setFreshTokenBanner({
-        agentName: getAgentDisplayName(kind),
-        agentId,
-        kind,
-        token: freshToken,
-        serverUrl: activeServerUrl,
-      });
-      const matchedPlugin = PLUGIN_CLI_CLIENTS.find((c) => c.agentKind === kind);
-      if (matchedPlugin) setPluginClient(matchedPlugin.id);
-      onToast(`已生成 ${getAgentDisplayName(kind)} 一行插件安装命令与远端 MCP 配置`);
+        setFreshTokenBanner({
+          agentName: getAgentDisplayName(kind),
+          agentId,
+          kind,
+          token: freshToken,
+          serverUrl: activeServerUrl,
+        });
+        setShowAdvancedAgentSetup(true);
+        onToast(`已生成 ${getAgentDisplayName(kind)} 手动接入配置与令牌`);
       }
 
       await loadLocalEnv();
@@ -1283,486 +1227,45 @@ export function SettingsCenter({
               </div>
             )}
 
-            {/* 3. My Agents */}
+            {/* 3. My Agents — Clean 3-Step Primary Wizard + Manage + Collapsed Advanced Drawers */}
             {section === "my_agents" && (
-              <div className="space-y-6">
-                {/* Recommended One-Line Plugin Installer (MCP + Skill + Consent-First Zero-Copy Hook) */}
-                {(() => {
-                  const activePluginMeta =
-                    PLUGIN_CLI_CLIENTS.find((c) => c.id === pluginClient) ?? PLUGIN_CLI_CLIENTS[0]!;
-                  const serverUrlForCmd = activeProfile.serverUrl || getServerUrl();
-                  const tokenMatchesClient =
-                    freshTokenBanner && freshTokenBanner.kind === activePluginMeta.agentKind;
-                  const fullOneLiner = buildPluginOneLiner({
-                    os: pluginOs,
-                    client: pluginClient,
-                    serverUrl: serverUrlForCmd,
-                    ...(tokenMatchesClient
-                      ? { agentId: freshTokenBanner.agentId, token: freshTokenBanner.token }
-                      : {}),
-                  });
-                  const hasSimNodes = Boolean(
-                    snapshot?.nodes.some((n) => n.id.startsWith("node_sim_")),
-                  );
-                  return (
-                    <section
-                      data-testid="plugin-oneliner-card"
-                      className="space-y-3.5 rounded-card border border-rule-strong bg-surface p-4 shadow-card"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-body font-semibold text-ink">
-                            <Terminal className="h-4 w-4 text-accent" />
-                            <span>推荐：一行命令装齐个人 Agent 插件（MCP + Skill + 零复制 Hook）</span>
-                          </div>
-                          <p className="mt-1 text-caption text-ink-3">
-                            一次配置完成：在 Rossy 点击同意后，你的 {activePluginMeta.label} 无需复制粘贴即可自动直读交接文档与协作请求（{activePluginMeta.hookNote}）。
-                          </p>
-                        </div>
-                        <div className="inline-flex shrink-0 items-center rounded-btn border border-rule bg-paper p-0.5 text-caption">
-                          <button
-                            type="button"
-                            onClick={() => setPluginOs("unix")}
-                            className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
-                              pluginOs === "unix"
-                                ? "bg-surface text-ink shadow-card"
-                                : "text-ink-2 hover:text-ink"
-                            }`}
-                          >
-                            macOS / Linux
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPluginOs("windows")}
-                            className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
-                              pluginOs === "windows"
-                                ? "bg-surface text-ink shadow-card"
-                                : "text-ink-2 hover:text-ink"
-                            }`}
-                          >
-                            Windows
-                          </button>
-                        </div>
-                      </div>
+              <div className="space-y-5">
+                <AgentConnectFlow
+                  snapshot={snapshot}
+                  activeProfile={activeProfile}
+                  onRefresh={onRefresh}
+                  onToast={onToast}
+                  onRunSimulation={onRunSimulation}
+                  onCloseModal={onClose}
+                  simBusy={simBusy}
+                  variant="embedded"
+                />
 
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {PLUGIN_CLI_CLIENTS.map((c) => {
-                            const active = c.id === pluginClient;
-                            return (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => setPluginClient(c.id)}
-                                className={`rounded-tag border px-2.5 py-1 text-caption font-medium transition-colors ${
-                                  active
-                                    ? "border-ink bg-ink text-ink-fg"
-                                    : "border-rule bg-paper text-ink-2 hover:border-rule-strong hover:text-ink"
-                                }`}
-                              >
-                                {c.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <button
-                          type="button"
-                          disabled={installingKind === activePluginMeta.agentKind || !snapshot}
-                          onClick={() => void handleInstallOrRepairAgent(activePluginMeta.agentKind)}
-                          className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          {installingKind === activePluginMeta.agentKind
-                            ? "签发中…"
-                            : isTauriRuntime()
-                              ? `本机一键写入 ${activePluginMeta.label}`
-                              : tokenMatchesClient
-                                ? `已含 ${activePluginMeta.label} 新令牌`
-                                : `签发 ${activePluginMeta.label} 令牌并填入命令`}
-                        </button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-caption">
-                          <span className="text-ink-2">
-                            {tokenMatchesClient
-                              ? "已嵌入专属令牌（首次安装直接粘贴运行，装完重启客户端即可）"
-                              : "若本机已配过 Rossy MCP，直接运行会自动复用旧令牌并升级零复制 Hook；首次安装请先点右侧签发令牌"}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyValue(
-                                `plugin-cmd-${pluginClient}-${pluginOs}`,
-                                fullOneLiner,
-                                `已复制 ${activePluginMeta.label} 一行安装命令`,
-                              )
-                            }
-                            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
-                          >
-                            {copiedKey === `plugin-cmd-${pluginClient}-${pluginOs}` ? (
-                              <Check className="h-3 w-3 text-done" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            复制命令
-                          </button>
-                        </div>
-                        <pre
-                          data-testid="plugin-oneliner-pre"
-                          className="select-all overflow-x-auto whitespace-pre-wrap break-words rounded-tag border border-rule bg-sunken px-3 py-2 font-mono text-caption text-ink"
-                        >
-                          {fullOneLiner}
-                        </pre>
-                      </div>
-
-                      {onRunSimulation && snapshot && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3 text-caption">
-                          <div className="flex items-center gap-1.5 text-ink-2">
-                            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                            <span>
-                              装好插件想立刻验收？触发一次模拟队友交接与幽灵建图（可随时一键清理）
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {hasSimNodes && onClearSimulation && (
-                              <button
-                                type="button"
-                                disabled={simBusy}
-                                onClick={() => onClearSimulation()}
-                                className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-                              >
-                                清理演示
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={simBusy}
-                              onClick={() => {
-                                onClose();
-                                onRunSimulation();
-                              }}
-                              className="rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                            >
-                              {simBusy ? "生成中…" : "体验模拟队友交接"}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </section>
-                  );
-                })()}
-
-                {freshTokenBanner && freshMcpGuide && (
-                  <div className="space-y-3 rounded-card border border-rule-strong bg-surface p-4 shadow-card">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-body font-semibold text-ink">
-                          {freshTokenBanner.agentName} · 远端 MCP 接入配置
-                        </div>
-                        <div className="mt-0.5 text-caption text-ink-3">
-                          令牌仅显示这一次，请直接复制下方配置粘贴到你的 Agent 客户端（Windows / macOS 均无需安装本机脚本）。
-                        </div>
-                      </div>
+                {onClearSimulation &&
+                  snapshot?.nodes.some((n) => n.id.startsWith("node_sim_")) && (
+                    <div className="flex items-center justify-between gap-2 rounded-btn border border-rule bg-paper px-3.5 py-2 text-caption text-ink-2">
+                      <span>当前项目包含单人模拟演练数据，可随时一键清理。</span>
                       <button
                         type="button"
-                        onClick={() => setFreshTokenBanner(null)}
-                        className="shrink-0 rounded-btn border border-rule bg-paper px-2.5 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                        disabled={simBusy}
+                        onClick={() => onClearSimulation()}
+                        className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink hover:bg-sunken disabled:opacity-50"
                       >
-                        我已复制
+                        清理演示
                       </button>
                     </div>
+                  )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-tag border border-rule bg-paper px-3 py-2 text-caption">
-                      <div className="min-w-0">
-                        <span className="text-ink-3">MCP 端点：</span>
-                        <span className="select-all break-all font-mono text-ink">
-                          {freshMcpGuide.endpointUrl}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopyValue(
-                            "mcp-endpoint",
-                            freshMcpGuide.endpointUrl,
-                            "已复制远端 MCP 端点地址",
-                          )
-                        }
-                        className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
-                      >
-                        {copiedKey === "mcp-endpoint" ? (
-                          <Check className="h-3 w-3 text-done" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        复制端点
-                      </button>
-                    </div>
-
-                    {freshMcpGuide.quickCommand && (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-caption">
-                          <span className="font-medium text-ink">
-                            {freshMcpGuide.quickCommand.label}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyValue(
-                                "mcp-quick-cmd",
-                                freshMcpGuide.quickCommand!.command,
-                                "已复制终端接入命令",
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
-                          >
-                            {copiedKey === "mcp-quick-cmd" ? (
-                              <Check className="h-3 w-3 text-done" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            复制命令
-                          </button>
-                        </div>
-                        <pre className="select-all overflow-x-auto whitespace-pre-wrap break-all rounded-tag border border-rule bg-sunken px-3 py-2 font-mono text-caption text-ink">
-                          {freshMcpGuide.quickCommand.command}
-                        </pre>
-                      </div>
-                    )}
-
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                        <span className="font-medium text-ink">{freshMcpGuide.formatLabel}</span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyValue(
-                                "mcp-snippet",
-                                freshMcpGuide.snippet,
-                                "已复制完整 MCP 配置，直接粘贴保存即可",
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-paper hover:bg-ink/90"
-                          >
-                            {copiedKey === "mcp-snippet" ? (
-                              <Check className="h-3 w-3" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            复制完整配置
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyValue(
-                                "mcp-token",
-                                freshTokenBanner.token,
-                                "已复制个人 Agent 令牌",
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
-                          >
-                            {copiedKey === "mcp-token" ? (
-                              <Check className="h-3 w-3 text-done" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            仅复制令牌
-                          </button>
-                        </div>
-                      </div>
-                      <pre className="select-all overflow-x-auto rounded-tag border border-rule bg-sunken px-3 py-2.5 font-mono text-caption leading-relaxed text-ink">
-                        {freshMcpGuide.snippet}
-                      </pre>
-                      <div className="space-y-0.5 text-caption text-ink-3">
-                        <div>{freshMcpGuide.note}</div>
-                        <div className="font-mono">
-                          macOS：{freshMcpGuide.configPathMac} · Windows：{freshMcpGuide.configPathWin}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3 text-caption">
-                      <div className="min-w-0 text-ink-2">
-                        <div className="font-medium text-ink">
-                          第 2 步（推荐）：安装协作规范 SKILL.md
-                        </div>
-                        <div className="mt-0.5 break-all font-mono text-ink-3">
-                          macOS：{freshMcpGuide.skillPathMac} · Windows：{freshMcpGuide.skillPathWin}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyValue(
-                              "skill-md-banner",
-                              ROSSY_COLLAB_SKILL_MD,
-                              "已复制 SKILL.md 内容",
-                            )
-                          }
-                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
-                        >
-                          {copiedKey === "skill-md-banner" ? (
-                            <Check className="h-3 w-3 text-done" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                          复制 SKILL.md
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            downloadRossySkillFile("SKILL.md");
-                            onToast("已开始下载 SKILL.md");
-                          }}
-                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
-                        >
-                          <Download className="h-3 w-3" />
-                          下载 SKILL.md
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Local / Remote MCP one-click connect / repair */}
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-section font-semibold text-ink">
-                        {isTauriRuntime() ? "本机 Agent 一键接入" : "接入我的 Agent（远端 Streamable HTTP MCP）"}
-                      </h4>
-                      {!isTauriRuntime() && (
-                        <p className="mt-0.5 text-caption text-ink-3">
-                          网页版与桌面端支持完全相同的 PR 汇报、Reply 草稿与自动建图能力；选择你正在使用的 Agent 生成配置后复制粘贴即可。
-                        </p>
-                      )}
-                    </div>
-                    {isTauriRuntime() && (
-                      <button
-                        type="button"
-                        onClick={() => void loadLocalEnv()}
-                        className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 hover:text-ink"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        重新检测
-                      </button>
-                    )}
-                  </div>
-                  <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
-                    {detected.map((item) => {
-                      const existingOwn = myAgents.find(
-                        (a) => a.kind === item.kind && !a.revokedAt,
-                      );
-                      const busy = installingKind === item.kind;
-                      const isDesktop = isTauriRuntime();
-                      return (
-                        <div
-                          key={item.kind}
-                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 text-body font-medium text-ink">
-                              <span>{item.displayName}</span>
-                              {item.rossyConfigured && (
-                                <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
-                                  已配置
-                                </span>
-                              )}
-                              {!isDesktop && existingOwn && (
-                                <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
-                                  已签发令牌
-                                </span>
-                              )}
-                              {isDesktop && item.installed && !item.rossyConfigured && (
-                                <span className="text-caption text-ink-3">已检测到本机环境</span>
-                              )}
-                            </div>
-                            <div className="mt-0.5 text-caption text-ink-3">
-                              {item.note} · {item.configPath}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={busy || !snapshot}
-                            onClick={() => void handleInstallOrRepairAgent(item.kind)}
-                            className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                          >
-                            {busy
-                              ? isDesktop
-                                ? "写入中…"
-                                : "生成中…"
-                              : isDesktop
-                                ? existingOwn
-                                  ? "修复配置并刷新令牌"
-                                  : "一键接入"
-                                : existingOwn
-                                  ? "刷新令牌并生成配置"
-                                  : "生成接入配置"}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Always-accessible SKILL.md download/copy helper */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-rule bg-paper px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="text-body font-medium text-ink">
-                        通用协作规范（rossy-collab / SKILL.md）
-                      </div>
-                      <div className="mt-0.5 text-caption text-ink-3">
-                        让你的 Agent 自动掌握 PR 汇报、Reply 草稿边界与自动建图规则，可直接复制或下载放入各 Agent 的 skills 目录。
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopyValue(
-                            "skill-md-card",
-                            ROSSY_COLLAB_SKILL_MD,
-                            "已复制 SKILL.md 内容",
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
-                      >
-                        {copiedKey === "skill-md-card" ? (
-                          <Check className="h-3 w-3 text-done" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        复制 SKILL.md
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          downloadRossySkillFile("SKILL.md");
-                          onToast("已开始下载 SKILL.md");
-                        }}
-                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
-                      >
-                        <Download className="h-3 w-3" />
-                        下载 SKILL.md
-                      </button>
-                    </div>
-                  </div>
-                </section>
-
-                {/* My registered agents + scopes + rotate/revoke + test webhook */}
-                <section className="space-y-2.5">
-                  <h4 className="text-section font-semibold text-ink">
-                    我名下的 Agent（{myAgents.length}）
-                  </h4>
-                  {myAgents.length === 0 ? (
-                    <p className="text-body text-ink-2">还没有登记的 Agent，可从上方一键接入。</p>
-                  ) : (
+                {/* My registered agents + scopes + rotate/revoke (hidden cleanly when 0 so newcomers stay focused) */}
+                {myAgents.length > 0 && (
+                  <section className="space-y-2.5">
+                    <h4 className="text-section font-semibold text-ink">
+                      已接入的 AI（{myAgents.length}）
+                    </h4>
                     <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
                       {myAgents.map((ag) => {
                         const isRevoked = Boolean(ag.revokedAt);
+                        const isLive = !isRevoked && Boolean(ag.lastHeartbeatAt);
                         const isBusy = busyAgentId === ag.id;
                         const restrictedToCurrent =
                           snapshot &&
@@ -1783,6 +1286,22 @@ export function SettingsCenter({
                                 <span className="font-mono text-caption text-ink-3">
                                   {ag.kind}
                                 </span>
+                                {!isRevoked && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-caption ${
+                                      isLive
+                                        ? "bg-done-soft font-medium text-done"
+                                        : "bg-sunken text-ink-3"
+                                    }`}
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${
+                                        isLive ? "bg-done" : "bg-ink-3"
+                                      }`}
+                                    />
+                                    {isLive ? "已连通" : "待首次连入"}
+                                  </span>
+                                )}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 text-caption">
                                 {!isRevoked && ag.webhookUrl && (
@@ -1820,7 +1339,8 @@ export function SettingsCenter({
                                             token: r.token,
                                             serverUrl: activeProfile.serverUrl || getServerUrl(),
                                           });
-                                          onToast("已生成新令牌与接入配置");
+                                          setShowAdvancedAgentSetup(true);
+                                          onToast("已生成新令牌与手动配置，已在下方高级区展开");
                                           onRefresh();
                                         } catch (err) {
                                           onToast(err instanceof Error ? err.message : String(err));
@@ -1856,7 +1376,8 @@ export function SettingsCenter({
                                             token: r.token,
                                             serverUrl: activeProfile.serverUrl || getServerUrl(),
                                           });
-                                          onToast(`已恢复 ${ag.name}`);
+                                          setShowAdvancedAgentSetup(true);
+                                          onToast(`已恢复 ${ag.name}，新令牌已在下方高级区展开`);
                                         } else {
                                           await rossyApi.revokeAgentToken(ag.id);
                                           onToast(`已吊销 ${ag.name}`);
@@ -1909,112 +1430,416 @@ export function SettingsCenter({
                         );
                       })}
                     </div>
+                  </section>
+                )}
+
+                {/* Collapsible Drawer 1: Advanced Manual MCP / Cursor / SKILL.md / Private Webhook */}
+                <section className="rounded-card border border-rule bg-surface">
+                  <button
+                    type="button"
+                    data-testid="toggle-advanced-agent-setup"
+                    aria-expanded={showAdvancedAgentSetup}
+                    onClick={() => setShowAdvancedAgentSetup((v) => !v)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-paper"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <SlidersHorizontal className="h-4 w-4 shrink-0 text-ink-3" />
+                      <div className="min-w-0">
+                        <div className="text-body font-medium text-ink">
+                          高级接入与手动配置
+                        </div>
+                        <div className="truncate text-caption text-ink-3">
+                          Cursor / OpenClaw / LangGraph、手动复制 MCP JSON、独立下载 SKILL.md 与私人 Webhook
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 text-ink-3 transition-transform ${
+                        showAdvancedAgentSetup ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {showAdvancedAgentSetup && (
+                    <div className="space-y-4 border-t border-rule px-4 py-4">
+                      {freshTokenBanner && freshMcpGuide && (
+                        <div className="space-y-3 rounded-card border border-rule-strong bg-paper p-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-body font-semibold text-ink">
+                                {freshTokenBanner.agentName} · 手动 MCP 接入配置
+                              </div>
+                              <div className="mt-0.5 text-caption text-ink-3">
+                                令牌仅显示这一次，请直接复制下方配置粘贴到你的客户端。
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setFreshTokenBanner(null)}
+                              className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                            >
+                              收起
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-tag border border-rule bg-surface px-3 py-2 text-caption">
+                            <div className="min-w-0">
+                              <span className="text-ink-3">MCP 端点：</span>
+                              <span className="select-all break-all font-mono text-ink">
+                                {freshMcpGuide.endpointUrl}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyValue(
+                                  "mcp-endpoint",
+                                  freshMcpGuide.endpointUrl,
+                                  "已复制远端 MCP 端点地址",
+                                )
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                            >
+                              {copiedKey === "mcp-endpoint" ? (
+                                <Check className="h-3 w-3 text-done" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              复制端点
+                            </button>
+                          </div>
+
+                          {freshMcpGuide.quickCommand && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-caption">
+                                <span className="font-medium text-ink">
+                                  {freshMcpGuide.quickCommand.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyValue(
+                                      "mcp-quick-cmd",
+                                      freshMcpGuide.quickCommand!.command,
+                                      "已复制终端接入命令",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                                >
+                                  {copiedKey === "mcp-quick-cmd" ? (
+                                    <Check className="h-3 w-3 text-done" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  复制命令
+                                </button>
+                              </div>
+                              <pre className="select-all overflow-x-auto whitespace-pre-wrap break-all rounded-tag border border-rule bg-surface px-3 py-2 font-mono text-caption text-ink">
+                                {freshMcpGuide.quickCommand.command}
+                              </pre>
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                              <span className="font-medium text-ink">{freshMcpGuide.formatLabel}</span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyValue(
+                                      "mcp-snippet",
+                                      freshMcpGuide.snippet,
+                                      "已复制完整 MCP 配置，直接粘贴保存即可",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover"
+                                >
+                                  {copiedKey === "mcp-snippet" ? (
+                                    <Check className="h-3 w-3 text-done" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  复制完整配置
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyValue(
+                                      "mcp-token",
+                                      freshTokenBanner.token,
+                                      "已复制个人 Agent 令牌",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                                >
+                                  {copiedKey === "mcp-token" ? (
+                                    <Check className="h-3 w-3 text-done" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  仅复制令牌
+                                </button>
+                              </div>
+                            </div>
+                            <pre className="select-all overflow-x-auto rounded-tag border border-rule bg-surface px-3 py-2.5 font-mono text-caption leading-relaxed text-ink">
+                              {freshMcpGuide.snippet}
+                            </pre>
+                            <div className="space-y-0.5 text-caption text-ink-3">
+                              <div>{freshMcpGuide.note}</div>
+                              <div className="font-mono">
+                                macOS：{freshMcpGuide.configPathMac} · Windows：{freshMcpGuide.configPathWin}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Manual Streamable HTTP MCP per-client list */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <h5 className="text-body font-semibold text-ink">
+                            {isTauriRuntime() ? "本机客户端桥接列表" : "按客户端生成手动 MCP 配置"}
+                          </h5>
+                          {isTauriRuntime() && (
+                            <button
+                              type="button"
+                              onClick={() => void loadLocalEnv()}
+                              className="inline-flex shrink-0 items-center gap-1 text-caption text-ink-2 hover:text-ink"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              重新检测
+                            </button>
+                          )}
+                        </div>
+                        <div className="divide-y divide-rule rounded-card border border-rule bg-paper/50">
+                          {detected.map((item) => {
+                            const existingOwn = myAgents.find(
+                              (a) => a.kind === item.kind && !a.revokedAt,
+                            );
+                            const busy = installingKind === item.kind;
+                            const isDesktop = isTauriRuntime();
+                            return (
+                              <div
+                                key={item.kind}
+                                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 text-body font-medium text-ink">
+                                    <span>{item.displayName}</span>
+                                    {item.rossyConfigured && (
+                                      <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
+                                        已配置
+                                      </span>
+                                    )}
+                                    {!isDesktop && existingOwn && (
+                                      <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
+                                        已登记
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 text-caption text-ink-3">
+                                    {item.note} · {item.configPath}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busy || !snapshot}
+                                  onClick={() => void handleInstallOrRepairAgent(item.kind)}
+                                  className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                                >
+                                  {busy
+                                    ? isDesktop
+                                      ? "写入中…"
+                                      : "生成中…"
+                                    : isDesktop
+                                      ? existingOwn
+                                        ? "修复配置并刷新令牌"
+                                        : "一键写入"
+                                      : existingOwn
+                                        ? "刷新并查看手动配置"
+                                        : "生成手动配置"}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Standalone SKILL.md copy/download */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-rule bg-paper px-3.5 py-3">
+                        <div className="min-w-0">
+                          <div className="text-body font-medium text-ink">
+                            协作规范文件（rossy-collab / SKILL.md）
+                          </div>
+                          <div className="mt-0.5 text-caption text-ink-3">
+                            使用上方一键安装已自动包含此文件；仅手动配置其他客户端时需要单独下载。
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyValue(
+                                "skill-md-card",
+                                ROSSY_COLLAB_SKILL_MD,
+                                "已复制 SKILL.md 内容",
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                          >
+                            {copiedKey === "skill-md-card" ? (
+                              <Check className="h-3 w-3 text-done" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            复制 SKILL.md
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              downloadRossySkillFile("SKILL.md");
+                              onToast("已开始下载 SKILL.md");
+                            }}
+                            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption text-ink hover:bg-sunken"
+                          >
+                            <Download className="h-3 w-3" />
+                            下载 SKILL.md
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Private Webhook */}
+                      <div className="space-y-3 rounded-card border border-rule bg-paper p-3.5">
+                        <div className="text-body font-semibold text-ink">
+                          登记私人 Webhook（OpenClaw / LangGraph）
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 text-caption sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-ink-2">框架类型</label>
+                            <select
+                              value={privKind}
+                              onChange={(e) => setPrivKind(e.target.value as "openclaw" | "langgraph")}
+                              className={inputCls}
+                            >
+                              <option value="openclaw">OpenClaw</option>
+                              <option value="langgraph">LangGraph</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-ink-2">显示名称</label>
+                            <input
+                              value={privName}
+                              onChange={(e) => setPrivName(e.target.value)}
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 text-caption sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-ink-2">Webhook URL</label>
+                            <input
+                              value={privWebhook}
+                              onChange={(e) => setPrivWebhook(e.target.value)}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 flex items-center justify-between text-ink-2">
+                              <span>HMAC 签名密钥（自动随机生成）</span>
+                              <button
+                                type="button"
+                                onClick={() => setPrivSecret(generateRandomWebhookSecret())}
+                                className="text-ink-2 hover:text-ink"
+                              >
+                                重新生成
+                              </button>
+                            </label>
+                            <input
+                              value={privSecret}
+                              onChange={(e) => setPrivSecret(e.target.value)}
+                              className={`${inputCls} font-mono`}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={savingWebhook || !snapshot}
+                            onClick={() => void handleRegisterWebhook()}
+                            className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                          >
+                            {savingWebhook ? "登记中…" : "登记 Webhook"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </section>
 
-                {/* Private Webhook */}
-                <section className="space-y-3 rounded-card border border-rule bg-surface p-4">
-                  <div className="text-section font-semibold text-ink">
-                    登记私人 Webhook（OpenClaw / LangGraph）
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 text-caption">
-                    <div>
-                      <label className="mb-1 block text-ink-2">框架类型</label>
-                      <select
-                        value={privKind}
-                        onChange={(e) => setPrivKind(e.target.value as "openclaw" | "langgraph")}
-                        className={inputCls}
-                      >
-                        <option value="openclaw">OpenClaw</option>
-                        <option value="langgraph">LangGraph</option>
-                      </select>
+                {/* Collapsible Drawer 2: MCP Audit Logs */}
+                <section className="rounded-card border border-rule bg-surface">
+                  <button
+                    type="button"
+                    aria-expanded={showAgentAuditLogs}
+                    onClick={() => setShowAgentAuditLogs((v) => !v)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-paper"
+                  >
+                    <div className="flex items-center gap-2 text-body font-medium text-ink">
+                      <span>MCP 调用记录</span>
+                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
+                        {auditLogs.length}
+                      </span>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-ink-2">显示名称</label>
-                      <input
-                        value={privName}
-                        onChange={(e) => setPrivName(e.target.value)}
-                        className={inputCls}
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 text-caption">
-                    <div>
-                      <label className="mb-1 block text-ink-2">Webhook URL</label>
-                      <input
-                        value={privWebhook}
-                        onChange={(e) => setPrivWebhook(e.target.value)}
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 flex items-center justify-between text-ink-2">
-                        <span>HMAC 签名密钥（自动随机生成）</span>
-                        <button
-                          type="button"
-                          onClick={() => setPrivSecret(generateRandomWebhookSecret())}
-                          className="text-ink-2 hover:text-ink"
-                        >
-                          重新生成
-                        </button>
-                      </label>
-                      <input
-                        value={privSecret}
-                        onChange={(e) => setPrivSecret(e.target.value)}
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={savingWebhook || !snapshot}
-                      onClick={() => void handleRegisterWebhook()}
-                      className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                    >
-                      {savingWebhook ? "登记中…" : "登记 Webhook"}
-                    </button>
-                  </div>
-                </section>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 text-ink-3 transition-transform ${
+                        showAgentAuditLogs ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
 
-                {/* My audit logs */}
-                <section className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-section font-semibold text-ink">调用记录</h4>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-caption text-ink-2">
-                      <input
-                        type="checkbox"
-                        checked={auditOnlyDenied}
-                        onChange={(e) => setAuditOnlyDenied(e.target.checked)}
-                        className="accent-ink"
-                      />
-                      只看被拒绝的调用
-                    </label>
-                  </div>
-                  <div className="max-h-56 divide-y divide-rule overflow-y-auto rounded-card border border-rule bg-surface text-caption">
-                    {auditLogs
-                      .filter((l) => !auditOnlyDenied || l.status !== "ok")
-                      .slice(0, 30)
-                      .map((l) => (
-                        <div key={l.id} className="flex items-center justify-between gap-2 px-3.5 py-2">
-                          <div className="min-w-0">
-                            <span className="font-medium text-ink">{l.agentName}</span>
-                            <span className="mx-1.5 font-mono text-ink-2">{l.target}</span>
-                            <span className="text-ink-3">{l.summary}</span>
-                          </div>
-                          <span
-                            className={`shrink-0 font-mono ${
-                              l.status === "ok" ? "text-done" : "text-collide"
-                            }`}
-                          >
-                            {l.status}
-                          </span>
-                        </div>
-                      ))}
-                    {auditLogs.length === 0 && (
-                      <div className="px-4 py-6 text-center text-ink-3">暂无调用记录</div>
-                    )}
-                  </div>
+                  {showAgentAuditLogs && (
+                    <div className="space-y-2 border-t border-rule px-4 py-3">
+                      <div className="flex items-center justify-end">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-caption text-ink-2">
+                          <input
+                            type="checkbox"
+                            checked={auditOnlyDenied}
+                            onChange={(e) => setAuditOnlyDenied(e.target.checked)}
+                            className="accent-ink"
+                          />
+                          只看被拒绝的调用
+                        </label>
+                      </div>
+                      <div className="max-h-56 divide-y divide-rule overflow-y-auto rounded-card border border-rule bg-paper/50 text-caption">
+                        {auditLogs
+                          .filter((l) => !auditOnlyDenied || l.status !== "ok")
+                          .slice(0, 30)
+                          .map((l) => (
+                            <div
+                              key={l.id}
+                              className="flex items-center justify-between gap-2 px-3.5 py-2"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-medium text-ink">{l.agentName}</span>
+                                <span className="mx-1.5 font-mono text-ink-2">{l.target}</span>
+                                <span className="text-ink-3">{l.summary}</span>
+                              </div>
+                              <span
+                                className={`shrink-0 font-mono ${
+                                  l.status === "ok" ? "text-done" : "text-collide"
+                                }`}
+                              >
+                                {l.status}
+                              </span>
+                            </div>
+                          ))}
+                        {auditLogs.length === 0 && (
+                          <div className="px-4 py-6 text-center text-ink-3">暂无调用记录</div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </section>
               </div>
             )}

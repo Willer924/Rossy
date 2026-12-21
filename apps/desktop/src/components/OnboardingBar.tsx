@@ -92,10 +92,10 @@ export function OnboardingBar({
         {agentActive ? <Check className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5 text-ink-2" />}
         <span>
           {agentActive
-            ? "个人 Agent 已连通"
+            ? "个人 AI 已连通"
             : agentRegistered
-              ? "1. 安装插件并激活 Agent"
-              : "1. 接入个人 Agent"}
+              ? "1. 激活个人 AI"
+              : "1. 30 秒接入个人 AI"}
         </span>
       </button>
 

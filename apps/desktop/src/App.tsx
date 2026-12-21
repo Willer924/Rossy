@@ -47,6 +47,7 @@ import { Avatar, GroupSwatch } from "./components/Identity";
 import { InboxView } from "./components/InboxView";
 import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
 import { NodeCreateDialog, type NodeCreatePreset } from "./components/NodeCreateDialog";
+import { AgentConnectModal } from "./components/AgentConnectWizard";
 import { OnboardingBar } from "./components/OnboardingBar";
 import { RightInspector } from "./components/RightInspector";
 import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
@@ -162,6 +163,7 @@ export function App() {
     getActiveProfile(),
   );
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
+  const [showAgentConnectModal, setShowAgentConnectModal] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialQuery.settings,
@@ -717,6 +719,7 @@ export function App() {
       showNewProject ||
       showNewGroupModal ||
       showAddAccountModal ||
+      showAgentConnectModal ||
       pendingDeleteNode,
   );
   const hasOpenModal = Boolean(settingsSection || hasBlockingDialog);
@@ -1953,7 +1956,13 @@ export function App() {
             {isSidebarExpanded && (
               <button
                 type="button"
-                onClick={() => setSettingsSection("my_agents")}
+                onClick={() => {
+                  if (personalAgentStatus.state === "unconfigured") {
+                    setShowAgentConnectModal(true);
+                  } else {
+                    setSettingsSection("my_agents");
+                  }
+                }}
                 title={personalAgentStatus.tooltip}
                 data-testid="sidebar-agent-status"
                 className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
@@ -2686,7 +2695,7 @@ export function App() {
                 dismissed={onboardingDismissed}
                 simBusy={simBusy}
                 onDismiss={handleDismissOnboarding}
-                onOpenAgentSetup={() => setSettingsSection("my_agents")}
+                onOpenAgentSetup={() => setShowAgentConnectModal(true)}
                 onRunSimulation={() => void handleRunSimulation()}
                 onClearSimulation={() => void handleClearSimulation()}
                 onOpenInvite={() => setSettingsSection("members_invites")}
@@ -2941,6 +2950,19 @@ export function App() {
           onToast={showToast}
         />
       )}
+
+      {/* Focused 3-Step Personal AI Connect Wizard Modal (zero settings distraction) */}
+      <AgentConnectModal
+        open={showAgentConnectModal}
+        snapshot={snapshot}
+        activeProfile={activeProfile}
+        onClose={() => setShowAgentConnectModal(false)}
+        onRefresh={refreshWorkspace}
+        onToast={showToast}
+        onRunSimulation={() => void handleRunSimulation()}
+        onOpenFullSettings={() => setSettingsSection("my_agents")}
+        simBusy={simBusy}
+      />
 
       {/* Full-Screen Settings Center (works even when offline so Server URL is always reachable!) */}
       <SettingsCenter
