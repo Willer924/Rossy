@@ -18,11 +18,12 @@
 
 ---
 
-### 45 秒核心闭环（点一次「同意」，个人 Agent 零复制直读交接文档）
+### 24 秒完整闭环实景演示（注册 → 接上个人 AI → 零复制直读交接文档 → 确认 AI 建图 → 创建正式项目）
 
-> **闭环三幕**：① 上游队友（或其 Agent）在 Rossy 发布交接文档 → ② 下游成员点击 **同意并推给 Agent** → ③ 切回自己的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息，Hook 自动把完整规范正文注入上下文，Rossy 界面实时亮起 **绿色已读回执**（无需任何手动复制粘贴）。
->
-> *(待录制并替换为 45 秒端到端 GIF / 视频：`docs/assets/rossy-handoff-demo.gif`)*
+<div align="center">
+  <img src="docs/assets/rossy-handoff-demo.gif" alt="Rossy 端到端协作闭环演示" width="920" />
+  <p><sub>全流程实景录制（<a href="docs/assets/rossy-handoff-demo.mp4">下载 1280×720 高清 MP4 原片</a>）：① 选定个人 AI（Antigravity / Codex / WorkBuddy / Claude Code）一键连接 → ② 虚拟队友发来规范文档，本人点击「同意并推给 Agent」后个人 AI 自动直读并亮起绿灯 → ③ 画布直接拍板 AI 虚线新建节点 → ④ 邀请队友并一键创建正式项目。</sub></p>
+</div>
 
 ### 暖纸浅色（Swiss Warm Paper）与曜石深色（Obsidian Amber）
 
@@ -49,11 +50,11 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 1. **AI 文档交接 + 本人同意后零复制自动注入（Consent-First Hook Plugins）**
    - 上游成员或 Agent 通过 `rossy_publish_artifact` 发布带版本管理（`v1 / v2`）的 Markdown 交接文档后，系统按依赖边自动投递给下游负责人；
    - **严格的人类同意边界**：未获本人点击 **同意并推给 Agent** 前，Hook 与 MCP 绝不泄露正文内容；点击同意后，**Antigravity（`PreInvocation`）、Codex / WorkBuddy / Claude Code（`UserPromptSubmit`）** 插件会在下一次对话自动注入完整正文，并实时回写绿色已读回执（`已由 <Agent> 读取`）。
-2. **一行命令装齐插件 + 单人「模拟队友」演练**
-   - Web 与桌面端设置页直接生成专属一行安装命令（支持 macOS / Linux / Windows PowerShell），10 秒装齐 **MCP + Skill + 零复制 Hook**；
-   - 新工作空间内置顶部 **3 步新手引导条** 与 **一键模拟队友交接演练**（以演示队友身份发来真实规范文档与幽灵建图提案，单人即可跑通全闭环，并支持一键清理全部演示数据）。
-3. **跨人依赖与 AI 幽灵建图提案（`GraphChangeSet`）**
-   - Agent 可通过 MCP 提交结构化建图/连线提案，在画布上以幽灵节点预览，按跨人权限逐项审批落图并支持一键撤回；
+2. **30 秒「发给 AI 自动装」+ 4 步毛玻璃新手引导流**
+   - 无需手动折腾配置文件或终端：内置显眼的 **macOS / Linux 与 Windows 切换开关**，默认支持「发给 AI 自动装」一句话指令（也提供终端一行命令与桌面端免复制一键写入），10 秒装齐 **MCP + Skill + 零复制 Hook**；
+   - 新注册空间自动进入 **4 步毛玻璃聚焦引导**：`① 接入个人 AI → ② 30 秒模拟队友实景演练（左下角实时任务卡）→ ③ 一键邀请队友（可选）→ ④ 毕业新建正式项目并隐藏或彻底删除快速上手沙盒`。
+3. **跨人依赖与画布直出 AI 待确认节点（`GraphChangeSet`）**
+   - Agent 可通过 MCP 提交结构化建图/连线提案，直接在画布上渲染为虚线预览节点，本人点一下 **确认新建 / 忽略** 即可正式落图并支持一键撤回；
    - 遇到阻塞请求时自动匹配或物化待认领节点，打通完整依赖闭环。
 4. **零手动状态 + 研发/非研发双轨同图 + 清爽三栏右侧栏**
    - 节点状态（`进行中 / 待确认 / 待本人确认 / 已阻塞 / 已完成 / 未开始`）由讨论线程、上下游依赖、Git Worktree 遥测、GitHub PR/CI 与 Agent 动作自动推导；
@@ -63,7 +64,7 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
    - 针对 **新协作请求 / AI 交接文档 / 待确认建图提案** 自动推送带节点直达链接的提醒（内置 SSRF 校验，且仅限小组可见的私密节点绝不外泄至公共群）。
 6. **私有自托管 & 多租户公测双模式 · 数据主权在你手里**
    - 默认单团队私有模式（`ROSSY_PUBLIC_SIGNUP=false`），全部数据落在单文件 SQLite WAL；
-   - 开启 `ROSSY_PUBLIC_SIGNUP=true` 后自动切换为严格按 `workspace_id` 隔离的多租户公测模式；所有个人 Agent 令牌均按成员隔离，支持细粒度权限开关、一键轮换与立即吊销。
+   - 开启 `ROSSY_PUBLIC_SIGNUP=true` 后自动切换为严格按 `workspace_id` 隔离的多租户公测模式，支持 **Resend 邮箱验证码注册 / 找回密码**、**全自托管零第三方依赖无感防刷**（开/关 VPN 及桌面端全兼容）与项目归档隐藏/删除；所有个人 Agent 令牌均按成员隔离，支持细粒度权限开关、一键轮换与立即吊销。
 
 ---
 
@@ -72,7 +73,7 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 ### 方式 1：推荐路径 — 45 秒跑通 Web 体验 + 个人 Agent 插件
 
 1. 直接打开公测体验云端 **[https://getrossy.me](https://getrossy.me)**（或下载 [GitHub Releases](https://github.com/Willer924/Rossy/releases) 中的 macOS / Windows 桌面端）30 秒完成邮箱注册；
-2. 点击顶部引导条的 **1. 接入个人 Agent**，选择你正在使用的客户端，复制专属一行安装命令在终端执行：
+2. 登录后跟随 **第 1 步毛玻璃引导弹窗**，选定你的 AI 工具与系统（`macOS / Linux` 或 `Windows`），点击生成并复制安装指令，直接发给你的 AI 让它自动装好（或在终端运行一行命令）：
 
 | 客户端 | 支持能力 | 一行安装命令模板（推荐在设置页一键生成含令牌命令） |
 | :--- | :--- | :--- |
@@ -81,7 +82,7 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 | **WorkBuddy Desktop** | MCP + Skill + `UserPromptSubmit` 自动注入 Hook | Windows PowerShell：`curl.exe -sS <SERVER>/api/v1/plugins/install-rossy-plugin.mjs -o "$env:TEMP\install-rossy-plugin.mjs" ; node "$env:TEMP\install-rossy-plugin.mjs" --client workbuddy` |
 | **Claude Code** | MCP + Skill + `UserPromptSubmit` 自动注入 Hook | `... --client claude` |
 
-3. 点击引导条的 **2. 体验模拟队友交接**，在画布点击 **同意并推给 Agent**，切回你的 Agent 说一句「看看刚才交接的规范文档」，当场验收零复制直读与幽灵建图落图！
+3. 个人 AI 亮绿灯后点击 **开始 30 秒模拟队友交接体验**，按画布左下角任务卡点击 **同意并推给 Agent** 与 **确认新建**，当场验收零复制直读与画布 AI 建图，随后按引导一键创建你的第一个正式项目！
 
 > **桌面端进阶增强**（[GitHub Releases](https://github.com/Willer924/Rossy/releases)）：在 Web 全部能力之上，额外提供 **本机 Git Worktree 实时冲突雷达**、**本机无头 CLI 执行闭环（`agy` / `codex` / `claude`）** 与系统托盘通知。
 > - macOS 未签名安装包首次打开可执行：`xattr -cr /Applications/Rossy.app`

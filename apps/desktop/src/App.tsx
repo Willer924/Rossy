@@ -180,6 +180,7 @@ export function App() {
   const welcomeCheckedProfileKeyRef = useRef<string | null>(null);
   const prevHasLiveAgentRef = useRef<boolean | null>(null);
   const simAutoAdvancedRef = useRef(false);
+  const simAutoAdvanceTimerRef = useRef<number | null>(null);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialQuery.settings,
@@ -549,6 +550,10 @@ export function App() {
     setSimulationGuideActive(false);
     prevHasLiveAgentRef.current = null;
     simAutoAdvancedRef.current = false;
+    if (simAutoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(simAutoAdvanceTimerRef.current);
+      simAutoAdvanceTimerRef.current = null;
+    }
     welcomeCheckedProfileKeyRef.current = null;
   }, []);
 
@@ -1633,6 +1638,10 @@ export function App() {
   // doc consumption by personal AI and AI draft node resolution are completed!
   useEffect(() => {
     if (!simulationGuideActive || !snapshot || !hasSimulatedDrill || onboardingModalStage !== null) {
+      if (simAutoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(simAutoAdvanceTimerRef.current);
+        simAutoAdvanceTimerRef.current = null;
+      }
       return;
     }
     const simDispatchConsumed = (snapshot.agentDispatches ?? []).some(
@@ -1647,12 +1656,12 @@ export function App() {
     );
     if (simDispatchConsumed && !hasPendingSimChangeSet && !simAutoAdvancedRef.current) {
       simAutoAdvancedRef.current = true;
-      const timer = window.setTimeout(() => {
+      simAutoAdvanceTimerRef.current = window.setTimeout(() => {
+        simAutoAdvanceTimerRef.current = null;
         setSimulationGuideActive(false);
         setOnboardingWelcomeMode(false);
         setOnboardingModalStage("invite");
       }, 900);
-      return () => window.clearTimeout(timer);
     }
   }, [
     simulationGuideActive,
@@ -1661,6 +1670,15 @@ export function App() {
     onboardingModalStage,
     currentMemberId,
   ]);
+
+  useEffect(() => {
+    return () => {
+      if (simAutoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(simAutoAdvanceTimerRef.current);
+        simAutoAdvanceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleRunSimulation = useCallback(async () => {
     if (!activeProjectId || simBusy) return;
