@@ -63,6 +63,29 @@ export function getActiveSessionToken(): string | null {
   return getActiveProfile()?.sessionToken ?? null;
 }
 
+const unauthorizedListeners = new Set<(rejectedToken: string) => void>();
+
+/**
+ * Subscribe to 401 responses on authenticated API calls so the app immediately
+ * invalidates stale/revoked sessions instead of staying stuck in a half-loaded shell.
+ */
+export function onAuthUnauthorized(listener: (rejectedToken: string) => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyAuthUnauthorized(rejectedToken: string): void {
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener(rejectedToken);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -98,6 +121,9 @@ async function apiJson<T>(
     details?: unknown;
   };
   if (!res.ok) {
+    if (res.status === 401 && token && !options.skipAuth && path !== "/api/v1/auth/logout") {
+      notifyAuthUnauthorized(token);
+    }
     const err = new Error(data.error || `服务器返回错误（${res.status}），请稍后重试`) as Error & {
       status?: number;
       code?: string;
@@ -1121,8 +1147,14 @@ export function subscribeRossyEvents(
         const issued = await rossyApi.issueSseTicket(projectId);
         if (closed) return;
         qs.set("ticket", issued.ticket);
-      } catch {
+      } catch (err) {
         if (closed) return;
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 401) {
+          closed = true;
+          hooks.onError?.(true);
+          return;
+        }
         disconnectedSinceOpen = true;
         hooks.onError?.(false);
         reconnectTimer = setTimeout(() => void connect(), 2500);

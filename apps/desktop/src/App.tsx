@@ -29,11 +29,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import {
   isTauriRuntime,
   nativeBridge,
+  onAuthUnauthorized,
   rossyApi,
   subscribeRossyEvents,
 } from "./api";
 import {
   getActiveProfile,
+  isProfileSessionValid,
   listSavedProfiles,
   loadDeviceSettings,
   markProfileExpired,
@@ -163,6 +165,10 @@ export function App() {
     getActiveProfile(),
   );
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
+  const [reauthTarget, setReauthTarget] = useState<{
+    serverUrl: string;
+    email?: string;
+  } | null>(null);
   const [showAgentConnectModal, setShowAgentConnectModal] = useState(false);
   const [agentConnectWelcomeMode, setAgentConnectWelcomeMode] = useState(false);
   const welcomeCheckedProfileKeyRef = useRef<string | null>(null);
@@ -532,10 +538,35 @@ export function App() {
     notifiedConflictsRef.current.clear();
   }, []);
 
+  const handleSessionExpired = useCallback(
+    (profileId: string) => {
+      const updated = markProfileExpired(profileId, true);
+      resetWorkspaceState();
+      setSavedProfiles(updated);
+      const cur = updated.find((p) => p.id === profileId) ?? null;
+      setActiveProfile(cur);
+      setShowAddAccountModal(false);
+      setReauthTarget(null);
+      setSettingsSection(null);
+      setShowAgentConnectModal(false);
+    },
+    [resetWorkspaceState],
+  );
+
+  useEffect(() => {
+    return onAuthUnauthorized((rejectedToken) => {
+      const current = getActiveProfile();
+      if (!current || !isProfileSessionValid(current) || current.sessionToken !== rejectedToken) {
+        return;
+      }
+      handleSessionExpired(current.id);
+    });
+  }, [handleSessionExpired]);
+
   const loadProjectsAndSnapshot = useCallback(
     async (targetProjectId?: string, memberId?: string): Promise<ProjectSnapshot | null> => {
       const profile = getActiveProfile();
-      if (!profile || profile.expired) return null;
+      if (!profile || !isProfileSessionValid(profile)) return null;
       const seq = ++reqSeqRef.current;
       const isStale = () => {
         if (seq !== reqSeqRef.current) return true;
@@ -613,13 +644,7 @@ export function App() {
         if (isStale()) return null;
         const status = statusOf(err);
         if (status === 401) {
-          // B-12 fix: mark account expired instead of deleting saved profile!
-          const updated = markProfileExpired(profile.id, true);
-          setSavedProfiles(updated);
-          const cur = updated.find((p) => p.id === profile.id) ?? null;
-          setActiveProfile(cur);
-          setShowAddAccountModal(true);
-          showToast("登录状态已过期，请重新登录（已保留账号信息）");
+          handleSessionExpired(profile.id);
           return null;
         }
         if (err instanceof TypeError || (typeof status === "number" && status >= 500)) {
@@ -634,7 +659,7 @@ export function App() {
         return null;
       }
     },
-    [showToast],
+    [handleSessionExpired, showToast],
   );
 
   const refreshWorkspace = useCallback(() => {
@@ -702,13 +727,13 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!activeProfile || activeProfile.expired) return;
+    if (!activeProfile || !isProfileSessionValid(activeProfile)) return;
     void loadProjectsAndSnapshot(undefined, activeProfile.memberId);
   }, [activeProfile, loadProjectsAndSnapshot]);
 
   // Offline exponential-backoff auto-retry
   useEffect(() => {
-    if (serverOnline || !activeProfile || activeProfile.expired) return;
+    if (serverOnline || !activeProfile || !isProfileSessionValid(activeProfile)) return;
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(Math.max(offlineFailures, 1), 5));
     const timer = setTimeout(() => {
       void loadProjectsAndSnapshot();
@@ -731,7 +756,7 @@ export function App() {
 
   // Non-canvas macOS two-finger horizontal swipe navigation (right = back, left = forward)
   const swipeIndicator = useTrackpadSwipeNav({
-    enabled: Boolean(activeProfile && !hasBlockingDialog),
+    enabled: Boolean(isProfileSessionValid(activeProfile) && !hasBlockingDialog),
     canGoBack,
     canGoForward,
     onBack: handleNavBack,
@@ -856,7 +881,7 @@ export function App() {
   const [sseEpoch, setSseEpoch] = useState(0);
   const sseRetryRef = useRef(0);
   useEffect(() => {
-    if (!activeProfile || activeProfile.expired || !activeProjectId || !serverOnline) return;
+    if (!activeProfile || !isProfileSessionValid(activeProfile) || !activeProjectId || !serverOnline) return;
     const memberId = activeProfile.memberId;
     const projectId = activeProjectId;
     let disposed = false;
@@ -1090,7 +1115,7 @@ export function App() {
     if (
       !isTauriRuntime() ||
       !activeProfile ||
-      activeProfile.expired ||
+      !isProfileSessionValid(activeProfile) ||
       !deviceSettings.autoWatchEnabled ||
       !deviceSettings.repoPath
     ) {
@@ -1187,17 +1212,23 @@ export function App() {
   }, []);
 
   function handleSwitchAccountProfile(profile: SavedAccountProfile) {
+    setShowAccountMenu(false);
+    if (!isProfileSessionValid(profile)) {
+      if (isProfileSessionValid(activeProfile)) {
+        setReauthTarget({ serverUrl: profile.serverUrl, email: profile.email });
+        setShowAddAccountModal(true);
+        showToast(`${profile.displayName} 登录已失效，请重新验证`);
+      } else {
+        setActiveProfileId(profile.id);
+        setActiveProfile(profile);
+      }
+      return;
+    }
     setActiveProfileId(profile.id);
     resetWorkspaceState();
     setActiveProfile(profile);
     setSavedProfiles(listSavedProfiles());
-    setShowAccountMenu(false);
-    if (profile.expired) {
-      setShowAddAccountModal(true);
-      showToast(`${profile.displayName} 登录已过期，请重新验证`);
-    } else {
-      showToast(`已切换到 ${profile.displayName}（${profile.workspaceName}）`);
-    }
+    showToast(`已切换到 ${profile.displayName}（${profile.workspaceName}）`);
   }
 
   async function handleLogoutCurrentProfile() {
@@ -1458,11 +1489,23 @@ export function App() {
     return Math.round(sum / snapshot.nodes.length);
   }, [snapshot]);
 
-  // Require real authentication when no saved profile exists
-  if (!activeProfile) {
+  // Require a valid authenticated session whenever no profile exists or the active session has expired
+  if (!activeProfile || !isProfileSessionValid(activeProfile)) {
+    const otherValidProfiles = savedProfiles.filter((p) => isProfileSessionValid(p));
     return (
       <AuthScreen
+        key={activeProfile?.id ?? "fresh"}
+        initialServerUrl={activeProfile?.serverUrl}
+        expiredProfile={activeProfile ?? undefined}
+        otherValidProfiles={otherValidProfiles}
+        onSwitchValidProfile={(profile) => handleSwitchAccountProfile(profile)}
+        onDismissExpiredProfile={(profileId) => {
+          const next = removeSavedProfile(profileId);
+          setSavedProfiles(listSavedProfiles());
+          setActiveProfile(next);
+        }}
         onAuthenticated={(profile) => {
+          resetWorkspaceState();
           setSavedProfiles(listSavedProfiles());
           setActiveProfile(profile);
           showToast(`欢迎回来，${profile.displayName}`);
@@ -2154,32 +2197,47 @@ export function App() {
                   {savedProfiles.map((prof) => {
                     const isAct = prof.id === activeProfile.id;
                     return (
-                      <button
-                        key={prof.id}
-                        type="button"
-                        onClick={() => handleSwitchAccountProfile(prof)}
-                        aria-current={isAct}
-                        className={`flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left ${
-                          isAct ? "bg-sunken" : "hover:bg-sunken"
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-body">
-                            <span
-                              className={`truncate ${isAct ? "font-medium text-ink" : "text-ink-2"}`}
-                            >
-                              {prof.displayName}
-                            </span>
-                            {prof.expired && (
-                              <span className="shrink-0 text-caption text-collide">已过期</span>
-                            )}
+                      <div key={prof.id} className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchAccountProfile(prof)}
+                          aria-current={isAct}
+                          className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left ${
+                            isAct ? "bg-sunken" : "hover:bg-sunken"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-body">
+                              <span
+                                className={`truncate ${isAct ? "font-medium text-ink" : "text-ink-2"}`}
+                              >
+                                {prof.displayName}
+                              </span>
+                              {prof.expired && (
+                                <span className="shrink-0 text-caption text-collide">已过期</span>
+                              )}
+                            </div>
+                            <div className="truncate text-caption text-ink-3">
+                              {prof.workspaceName}
+                            </div>
                           </div>
-                          <div className="truncate text-caption text-ink-3">
-                            {prof.workspaceName}
-                          </div>
-                        </div>
-                        {isAct && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
-                      </button>
+                          {isAct && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+                        </button>
+                        {prof.expired && !isAct && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              removeSavedProfile(prof.id);
+                              setSavedProfiles(listSavedProfiles());
+                            }}
+                            title="移除失效账号记录"
+                            aria-label={`移除失效账号 ${prof.displayName}`}
+                            className="shrink-0 rounded p-1 text-ink-3 hover:bg-sunken hover:text-ink"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -3199,10 +3257,15 @@ export function App() {
       {showAddAccountModal && (
         <AuthScreen
           mode="modal"
-          initialServerUrl={activeProfile.serverUrl}
-          onClose={() => setShowAddAccountModal(false)}
+          initialServerUrl={reauthTarget?.serverUrl ?? activeProfile.serverUrl}
+          initialEmail={reauthTarget?.email}
+          onClose={() => {
+            setShowAddAccountModal(false);
+            setReauthTarget(null);
+          }}
           onAuthenticated={(profile) => {
             setShowAddAccountModal(false);
+            setReauthTarget(null);
             handleSwitchAccountProfile(profile);
           }}
         />

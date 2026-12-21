@@ -210,6 +210,12 @@ export function setActiveProfileId(profileId: string | null): void {
   }
 }
 
+export function isProfileSessionValid(
+  profile: SavedAccountProfile | null | undefined,
+): boolean {
+  return Boolean(profile && !profile.expired && profile.sessionToken.trim());
+}
+
 export function getActiveProfile(): SavedAccountProfile | null {
   const profiles = listSavedProfiles();
   if (profiles.length === 0) return null;
@@ -243,7 +249,17 @@ export function upsertSavedProfile(
     authMode: user.authMode,
     addedAt: new Date().toISOString(),
   };
-  const existing = listSavedProfiles().filter((p) => p.id !== id);
+  const normalizedEmail = (user.member.email ?? "").trim().toLowerCase();
+  const existing = listSavedProfiles().filter(
+    (p) =>
+      p.id !== id &&
+      !(
+        p.expired &&
+        p.serverUrl === cleanUrl &&
+        normalizedEmail &&
+        p.email.trim().toLowerCase() === normalizedEmail
+      ),
+  );
   // Save plaintext first until Keychain confirms persistence (B-12: avoids losing token on non-macOS).
   saveProfiles([profile, ...existing]);
   if (isTauriEnv()) {

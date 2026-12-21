@@ -77,11 +77,21 @@ function formatHostLabel(rawUrl: string): string {
 export function AuthScreen({
   mode = "fullscreen",
   initialServerUrl,
+  initialEmail,
+  expiredProfile,
+  otherValidProfiles,
+  onSwitchValidProfile,
+  onDismissExpiredProfile,
   onAuthenticated,
   onClose,
 }: {
   mode?: "fullscreen" | "modal";
   initialServerUrl?: string;
+  initialEmail?: string;
+  expiredProfile?: SavedAccountProfile;
+  otherValidProfiles?: SavedAccountProfile[];
+  onSwitchValidProfile?: (profile: SavedAccountProfile) => void;
+  onDismissExpiredProfile?: (profileId: string) => void;
   onAuthenticated: (profile: SavedAccountProfile) => void;
   onClose?: () => void;
 }) {
@@ -102,7 +112,11 @@ export function AuthScreen({
   );
 
   // Login form
-  const [email, setEmail] = useState("");
+  const prefillEmail = (() => {
+    const candidate = (initialEmail ?? expiredProfile?.email ?? "").trim();
+    return candidate && !candidate.endsWith("@rossy.local") ? candidate : "";
+  })();
+  const [email, setEmail] = useState(prefillEmail);
   const [password, setPassword] = useState("");
 
   // Public self-registration form (isolated workspace per signup)
@@ -547,6 +561,47 @@ export function AuthScreen({
             </div>
           )}
         </>
+      )}
+
+      {expiredProfile && (
+        <div
+          role="status"
+          data-testid="expired-session-notice"
+          className="rossy-fade-up mb-4 rounded-btn border border-wait/35 bg-wait-soft px-3 py-2.5 text-caption text-ink"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 leading-relaxed">
+              <span className="font-medium">{expiredProfile.displayName}</span>
+              {" "}的登录状态已失效，请重新登录或注册新空间。
+            </div>
+            {onDismissExpiredProfile && (
+              <button
+                type="button"
+                onClick={() => onDismissExpiredProfile(expiredProfile.id)}
+                title="清除本地失效记录"
+                aria-label="清除本地失效记录"
+                className="shrink-0 rounded p-0.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {otherValidProfiles && otherValidProfiles.length > 0 && onSwitchValidProfile && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-wait/20 pt-2">
+              <span className="text-ink-2">或切换到已登录账号：</span>
+              {otherValidProfiles.map((prof) => (
+                <button
+                  key={prof.id}
+                  type="button"
+                  onClick={() => onSwitchValidProfile(prof)}
+                  className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink transition-colors hover:bg-hover"
+                >
+                  {prof.displayName} · {prof.workspaceName}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {error && (

@@ -12,7 +12,13 @@ import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
-import { isLocalServerUrl } from "../src/authStorage.ts";
+import {
+  isLocalServerUrl,
+  isProfileSessionValid,
+  listSavedProfiles,
+  markProfileExpired,
+  upsertSavedProfile,
+} from "../src/authStorage.ts";
 import {
   buildAgentReadArtifactPrompt,
   selectLatestActiveArtifacts,
@@ -763,4 +769,71 @@ test("selectUpstreamHandoffArtifacts aggregates versioned handoffs, ack states, 
   });
   assert.match(prompt, /rossy_read_artifact\(artifactId="art_v2"\)/);
   assert.match(prompt, /v2/);
+});
+
+test("isProfileSessionValid rejects expired or empty-token profiles and upsertSavedProfile prunes stale expired duplicates", () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const prevLocal = (globalThis as Record<string, unknown>).localStorage;
+  const prevSession = (globalThis as Record<string, unknown>).sessionStorage;
+  (globalThis as Record<string, unknown>).localStorage = mockStorage;
+  (globalThis as Record<string, unknown>).sessionStorage = mockStorage;
+  try {
+    const oldProfile = upsertSavedProfile(
+      "https://getrossy.me",
+      {
+        authMode: "strict",
+        workspace: { id: "ws_old", name: "111 的空间", createdAt: "2026-12-21T00:00:00Z" },
+        member: {
+          id: "m_old",
+          displayName: "111",
+          email: "test@example.com",
+          workspaceRole: "owner",
+          defaultAutonomy: "draft_for_owner",
+          manifest: { roles: [], keywords: [], summary: "" },
+        },
+      },
+      "tok_old_123",
+    );
+    assert.equal(isProfileSessionValid(oldProfile), true);
+
+    const afterExpire = markProfileExpired(oldProfile.id, true);
+    assert.equal(afterExpire.length, 1);
+    assert.equal(isProfileSessionValid(afterExpire[0]), false);
+
+    // Re-registering the same email on a brand-new workspace should automatically remove the stale expired duplicate
+    const freshProfile = upsertSavedProfile(
+      "https://getrossy.me",
+      {
+        authMode: "strict",
+        workspace: { id: "ws_new", name: "新空间", createdAt: "2026-12-21T01:00:00Z" },
+        member: {
+          id: "m_new",
+          displayName: "新用户",
+          email: "TEST@example.com",
+          workspaceRole: "owner",
+          defaultAutonomy: "draft_for_owner",
+          manifest: { roles: [], keywords: [], summary: "" },
+        },
+      },
+      "tok_fresh_456",
+    );
+    assert.equal(isProfileSessionValid(freshProfile), true);
+    const profiles = listSavedProfiles();
+    assert.equal(profiles.length, 1);
+    assert.equal(profiles[0]?.id, freshProfile.id);
+  } finally {
+    if (prevLocal === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+    else (globalThis as Record<string, unknown>).localStorage = prevLocal;
+    if (prevSession === undefined) delete (globalThis as Record<string, unknown>).sessionStorage;
+    else (globalThis as Record<string, unknown>).sessionStorage = prevSession;
+  }
 });
