@@ -18,6 +18,14 @@ export interface EmailVerificationPayload {
   locale?: RossyLocale;
 }
 
+export interface AdminAlertEmailPayload {
+  to: string;
+  subject: string;
+  headline: string;
+  bodyText: string;
+  publicUrl?: string;
+}
+
 export interface EmailSendResult {
   ok: boolean;
   provider: "resend" | "custom";
@@ -28,6 +36,7 @@ export interface EmailSendResult {
 export interface EmailSender {
   isConfigured(): boolean;
   sendVerificationCode(input: EmailVerificationPayload): Promise<EmailSendResult>;
+  sendAdminAlert?(input: AdminAlertEmailPayload): Promise<EmailSendResult>;
 }
 
 export type TurnstileVerifier = (token: string, remoteIp?: string) => Promise<boolean>;
@@ -119,6 +128,33 @@ export function buildVerificationEmailContent(input: EmailVerificationPayload): 
   return { subject, html, text };
 }
 
+export function buildAdminAlertEmailContent(input: AdminAlertEmailPayload): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const safeSite = escapeHtml((input.publicUrl || "https://getrossy.me").replace(/\/$/, ""));
+  const safeHeadline = escapeHtml(input.headline);
+  const safeBodyHtml = escapeHtml(input.bodyText).replace(/\n/g, "<br/>");
+  const html = `<!doctype html>
+<html lang="zh-CN">
+  <body style="margin:0;padding:24px;background:#f7f5f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC',sans-serif;color:#1a1816;">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e7e2d9;border-radius:12px;padding:26px;">
+      <div style="font-size:14px;font-weight:700;color:#b45309;margin-bottom:10px;">Rossy Admin Quota Guard</div>
+      <h1 style="margin:0 0 12px;font-size:18px;font-weight:600;color:#1a1816;">${safeHeadline}</h1>
+      <div style="margin:0 0 18px;padding:14px 16px;background:#faf8f4;border:1px solid #e7e2d9;border-radius:8px;font-size:13px;line-height:1.65;color:#3f3a34;">
+        ${safeBodyHtml}
+      </div>
+      <div style="padding-top:12px;border-top:1px solid #eee9e1;font-size:12px;color:#8e877e;">
+        Rossy Operations Monitor · <a href="${safeSite}/?admin=metrics" style="color:#6e6860;text-decoration:none;">${safeSite}/?admin=metrics</a>
+      </div>
+    </div>
+  </body>
+</html>`;
+  const text = `${input.headline}\n\n${input.bodyText}\n\nDashboard: ${(input.publicUrl || "https://getrossy.me").replace(/\/$/, "")}/?admin=metrics`;
+  return { subject: input.subject, html, text };
+}
+
 export class ResendEmailSender implements EmailSender {
   private readonly apiKey: string;
   private readonly from: string;
@@ -167,6 +203,56 @@ export class ResendEmailSender implements EmailSender {
         id?: string;
         message?: string;
         name?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          provider: "resend",
+          error: data.message || `Resend HTTP ${res.status}`,
+        };
+      }
+      return {
+        ok: true,
+        provider: "resend",
+        ...(data.id ? { messageId: data.id } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: "resend",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async sendAdminAlert(input: AdminAlertEmailPayload): Promise<EmailSendResult> {
+    if (!this.isConfigured()) {
+      return {
+        ok: false,
+        provider: "resend",
+        error: "未配置 ROSSY_RESEND_API_KEY",
+      };
+    }
+    const { subject, html, text } = buildAdminAlertEmailContent(input);
+    try {
+      const res = await fetch(`${this.apiBaseUrl}/emails`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          from: this.from,
+          to: [input.to],
+          subject,
+          html,
+          text,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        message?: string;
       };
       if (!res.ok) {
         return {

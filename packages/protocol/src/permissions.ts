@@ -109,6 +109,7 @@ export function requiredScopeForRestRoute(
   // Identity, governance and owner-only decisions are reserved for humans.
   if (
     path === "/api/v1/admin/metrics" ||
+    path === "/api/v1/admin/metrics/test-alert" ||
     path.startsWith("/api/v1/agents") ||
     path.startsWith("/api/v1/workspace") ||
     path === "/api/v1/members" ||
@@ -133,6 +134,7 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/artifacts\/[^/]+\/dispatch-agent$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/dispatch-agent$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/chat-bots(\/[^/]+(\/test)?)?$/.test(path) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/weekly-report\/push$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/simulate-handoff$/.test(path) ||
     (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/archive$/.test(path)) ||
     (m === "DELETE" && /^\/api\/v1\/projects\/[^/]+$/.test(path)) ||

@@ -275,6 +275,7 @@ export class RossyService {
   readonly resendDailyLimit: number;
   readonly resendAlertThreshold: number;
   private readonly adminAlertWebhookUrl?: string;
+  private readonly adminAlertEmail?: string;
   private readonly adminAlertWebhookSender?: (
     url: string,
     payload: Record<string, unknown>,
@@ -295,6 +296,7 @@ export class RossyService {
       resendDailyLimit?: number;
       resendAlertThreshold?: number;
       adminAlertWebhookUrl?: string;
+      adminAlertEmail?: string;
       adminAlertWebhookSender?: (url: string, payload: Record<string, unknown>) => Promise<void>;
       turnstileSiteKey?: string;
       turnstileSecretKey?: string;
@@ -388,6 +390,14 @@ export class RossyService {
     ).trim();
     if (alertWebhookRaw) {
       this.adminAlertWebhookUrl = alertWebhookRaw;
+    }
+    const alertEmailRaw = (
+      options.adminAlertEmail ??
+      process.env.ROSSY_ADMIN_ALERT_EMAIL ??
+      ""
+    ).trim();
+    if (alertEmailRaw) {
+      this.adminAlertEmail = alertEmailRaw;
     }
     if (options.adminAlertWebhookSender) {
       this.adminAlertWebhookSender = options.adminAlertWebhookSender;
@@ -6305,6 +6315,10 @@ export class RossyService {
       utilizationPercent: number;
       alertTriggeredToday: boolean;
       sentLast7d: number;
+      alertChannels: {
+        webhookConfigured: boolean;
+        emailConfigured: boolean;
+      };
     };
   } {
     const snapshot = this.store.getAdminFunnelMetrics(nowIso);
@@ -6329,7 +6343,185 @@ export class RossyService {
         utilizationPercent,
         alertTriggeredToday,
         sentLast7d,
+        alertChannels: {
+          webhookConfigured: Boolean(this.adminAlertWebhookUrl),
+          emailConfigured: Boolean(this.adminAlertEmail && this.emailSender.isConfigured()),
+        },
       },
+    };
+  }
+
+  private buildAdminAlertWebhookPayload(
+    webhookUrl: string,
+    alertText: string,
+    meta: Record<string, unknown>,
+  ): Record<string, unknown> {
+    let host = "";
+    try {
+      host = new URL(webhookUrl).hostname.toLowerCase();
+    } catch {
+      host = "";
+    }
+    if (host.includes("feishu.cn") || host.includes("larksuite.com")) {
+      return {
+        msg_type: "text",
+        content: { text: alertText },
+      };
+    }
+    if (host.includes("dingtalk.com") || host.includes("weixin.qq.com")) {
+      return {
+        msgtype: "text",
+        text: { content: alertText },
+      };
+    }
+    return {
+      msg_type: "text",
+      text: alertText,
+      content: { text: alertText },
+      event: "rossy.email_quota_alert",
+      meta,
+    };
+  }
+
+  private async dispatchQuotaAlertChannels(input: {
+    utcDate: string;
+    sentTodayUtc: number;
+    utilizationPercent: number;
+    isTest?: boolean;
+  }): Promise<{
+    webhook: { configured: boolean; ok?: boolean; error?: string };
+    email: { configured: boolean; ok?: boolean; error?: string };
+  }> {
+    const prefix = input.isTest ? "[Rossy Quota Alert Test]" : "[Rossy Quota Alert]";
+    const alertText = input.isTest
+      ? `${prefix} Test notification OK. Current UTC daily Resend usage: ${input.sentTodayUtc}/${this.resendDailyLimit} (${input.utilizationPercent}%, alert threshold ${this.resendAlertThreshold}) on ${input.utcDate} UTC.`
+      : `${prefix} Daily email sends reached ${input.sentTodayUtc}/${this.resendDailyLimit} (${input.utilizationPercent}%, threshold ${this.resendAlertThreshold}) on ${input.utcDate} UTC. Consider encouraging GitHub 1-click sign-in or checking signup traffic.`;
+
+    const meta = {
+      utcDate: input.utcDate,
+      sentTodayUtc: input.sentTodayUtc,
+      dailyLimit: this.resendDailyLimit,
+      alertThreshold: this.resendAlertThreshold,
+      utilizationPercent: input.utilizationPercent,
+      isTest: Boolean(input.isTest),
+    };
+
+    const webhookResult: { configured: boolean; ok?: boolean; error?: string } = {
+      configured: Boolean(this.adminAlertWebhookUrl),
+    };
+    const emailResult: { configured: boolean; ok?: boolean; error?: string } = {
+      configured: Boolean(this.adminAlertEmail && this.emailSender.isConfigured()),
+    };
+
+    const tasks: Array<Promise<void>> = [];
+
+    if (this.adminAlertWebhookUrl) {
+      const webhookUrl = this.adminAlertWebhookUrl;
+      const payload = this.buildAdminAlertWebhookPayload(webhookUrl, alertText, meta);
+      tasks.push(
+        (async () => {
+          try {
+            if (this.adminAlertWebhookSender) {
+              await this.adminAlertWebhookSender(webhookUrl, payload);
+              webhookResult.ok = true;
+              return;
+            }
+            const res = await fetch(webhookUrl, {
+              method: "POST",
+              headers: { "content-type": "application/json; charset=utf-8" },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(5_000),
+            });
+            if (!res.ok) {
+              const txt = await res.text().catch(() => "");
+              webhookResult.ok = false;
+              webhookResult.error = `HTTP ${res.status}${txt ? `: ${txt.slice(0, 120)}` : ""}`;
+            } else {
+              webhookResult.ok = true;
+            }
+          } catch (err) {
+            webhookResult.ok = false;
+            webhookResult.error = err instanceof Error ? err.message : String(err);
+            console.warn(`[Rossy Quota Alert] Failed to notify admin webhook: ${webhookResult.error}`);
+          }
+        })(),
+      );
+    }
+
+    if (this.adminAlertEmail && this.emailSender.isConfigured() && this.emailSender.sendAdminAlert) {
+      const toEmail = this.adminAlertEmail;
+      const sendAdminAlert = this.emailSender.sendAdminAlert.bind(this.emailSender);
+      tasks.push(
+        (async () => {
+          try {
+            const res = await sendAdminAlert({
+              to: toEmail,
+              subject: input.isTest
+                ? `[Rossy] Quota Alert Test (${input.sentTodayUtc}/${this.resendDailyLimit})`
+                : `[Rossy] Resend Quota Warning: ${input.sentTodayUtc}/${this.resendDailyLimit} (${input.utilizationPercent}%)`,
+              headline: input.isTest
+                ? "Rossy 邮件额度告警通道测试成功"
+                : `Resend 日用量已达 ${input.utilizationPercent}%（${input.sentTodayUtc}/${this.resendDailyLimit}）`,
+              bodyText: alertText,
+              publicUrl: (process.env.ROSSY_PUBLIC_URL ?? "https://getrossy.me").trim(),
+            });
+            // Log with purpose=quota_alert (never calls checkAndFireEmailQuotaAlert so zero recursion)
+            this.store.recordEmailSendLog({
+              purpose: input.isTest ? "quota_alert_test" : "quota_alert",
+              provider: res.provider,
+              ok: res.ok,
+            });
+            emailResult.ok = res.ok;
+            if (!res.ok && res.error) emailResult.error = res.error;
+          } catch (err) {
+            emailResult.ok = false;
+            emailResult.error = err instanceof Error ? err.message : String(err);
+            console.warn(`[Rossy Quota Alert] Failed to send admin alert email: ${emailResult.error}`);
+          }
+        })(),
+      );
+    }
+
+    await Promise.all(tasks);
+    return { webhook: webhookResult, email: emailResult };
+  }
+
+  async sendTestEmailQuotaAlert(nowIso = new Date().toISOString()): Promise<{
+    ok: boolean;
+    sentTodayUtc: number;
+    dailyLimit: number;
+    alertThreshold: number;
+    utilizationPercent: number;
+    channels: {
+      webhook: { configured: boolean; ok?: boolean; error?: string };
+      email: { configured: boolean; ok?: boolean; error?: string };
+    };
+  }> {
+    const utcDate = nowIso.slice(0, 10);
+    const utcDayStart = `${utcDate}T00:00:00.000Z`;
+    const sentTodayUtc = this.store.countEmailsSentSince(utcDayStart);
+    const utilizationPercent =
+      this.resendDailyLimit > 0
+        ? Math.round((sentTodayUtc / this.resendDailyLimit) * 1000) / 10
+        : 0;
+    const channels = await this.dispatchQuotaAlertChannels({
+      utcDate,
+      sentTodayUtc,
+      utilizationPercent,
+      isTest: true,
+    });
+    const anyConfigured = channels.webhook.configured || channels.email.configured;
+    const allConfiguredOk =
+      anyConfigured &&
+      (!channels.webhook.configured || channels.webhook.ok === true) &&
+      (!channels.email.configured || channels.email.ok === true);
+    return {
+      ok: allConfiguredOk,
+      sentTodayUtc,
+      dailyLimit: this.resendDailyLimit,
+      alertThreshold: this.resendAlertThreshold,
+      utilizationPercent,
+      channels,
     };
   }
 
@@ -6340,49 +6532,23 @@ export class RossyService {
     const sentTodayUtc = this.store.countEmailsSentSince(utcDayStart);
     if (sentTodayUtc < this.resendAlertThreshold) return;
 
+    // Mark fired BEFORE async dispatch so concurrent / alert-email sends never recurse.
     this.lastQuotaAlertUtcDate = utcDate;
     const utilizationPercent =
       this.resendDailyLimit > 0
         ? Math.round((sentTodayUtc / this.resendDailyLimit) * 1000) / 10
         : 0;
-    const alertText = `[Rossy Quota Alert] Daily email sends reached ${sentTodayUtc}/${this.resendDailyLimit} (${utilizationPercent}%, threshold ${this.resendAlertThreshold}) on ${utcDate} UTC.`;
-    console.warn(alertText);
+    console.warn(
+      `[Rossy Quota Alert] Daily email sends reached ${sentTodayUtc}/${this.resendDailyLimit} (${utilizationPercent}%, threshold ${this.resendAlertThreshold}) on ${utcDate} UTC.`,
+    );
 
-    if (!this.adminAlertWebhookUrl) return;
-    const webhookUrl = this.adminAlertWebhookUrl;
-    const payload: Record<string, unknown> = {
-      msg_type: "text",
-      text: alertText,
-      content: { text: alertText },
-      event: "rossy.email_quota_alert",
-      meta: {
-        utcDate,
-        sentTodayUtc,
-        dailyLimit: this.resendDailyLimit,
-        alertThreshold: this.resendAlertThreshold,
-        utilizationPercent,
-      },
-    };
-
-    const dispatch = async () => {
-      try {
-        if (this.adminAlertWebhookSender) {
-          await this.adminAlertWebhookSender(webhookUrl, payload);
-          return;
-        }
-        await fetch(webhookUrl, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(5_000),
-        });
-      } catch (err) {
-        console.warn(
-          `[Rossy Quota Alert] Failed to notify admin webhook: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    };
-    void dispatch();
+    if (!this.adminAlertWebhookUrl && !this.adminAlertEmail) return;
+    void this.dispatchQuotaAlertChannels({
+      utcDate,
+      sentTodayUtc,
+      utilizationPercent,
+      isTest: false,
+    });
   }
 
   private issueUserSession(
@@ -10526,6 +10692,78 @@ export class RossyService {
       data: { reason: "chat_bot.tested", botId },
     });
     return result;
+  }
+
+  async pushWeeklyReportToChatBots(
+    auth: AgentAuthContext,
+    projectId: string,
+    input: {
+      title: string;
+      headline: string;
+      summary: string;
+      botIds?: string[];
+    },
+    baseUrlOverride?: string,
+  ): Promise<{
+    deliveredCount: number;
+    failedCount: number;
+    results: Array<{ botId: string; name: string; platform: ChatBotPlatform; ok: boolean; error?: string }>;
+  }> {
+    const project = this.assertCanAccessProject(auth, projectId);
+    const actor = this.store.getMember(auth.memberId);
+    const enabledBots = this.store
+      .listProjectChatBots(projectId)
+      .filter((b) => b.enabled && (!input.botIds || input.botIds.length === 0 || input.botIds.includes(b.id)));
+    if (enabledBots.length === 0) {
+      throw this.httpError("当前项目尚未启用任何群机器人通道，请先在项目设置中配置飞书/钉钉/企微/Slack 机器人", 400);
+    }
+    const title = input.title.trim().slice(0, 120);
+    const headline = input.headline.trim().slice(0, 200);
+    const summary = input.summary.trim().slice(0, 3500);
+    if (!title || !headline || !summary) {
+      throw this.httpError("周报标题与摘要不能为空", 400);
+    }
+    const linkUrl = this.buildNodeDeepLink(projectId, undefined, baseUrlOverride);
+    const results = await Promise.all(
+      enabledBots.map(async (bot) => {
+        const res = await sendChatBotNotification(
+          bot,
+          {
+            eventType: "test",
+            projectName: project.name,
+            title,
+            headline,
+            summary,
+            actorName: actor?.displayName ?? auth.memberId,
+            ...(linkUrl ? { linkUrl } : {}),
+          },
+          { policy: this.webhookPolicy() },
+        );
+        this.store.updateProjectChatBotDelivery(bot.id, {
+          lastStatus: res.ok ? "ok" : "error",
+          lastError: res.error ?? null,
+          lastDeliveredAt: res.deliveredAt,
+        });
+        return {
+          botId: bot.id,
+          name: bot.name,
+          platform: bot.platform,
+          ok: res.ok,
+          ...(res.error ? { error: res.error } : {}),
+        };
+      }),
+    );
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId,
+      data: { reason: "weekly_report.pushed" },
+    });
+    const deliveredCount = results.filter((r) => r.ok).length;
+    return {
+      deliveredCount,
+      failedCount: results.length - deliveredCount,
+      results,
+    };
   }
 
   // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----

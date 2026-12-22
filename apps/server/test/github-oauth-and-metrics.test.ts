@@ -5,8 +5,10 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { requiredScopeForRestRoute } from "../../../packages/protocol/src/permissions.ts";
 import {
+  buildAdminAlertEmailContent,
   buildVerificationEmailContent,
   normalizeLocale,
+  type AdminAlertEmailPayload,
   type EmailSender,
   type EmailVerificationPayload,
 } from "../src/email.ts";
@@ -22,6 +24,7 @@ import { RossyStore } from "../src/store.ts";
 
 class MemoryEmailSender implements EmailSender {
   readonly sent: EmailVerificationPayload[] = [];
+  readonly adminAlerts: AdminAlertEmailPayload[] = [];
   shouldFail = false;
 
   isConfigured(): boolean {
@@ -34,6 +37,14 @@ class MemoryEmailSender implements EmailSender {
     }
     this.sent.push(input);
     return { ok: true, provider: "resend" as const, messageId: `msg_${this.sent.length}` };
+  }
+
+  async sendAdminAlert(input: AdminAlertEmailPayload) {
+    if (this.shouldFail) {
+      return { ok: false, provider: "resend" as const, error: "mock admin alert failure" };
+    }
+    this.adminAlerts.push(input);
+    return { ok: true, provider: "resend" as const, messageId: `alert_${this.adminAlerts.length}` };
   }
 }
 
@@ -186,6 +197,7 @@ function createTestRig(opts: {
   resendDailyLimit?: number;
   resendAlertThreshold?: number;
   adminAlertWebhookUrl?: string;
+  adminAlertEmail?: string;
   adminAlertWebhookSender?: (url: string, payload: Record<string, unknown>) => Promise<void>;
 } = {}) {
   const store = new RossyStore(":memory:");
@@ -202,6 +214,7 @@ function createTestRig(opts: {
       ? { resendAlertThreshold: opts.resendAlertThreshold }
       : {}),
     ...(opts.adminAlertWebhookUrl ? { adminAlertWebhookUrl: opts.adminAlertWebhookUrl } : {}),
+    ...(opts.adminAlertEmail ? { adminAlertEmail: opts.adminAlertEmail } : {}),
     ...(opts.adminAlertWebhookSender ? { adminAlertWebhookSender: opts.adminAlertWebhookSender } : {}),
   });
   const server = createRossyHttpServer(service, {
@@ -904,6 +917,151 @@ test("Admin metrics endpoint enforces 404/401/200 auth, reports accurate funnel 
     assert.equal(serialized.includes("rossy_tok_"), false);
     assert.equal(serialized.includes("alice@team.test"), false);
     assert.equal(serialized.includes("charlie@team.test"), false);
+  } finally {
+    if (prevToken === undefined) {
+      delete process.env.ROSSY_ADMIN_METRICS_TOKEN;
+    } else {
+      process.env.ROSSY_ADMIN_METRICS_TOKEN = prevToken;
+    }
+    rig.close();
+  }
+});
+
+test("Admin metrics include 14-day daily workspace series, funnel conversion rates, agent client shares, and dual-channel Feishu + Email quota alerts with test-alert endpoint", async () => {
+  const prevToken = process.env.ROSSY_ADMIN_METRICS_TOKEN;
+  const emailSender = new MemoryEmailSender();
+  const webhookCalls: Array<{ url: string; payload: Record<string, unknown> }> = [];
+  const rig = createTestRig({
+    publicSignupEnabled: true,
+    emailVerificationEnabled: false,
+    emailSender,
+    resendDailyLimit: 10,
+    resendAlertThreshold: 2,
+    adminAlertWebhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test-hook",
+    adminAlertEmail: "ops@getrossy.me",
+    adminAlertWebhookSender: async (url, payload) => {
+      webhookCalls.push({ url, payload });
+    },
+  });
+
+  try {
+    process.env.ROSSY_ADMIN_METRICS_TOKEN = "metrics-token-dual-channel-xyz";
+    assert.equal(requiredScopeForRestRoute("POST", "/api/v1/admin/metrics/test-alert"), "human_only");
+    assert.equal(
+      requiredScopeForRestRoute("POST", "/api/v1/projects/proj_1/weekly-report/push"),
+      "human_only",
+    );
+
+    const alertHtml = buildAdminAlertEmailContent({
+      to: "ops@getrossy.me",
+      subject: "[Rossy] Quota Warning",
+      headline: "Resend 80% warning",
+      bodyText: "Sent 80/100 today",
+    });
+    assert.ok(alertHtml.html.includes("Resend 80% warning"));
+    assert.ok(alertHtml.text.includes("/?admin=metrics"));
+
+    const ws1 = await requestServer(rig.server, {
+      method: "POST",
+      path: "/api/v1/auth/register",
+      body: { email: "founder1@demo.test", password: "password123", displayName: "Founder1" },
+    });
+    assert.equal(ws1.status, 201);
+    const token1 = ws1.json<{ sessionToken: string }>();
+
+    const ws2 = await requestServer(rig.server, {
+      method: "POST",
+      path: "/api/v1/auth/register",
+      body: { email: "founder2@demo.test", password: "password123", displayName: "Founder2" },
+    });
+    assert.equal(ws2.status, 201);
+    const token2 = ws2.json<{ sessionToken: string }>();
+
+    for (const [tok, kind, name] of [
+      [token1.sessionToken, "antigravity", "AGY-1"],
+      [token1.sessionToken, "codex", "Codex-1"],
+      [token2.sessionToken, "antigravity", "AGY-2"],
+    ] as const) {
+      const reg = await requestServer(rig.server, {
+        method: "POST",
+        path: "/api/v1/agents",
+        headers: { authorization: `Bearer ${tok}` },
+        body: { kind, name },
+      });
+      assert.equal(reg.status, 201);
+    }
+
+    for (let i = 1; i <= 3; i++) {
+      const r = await requestServer(rig.server, {
+        method: "POST",
+        path: "/api/v1/auth/send-code",
+        body: { email: `alert-user-${i}@demo.test`, purpose: "register", locale: "en" },
+      });
+      assert.equal(r.status, 200);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(webhookCalls.length, 1, "Feishu webhook fires once per UTC day");
+    assert.equal(webhookCalls[0]?.payload.msg_type, "text");
+    assert.ok(
+      typeof (webhookCalls[0]?.payload.content as { text?: string })?.text === "string" &&
+        (webhookCalls[0]?.payload.content as { text: string }).text.includes("[Rossy Quota Alert]"),
+    );
+    assert.equal(emailSender.adminAlerts.length, 1, "Admin email alert fires once without recursion");
+    assert.equal(emailSender.adminAlerts[0]?.to, "ops@getrossy.me");
+
+    const metricsRes = await requestServer(rig.server, {
+      path: "/api/v1/admin/metrics",
+      headers: { authorization: "Bearer metrics-token-dual-channel-xyz" },
+    });
+    assert.equal(metricsRes.status, 200);
+    const metrics = metricsRes.json<{
+      overview: { workspacesCreatedLast24h: number; workspacesCreatedLast7d: number };
+      dailyNewWorkspaces: Array<{ date: string; workspaces: number; signups: number }>;
+      funnel: {
+        rates: {
+          connectedAgentPercent: number;
+          completedHandoffPercent: number;
+          secondTeammatePercent: number;
+          formalProjectPercent: number;
+        };
+      };
+      agentsByKind: { totalAgents: number; shares: Record<string, number> };
+      emailQuota: { alertChannels: { webhookConfigured: boolean; emailConfigured: boolean } };
+    }>();
+
+    assert.equal(metrics.overview.workspacesCreatedLast24h, 2);
+    assert.equal(metrics.overview.workspacesCreatedLast7d, 2);
+    assert.equal(metrics.dailyNewWorkspaces.length, 14);
+    assert.equal(metrics.dailyNewWorkspaces[13]?.workspaces, 2);
+    assert.equal(metrics.agentsByKind.totalAgents, 3);
+    assert.equal(metrics.agentsByKind.shares.antigravity, 66.7);
+    assert.equal(metrics.agentsByKind.shares.codex, 33.3);
+    assert.equal(metrics.emailQuota.alertChannels.webhookConfigured, true);
+    assert.equal(metrics.emailQuota.alertChannels.emailConfigured, true);
+    assert.equal(typeof metrics.funnel.rates.connectedAgentPercent, "number");
+
+    const unauthTest = await requestServer(rig.server, {
+      method: "POST",
+      path: "/api/v1/admin/metrics/test-alert",
+    });
+    assert.equal(unauthTest.status, 401);
+
+    const testAlertRes = await requestServer(rig.server, {
+      method: "POST",
+      path: "/api/v1/admin/metrics/test-alert",
+      headers: { authorization: "Bearer metrics-token-dual-channel-xyz" },
+    });
+    assert.equal(testAlertRes.status, 200);
+    const testBody = testAlertRes.json<{
+      ok: boolean;
+      channels: { webhook: { configured: boolean; ok: boolean }; email: { configured: boolean; ok: boolean } };
+    }>();
+    assert.equal(testBody.ok, true);
+    assert.equal(testBody.channels.webhook.ok, true);
+    assert.equal(testBody.channels.email.ok, true);
+    assert.equal(webhookCalls.length, 2);
+    assert.equal(emailSender.adminAlerts.length, 2);
   } finally {
     if (prevToken === undefined) {
       delete process.env.ROSSY_ADMIN_METRICS_TOKEN;

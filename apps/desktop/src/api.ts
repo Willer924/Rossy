@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import { getCurrentLocale } from "./i18n";
 import type {
+  AdminMetricsSnapshot,
+  AdminQuotaTestAlertResult,
   AgentDispatchItem,
   AgentExecutionMode,
   AgentExecutionRun,
@@ -47,6 +49,7 @@ import type {
   ProposedDownstreamRequest,
   SimilarItemMatch,
   SimulateHandoffResult,
+  WeeklyReportPushResult,
   Workspace,
   WorkspaceInvite,
   WorkspaceRole,
@@ -1200,6 +1203,82 @@ export const rossyApi = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/simulate-handoff`,
       { method: "DELETE" },
     ),
+
+  pushWeeklyReportToChatBots: (
+    projectId: string,
+    input: { title: string; headline: string; summary: string; botIds?: string[] },
+  ) =>
+    apiJson<WeeklyReportPushResult>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/weekly-report/push`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  fetchAdminMetrics: async (
+    adminToken: string,
+    serverUrlOverride?: string,
+  ): Promise<AdminMetricsSnapshot> => {
+    const base = (serverUrlOverride || getServerUrl()).replace(/\/+$/, "");
+    const res = await fetch(`${base}/api/v1/admin/metrics`, {
+      headers: {
+        authorization: `Bearer ${adminToken.trim()}`,
+        accept: "application/json",
+      },
+    });
+    const text = await res.text();
+    let parsed: unknown = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { error: text };
+    }
+    if (!res.ok) {
+      const msg =
+        parsed &&
+        typeof parsed === "object" &&
+        "error" in parsed &&
+        typeof (parsed as { error?: unknown }).error === "string"
+          ? (parsed as { error: string }).error
+          : `HTTP ${res.status}`;
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return parsed as AdminMetricsSnapshot;
+  },
+
+  sendAdminMetricsTestAlert: async (
+    adminToken: string,
+    serverUrlOverride?: string,
+  ): Promise<AdminQuotaTestAlertResult> => {
+    const base = (serverUrlOverride || getServerUrl()).replace(/\/+$/, "");
+    const res = await fetch(`${base}/api/v1/admin/metrics/test-alert`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken.trim()}`,
+        accept: "application/json",
+      },
+    });
+    const text = await res.text();
+    let parsed: unknown = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { error: text };
+    }
+    if (!res.ok) {
+      const msg =
+        parsed &&
+        typeof parsed === "object" &&
+        "error" in parsed &&
+        typeof (parsed as { error?: unknown }).error === "string"
+          ? (parsed as { error: string }).error
+          : `HTTP ${res.status}`;
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return parsed as AdminQuotaTestAlertResult;
+  },
 };
 
 export function subscribeRossyEvents(

@@ -699,10 +699,13 @@ export function createRossyHttpServer(
         return;
       }
 
-      if (method === "GET" && path === "/api/v1/admin/metrics") {
+      if (
+        (method === "GET" && path === "/api/v1/admin/metrics") ||
+        (method === "POST" && path === "/api/v1/admin/metrics/test-alert")
+      ) {
         const expectedToken = (process.env.ROSSY_ADMIN_METRICS_TOKEN ?? "").trim();
         if (!expectedToken) {
-          reply(404, { error: "Route not found: GET /api/v1/admin/metrics" });
+          reply(404, { error: `Route not found: ${method} ${path}` });
           return;
         }
         const authHeader =
@@ -719,6 +722,11 @@ export function createRossyHttpServer(
           return;
         }
         res.setHeader("cache-control", "no-store");
+        if (method === "POST" && path === "/api/v1/admin/metrics/test-alert") {
+          const result = await service.sendTestEmailQuotaAlert();
+          reply(200, result);
+          return;
+        }
         reply(200, service.getAdminMetrics());
         return;
       }
@@ -1554,6 +1562,26 @@ export function createRossyHttpServer(
           reply(201, { channel });
           return;
         }
+      }
+
+      const projWeeklyPushMatch = /^\/api\/v1\/projects\/([^/]+)\/weekly-report\/push$/.exec(path);
+      if (method === "POST" && projWeeklyPushMatch) {
+        const projectId = decodeURIComponent(projWeeklyPushMatch[1]!);
+        const auth = resolveAuth(req, service);
+        const body = await readJsonBody(req);
+        const result = await service.pushWeeklyReportToChatBots(
+          auth,
+          projectId,
+          {
+            title: String(body.title ?? ""),
+            headline: String(body.headline ?? ""),
+            summary: String(body.summary ?? ""),
+            ...(Array.isArray(body.botIds) ? { botIds: body.botIds.map(String) } : {}),
+          },
+          reqOriginHint,
+        );
+        reply(result.deliveredCount > 0 ? 200 : 502, result);
+        return;
       }
 
       const projChatBotTestMatch = /^\/api\/v1\/projects\/([^/]+)\/chat-bots\/([^/]+)\/test$/.exec(path);

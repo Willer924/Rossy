@@ -151,3 +151,31 @@ export function GitHubIcon({ className = "h-4 w-4", ...props }: IconProps) {
     </svg>
   );
 }
+
+/** Unified brand icon selector for personal AI clients */
+export function AgentBrandIcon({
+  kind,
+  className = "h-4 w-4",
+}: {
+  kind: string;
+  className?: string;
+}) {
+  switch (kind) {
+    case "antigravity":
+      return <AntigravityIcon className={className} />;
+    case "codex":
+      return <CodexIcon className={className} />;
+    case "claude_code":
+      return <ClaudeIcon className={className} />;
+    case "workbuddy":
+      return <WorkBuddyIcon className={className} />;
+    default:
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <rect x="4" y="6" width="16" height="12" rx="3" />
+          <circle cx="9.5" cy="12" r="1.2" fill="currentColor" />
+          <circle cx="14.5" cy="12" r="1.2" fill="currentColor" />
+        </svg>
+      );
+  }
+}

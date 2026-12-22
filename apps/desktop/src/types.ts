@@ -869,7 +869,92 @@ export interface NotificationPrefs {
 
 export type CanvasInputMode = "auto" | "trackpad" | "mouse";
 
+export type CanvasLayoutMode = "free" | "member" | "track";
+
 export type ThemeMode = "light" | "dark" | "system";
+
+export interface AdminMetricsSnapshot {
+  generatedAt: string;
+  overview: {
+    totalWorkspaces: number;
+    totalUsers: number;
+    totalProjects: number;
+    activeProjects: number;
+    githubLinkedUsers: number;
+    signupsLast24h: number;
+    signupsLast7d: number;
+    workspacesCreatedLast24h: number;
+    workspacesCreatedLast7d: number;
+  };
+  dailyNewWorkspaces: Array<{
+    date: string;
+    workspaces: number;
+    signups: number;
+  }>;
+  funnel: {
+    workspacesCreated: number;
+    workspacesWithConnectedAgent: number;
+    workspacesWithCompletedHandoff: number;
+    workspacesWithSecondTeammate: number;
+    workspacesWithFormalProject: number;
+    rates: {
+      connectedAgentPercent: number;
+      completedHandoffPercent: number;
+      secondTeammatePercent: number;
+      formalProjectPercent: number;
+    };
+  };
+  agentsByKind: {
+    totalAgents: number;
+    total: Record<string, number>;
+    activeLast24h: Record<string, number>;
+    shares: Record<string, number>;
+  };
+  recentWorkspaces: Array<{
+    workspaceId: string;
+    name: string;
+    createdAt: string;
+    memberCount: number;
+    agentKinds: string[];
+    hasFormalProject: boolean;
+  }>;
+  emailQuota: {
+    sentTodayUtc: number;
+    dailyLimit: number;
+    alertThreshold: number;
+    utilizationPercent: number;
+    alertTriggeredToday: boolean;
+    sentLast7d: number;
+    alertChannels: {
+      webhookConfigured: boolean;
+      emailConfigured: boolean;
+    };
+  };
+}
+
+export interface AdminQuotaTestAlertResult {
+  ok: boolean;
+  sentTodayUtc: number;
+  dailyLimit: number;
+  alertThreshold: number;
+  utilizationPercent: number;
+  channels: {
+    webhook: { configured: boolean; ok?: boolean; error?: string };
+    email: { configured: boolean; ok?: boolean; error?: string };
+  };
+}
+
+export interface WeeklyReportPushResult {
+  deliveredCount: number;
+  failedCount: number;
+  results: Array<{
+    botId: string;
+    name: string;
+    platform: ChatBotPlatform;
+    ok: boolean;
+    error?: string;
+  }>;
+}
 
 export interface DeletedWorkNodeSummary {
   id: string;

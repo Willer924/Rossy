@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FileText,
   GitBranch,
   Inbox,
   ListFilter,
@@ -46,6 +47,7 @@ import {
   upsertSavedProfile,
 } from "./authStorage";
 import { LanguageToggle, isStarterProjectName, useI18n } from "./i18n";
+import { AdminMetricsView } from "./components/AdminMetricsView";
 import { AuthScreen } from "./components/AuthScreen";
 import { GraphChangeSetReviewPanel } from "./components/GraphChangeSetReviewPanel";
 import { Avatar, GroupSwatch } from "./components/Identity";
@@ -60,6 +62,7 @@ import {
 } from "./components/OnboardingSpotlightModal";
 import { RightInspector } from "./components/RightInspector";
 import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
+import { WeeklyReportModal } from "./components/WeeklyReportModal";
 import { WorkflowGraph } from "./components/WorkflowGraph";
 import { WorktreeRadarView } from "./components/WorktreeRadarView";
 import { ConfirmDialog, Dialog } from "./components/ui/Dialog";
@@ -135,9 +138,10 @@ function readInitialQueryParams(): {
   nodeId: string | null;
   settings: SettingsSectionId | null;
   demoTools: boolean;
+  adminMetrics: boolean;
 } {
   if (typeof window === "undefined") {
-    return { view: "workflow", nodeId: null, settings: null, demoTools: false };
+    return { view: "workflow", nodeId: null, settings: null, demoTools: false, adminMetrics: false };
   }
   try {
     const sp = new URLSearchParams(window.location.search);
@@ -156,15 +160,19 @@ function readInitialQueryParams(): {
     ];
     const settings = s && validSettings.includes(s) ? s : null;
     const demoTools = sp.get("demo") === "1";
-    return { view, nodeId, settings, demoTools };
+    const adminMetrics =
+      sp.get("admin") === "metrics" ||
+      window.location.hash.toLowerCase() === "#admin-metrics";
+    return { view, nodeId, settings, demoTools, adminMetrics };
   } catch {
-    return { view: "workflow", nodeId: null, settings: null, demoTools: false };
+    return { view: "workflow", nodeId: null, settings: null, demoTools: false, adminMetrics: false };
   }
 }
 
 export function App() {
   const { locale, t, trError } = useI18n();
   const initialQuery = useMemo(() => readInitialQueryParams(), []);
+  const [showAdminMetrics, setShowAdminMetrics] = useState(initialQuery.adminMetrics);
 
   const [savedProfiles, setSavedProfiles] = useState<SavedAccountProfile[]>(() =>
     listSavedProfiles(),
@@ -249,6 +257,7 @@ export function App() {
 
   // Modals
   const [showNewNodeModal, setShowNewNodeModal] = useState(false);
+  const [showWeeklyReportModal, setShowWeeklyReportModal] = useState(false);
   const [newNodePreset, setNewNodePreset] = useState<NodeCreatePreset | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -767,6 +776,7 @@ export function App() {
 
   const hasBlockingDialog = Boolean(
     showNewNodeModal ||
+      showWeeklyReportModal ||
       showNewProject ||
       showNewGroupModal ||
       showAddAccountModal ||
@@ -1828,6 +1838,24 @@ export function App() {
       trError,
     ],
   );
+
+  if (showAdminMetrics) {
+    return (
+      <AdminMetricsView
+        onExit={() => {
+          setShowAdminMetrics(false);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("admin");
+            if (url.hash.toLowerCase() === "#admin-metrics") url.hash = "";
+            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+          } catch {
+            // ignore history errors
+          }
+        }}
+      />
+    );
+  }
 
   // Require a valid authenticated session whenever no profile exists or the active session has expired
   if (!activeProfile || !isProfileSessionValid(activeProfile)) {
@@ -3018,6 +3046,20 @@ export function App() {
                           {t("列表", "List")}
                         </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowWeeklyReportModal(true)}
+                        data-testid="header-weekly-report-btn"
+                        title={t(
+                          "一键汇总本周节点进度、PR 与交接文档为结构化周报",
+                          "Generate structured weekly AI & team progress report",
+                        )}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 text-caption font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>{t("周报", "Report")}</span>
+                      </button>
                     </>
                   )}
 
@@ -3356,6 +3398,18 @@ export function App() {
             )}
           </div>
         </div>
+      )}
+
+      {/* 1-Click Team & AI Progress Weekly Report Modal */}
+      {snapshot && (
+        <WeeklyReportModal
+          open={showWeeklyReportModal}
+          onClose={() => setShowWeeklyReportModal(false)}
+          snapshot={snapshot}
+          filteredNodeIds={filteredNodeIds}
+          hasActiveFilter={hasActiveFilter}
+          onToast={(msg) => showToast(msg)}
+        />
       )}
 
       {/* Unified Hoisted Node Create Dialog (works from Canvas, List, Inbox, and shortcut N) */}

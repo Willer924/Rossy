@@ -17,6 +17,8 @@ import {
   translateServerMessage,
   translateStatusReason,
 } from "../src/utils/i18nCore.ts";
+import { computeSwimlaneLayout } from "../src/utils/swimlaneLayout.ts";
+import { buildWeeklyReport } from "../src/utils/weeklyReport.ts";
 import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
@@ -918,4 +920,301 @@ test("Bilingual i18n helpers normalize locales, recognize starter projects, tran
   );
   assert.equal(active.state, "active");
   assert.equal(active.label, "Antigravity Live");
+});
+
+test("computeSwimlaneLayout arranges 24+ nodes into Member and Track swimlanes with zero overlap and topological ordering", () => {
+  const members = [
+    {
+      id: "m_me",
+      displayName: "Lin",
+      defaultAutonomy: "L2_GUARDED" as const,
+      manifest: { roles: ["Backend"], keywords: [], ownedPaths: [], summary: "" },
+    },
+    {
+      id: "m_teammate",
+      displayName: "Alex",
+      defaultAutonomy: "L2_GUARDED" as const,
+      manifest: { roles: ["Product"], keywords: [], ownedPaths: [], summary: "" },
+    },
+  ];
+
+  // Create 24 nodes across 2 members + unassigned, spanning engineering & general tracks + dependency chains
+  const nodes: EnrichedWorkNode[] = Array.from({ length: 24 }, (_, idx) => {
+    const id = `n_${idx + 1}`;
+    const ownerMemberIds =
+      idx % 5 === 0 ? [] : idx % 2 === 0 ? ["m_me"] : ["m_teammate"];
+    const track = idx % 3 === 0 ? ("general" as const) : ("engineering" as const);
+    const dependsOn = idx > 0 && idx % 4 !== 0 ? [`n_${idx}`] : [];
+    return {
+      id,
+      projectId: "proj_scale",
+      title: `Task ${idx + 1}`,
+      description: "",
+      track,
+      priority: idx % 4 === 0 ? "P0" : "P2",
+      ownerMemberIds,
+      dependsOn,
+      artifactRefs: [],
+      posX: 0,
+      posY: 0,
+      createdAt: `2026-12-${String(1 + (idx % 20)).padStart(2, "0")}T10:00:00.000Z`,
+      updatedAt: "2026-12-22T10:00:00.000Z",
+      derivedState: {
+        status: idx % 3 === 0 ? "completed" : idx % 7 === 0 ? "blocked" : "active",
+        completionPercent: idx % 3 === 0 ? 100 : 50,
+        reasons: [],
+      },
+    } as EnrichedWorkNode;
+  });
+
+  const memberLayout = computeSwimlaneLayout({
+    nodes,
+    members,
+    currentMemberId: "m_me",
+    mode: "member",
+    isEn: true,
+    ghosts: [{ id: "ghost_1", track: "engineering", ownerMemberId: "m_me", dependsOnIds: ["n_1"] }],
+  });
+
+  // 3 lanes: current member first, teammate second, Unassigned last
+  assert.equal(memberLayout.lanes.length, 3);
+  assert.equal(memberLayout.lanes[0]?.memberId, "m_me");
+  assert.equal(memberLayout.lanes[0]?.isCurrentMember, true);
+  assert.equal(memberLayout.lanes[1]?.memberId, "m_teammate");
+  assert.equal(memberLayout.lanes[2]?.isUnassigned, true);
+
+  // Every node + ghost has a unique non-overlapping (x, y) position
+  const seenCoords = new Set<string>();
+  for (const n of nodes) {
+    const pos = memberLayout.positions[n.id];
+    assert.ok(pos, `missing pos for ${n.id}`);
+    const key = `${pos.x}:${pos.y}`;
+    assert.equal(seenCoords.has(key), false, `overlap detected at ${key}`);
+    seenCoords.add(key);
+    for (const depId of n.dependsOn) {
+      const depPos = memberLayout.positions[depId];
+      assert.ok(depPos && pos.x > depPos.x, `expected ${n.id}.x > ${depId}.x`);
+    }
+  }
+  assert.ok(memberLayout.positions["ghost_1"]);
+  assert.equal(seenCoords.has(`${memberLayout.positions["ghost_1"]!.x}:${memberLayout.positions["ghost_1"]!.y}`), false);
+
+  // Track mode splits strictly into Engineering & General lanes
+  const trackLayout = computeSwimlaneLayout({
+    nodes,
+    members,
+    mode: "track",
+    isEn: false,
+  });
+  assert.equal(trackLayout.lanes.length, 2);
+  assert.equal(trackLayout.lanes[0]?.track, "engineering");
+  assert.equal(trackLayout.lanes[0]?.label, "研发轨道");
+  assert.equal(trackLayout.lanes[1]?.track, "general");
+  assert.equal(trackLayout.lanes[1]?.label, "非研发轨道");
+  assert.equal(
+    (trackLayout.lanes[0]?.nodeCount ?? 0) + (trackLayout.lanes[1]?.nodeCount ?? 0),
+    24,
+  );
+});
+
+test("buildWeeklyReport summarizes nodes, PRs, handoff artifacts, conflicts, and personal AI activity in zh and en", () => {
+  const nowIso = "2026-12-22T12:00:00.000Z";
+  const snapshot = {
+    workspace: { id: "ws_1", name: "Acme AI Team", createdAt: "2026-12-01T00:00:00.000Z" },
+    project: {
+      id: "proj_1",
+      name: "Checkout v2",
+      description: "",
+      track: "engineering",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: nowIso,
+    },
+    members: [
+      {
+        id: "m_1",
+        displayName: "Lin",
+        defaultAutonomy: "L2_GUARDED",
+        manifest: { roles: ["Backend"], keywords: [], ownedPaths: [], summary: "" },
+      },
+      {
+        id: "m_2",
+        displayName: "Maya",
+        defaultAutonomy: "L2_GUARDED",
+        manifest: { roles: ["Frontend"], keywords: [], ownedPaths: [], summary: "" },
+      },
+    ],
+    groups: [],
+    agents: [
+      {
+        id: "ag_1",
+        name: "Lin Codex",
+        ownerMemberId: "m_1",
+        kind: "codex",
+        transport: "mcp_http",
+        autonomyCap: "L2_GUARDED",
+        presence: "online",
+      },
+      {
+        id: "ag_2",
+        name: "Maya Antigravity",
+        ownerMemberId: "m_2",
+        kind: "antigravity",
+        transport: "mcp_http",
+        autonomyCap: "L2_GUARDED",
+        presence: "online",
+      },
+    ],
+    nodes: [
+      {
+        id: "n_done",
+        projectId: "proj_1",
+        title: "Payment API Schema",
+        description: "",
+        track: "general",
+        priority: "P0",
+        ownerMemberIds: ["m_1"],
+        dependsOn: [],
+        artifactRefs: [
+          {
+            id: "art_1",
+            kind: "doc",
+            role: "handoff",
+            status: "delivered",
+            version: 2,
+            title: "checkout-api-v2.md",
+            provider: "local",
+            uri: "https://docs.example.test/checkout-api-v2",
+            summary: "Finalized webhook idempotency & retry contract",
+            uploadedByMemberId: "m_1",
+            acknowledgedBy: { m_2: { memberId: "m_2", version: 2, acknowledgedAt: "2026-12-21T12:00:00.000Z" } },
+            agentReadBy: { m_2: { agentId: "ag_2", memberId: "m_2", version: 2, readAt: "2026-12-21T12:05:00.000Z" } },
+            updatedAt: "2026-12-21T10:00:00.000Z",
+          },
+        ],
+        posX: 0,
+        posY: 0,
+        createdAt: "2026-12-18T10:00:00.000Z",
+        updatedAt: "2026-12-21T10:00:00.000Z",
+        derivedState: { status: "completed", completionPercent: 100, reasons: [] },
+      },
+      {
+        id: "n_active",
+        projectId: "proj_1",
+        title: "Checkout Drawer UI",
+        description: "",
+        track: "engineering",
+        priority: "P1",
+        ownerMemberIds: ["m_2"],
+        dependsOn: ["n_done"],
+        artifactRefs: [],
+        posX: 400,
+        posY: 0,
+        createdAt: "2026-12-19T10:00:00.000Z",
+        updatedAt: "2026-12-22T09:00:00.000Z",
+        derivedState: { status: "active", completionPercent: 70, reasons: [] },
+      },
+      {
+        id: "n_blocked",
+        projectId: "proj_1",
+        title: "Stripe Webhook Retry",
+        description: "",
+        track: "engineering",
+        priority: "P0",
+        ownerMemberIds: ["m_1"],
+        dependsOn: ["n_active"],
+        artifactRefs: [],
+        posX: 800,
+        posY: 0,
+        createdAt: "2026-12-18T10:00:00.000Z",
+        updatedAt: "2026-12-19T08:00:00.000Z",
+        derivedState: {
+          status: "blocked",
+          completionPercent: 20,
+          reasons: ["等待前置：Checkout Drawer UI"],
+        },
+      },
+    ],
+    threadItems: [
+      {
+        id: "th_1",
+        projectId: "proj_1",
+        nodeId: "n_active",
+        kind: "status_update",
+        authorMemberId: "m_2",
+        body: "Completed responsive checkout modal and added unit tests",
+        createdAt: "2026-12-22T09:00:00.000Z",
+      },
+    ],
+    elicitations: [],
+    ownerDrafts: [],
+    worktrees: [
+      {
+        agentId: "ag_2",
+        ownerMemberId: "m_2",
+        nodeId: "n_active",
+        repoName: "acme/web",
+        branch: "feat/checkout-drawer",
+        worktreePath: "/tmp/wt",
+        changedFiles: ["src/checkout.tsx"],
+        testStatus: "passing",
+        githubPr: {
+          repo: "acme/web",
+          number: 142,
+          title: "feat: checkout drawer UI",
+          url: "https://github.com/acme/web/pull/142",
+          state: "OPEN",
+          reviewDecision: "APPROVED",
+          ciStatus: "passing",
+        },
+        updatedAt: "2026-12-22T09:30:00.000Z",
+      },
+    ],
+    conflicts: [
+      {
+        repoName: "acme/web",
+        filePath: "src/types/payment.ts",
+        severity: "high",
+        participants: [
+          { memberId: "m_1", agentId: "ag_1", nodeId: "n_blocked", branch: "feat/webhook-retry" },
+          { memberId: "m_2", agentId: "ag_2", nodeId: "n_active", branch: "feat/checkout-drawer" },
+        ],
+      },
+    ],
+    recentWebhooks: [],
+    recentAuditLogs: [],
+    agentDispatches: [
+      {
+        id: "disp_1",
+        projectId: "proj_1",
+        nodeId: "n_active",
+        targetKind: "artifact",
+        targetId: "art_1",
+        recipientMemberId: "m_2",
+        status: "consumed_by_agent",
+        consumedAt: "2026-12-21T12:05:00.000Z",
+        updatedAt: "2026-12-21T12:05:00.000Z",
+      },
+    ],
+  } as unknown as ProjectSnapshot;
+
+  const zh = buildWeeklyReport({ snapshot, rangeDays: 7, locale: "zh", nowIso });
+  assert.equal(zh.summary.totalNodes, 3);
+  assert.equal(zh.summary.completedInPeriod, 1);
+  assert.equal(zh.summary.prTotal, 1);
+  assert.equal(zh.summary.prOpen, 1);
+  assert.equal(zh.summary.deliveredArtifactsInPeriod, 1);
+  assert.equal(zh.summary.agentConsumedHandoffsInPeriod, 1);
+  assert.equal(zh.summary.conflictCount, 1);
+  assert.ok(zh.markdown.includes("Checkout v2 — 团队与 AI 进展周报"));
+  assert.ok(zh.markdown.includes("acme/web#142"));
+  assert.ok(zh.markdown.includes("checkout-api-v2.md v2"));
+  assert.ok(zh.markdown.includes("src/types/payment.ts"));
+  assert.ok(zh.markdown.includes("Antigravity"));
+
+  const en = buildWeeklyReport({ snapshot, rangeDays: 7, locale: "en", nowIso });
+  assert.ok(en.markdown.includes("Checkout v2 — Team & AI Progress Report"));
+  assert.ok(en.markdown.includes("Waiting on: Checkout Drawer UI"));
+  assert.ok(en.markdown.includes("OPEN · Approved"));
+  assert.ok(en.fileName.startsWith("rossy-weekly-checkout-v2-2026-12-22"));
+  assert.ok(en.chatBotPayload.summary.includes("PRs: 1"));
 });

@@ -17,20 +17,26 @@ import {
 } from "@xyflow/react";
 import {
   AlertTriangle,
+  Bot,
   Check,
   Clock,
+  Code2,
   Crosshair,
   FileText,
   Flag,
   GitBranch,
   GitFork,
   HelpCircle,
+  Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   Minus,
   Plus,
+  Save,
   Sparkles,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -45,6 +51,7 @@ import { rossyApi } from "../api";
 import type {
   AgentInfo,
   CanvasInputMode,
+  CanvasLayoutMode,
   EdgeOriginRecord,
   EnrichedWorkNode,
   FileConflictAdvisory,
@@ -73,7 +80,13 @@ import {
   isWaitingOnPredecessorsOnly,
   wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
-import { COLOR } from "../tokens";
+import {
+  SWIMLANE_CONSTANTS,
+  computeSwimlaneLayout,
+  type SwimlaneGhostInput,
+  type SwimlaneLaneMetrics,
+} from "../utils/swimlaneLayout";
+import { COLOR, identityColor } from "../tokens";
 import { useI18n } from "../i18n";
 import {
   AssigneePickerPopover,
@@ -134,10 +147,139 @@ interface GhostFlowNodeData extends Record<string, unknown> {
   onInspect: () => void;
 }
 
-type RossyAnyNodeData = RossyFlowNodeData | GhostFlowNodeData;
+interface LaneFlowNodeData extends Record<string, unknown> {
+  isLane: true;
+  lane: SwimlaneLaneMetrics;
+}
+
+type RossyAnyNodeData = RossyFlowNodeData | GhostFlowNodeData | LaneFlowNodeData;
 
 function isGhostNodeData(data: unknown): data is GhostFlowNodeData {
   return Boolean(data && typeof data === "object" && (data as { isGhost?: unknown }).isGhost === true);
+}
+
+function isLaneNodeData(data: unknown): data is LaneFlowNodeData {
+  return Boolean(data && typeof data === "object" && (data as { isLane?: unknown }).isLane === true);
+}
+
+const LAYOUT_MODE_STORAGE_KEY = "rossy_canvas_layout_v1";
+
+function loadSavedLayoutMode(projectId: string): CanvasLayoutMode {
+  try {
+    const raw = localStorage.getItem(LAYOUT_MODE_STORAGE_KEY);
+    if (!raw) return "free";
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const mode = parsed[projectId];
+    return mode === "member" || mode === "track" || mode === "free" ? mode : "free";
+  } catch {
+    return "free";
+  }
+}
+
+function saveLayoutMode(projectId: string, mode: CanvasLayoutMode): void {
+  try {
+    const raw = localStorage.getItem(LAYOUT_MODE_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    parsed[projectId] = mode;
+    localStorage.setItem(LAYOUT_MODE_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function RossySwimlaneBackdrop({ data }: NodeProps<Node<LaneFlowNodeData>>) {
+  const { t } = useI18n();
+  const { lane } = data;
+  const headerColor =
+    lane.kind === "member" && lane.memberId
+      ? identityColor(lane.memberId)
+      : lane.track === "engineering"
+        ? COLOR.ink
+        : COLOR.accent;
+
+  return (
+    <div
+      data-testid={`swimlane-${lane.id}`}
+      style={{ width: lane.width, height: lane.height }}
+      className="pointer-events-none flex overflow-hidden rounded-card border border-rule bg-surface/55 shadow-card"
+    >
+      <div
+        style={{ width: SWIMLANE_CONSTANTS.LANE_HEADER_WIDTH }}
+        className="flex shrink-0 flex-col justify-between border-r border-rule bg-sunken/85 p-4"
+      >
+        <div className="space-y-2">
+          <div className="flex items-center gap-2.5">
+            {lane.kind === "member" && lane.memberId ? (
+              <Avatar name={lane.label} memberId={lane.memberId} size={28} />
+            ) : (
+              <div
+                style={{ color: headerColor }}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-btn border border-rule bg-surface"
+              >
+                {lane.track === "engineering" ? (
+                  <Code2 className="h-4 w-4" />
+                ) : lane.isUnassigned ? (
+                  <HelpCircle className="h-4 w-4 text-ink-3" />
+                ) : (
+                  <FileText className="h-4 w-4" />
+                )}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-body font-semibold text-ink">{lane.label}</span>
+                {lane.isCurrentMember && (
+                  <span className="shrink-0 rounded-tag bg-ink px-1.5 py-0.5 text-caption font-medium text-ink-fg">
+                    {t("我", "Me")}
+                  </span>
+                )}
+              </div>
+              <div className="truncate text-caption text-ink-3">{lane.subtitle}</div>
+            </div>
+          </div>
+
+          {lane.onlineAgentNames.length > 0 && (
+            <div className="inline-flex max-w-full items-center gap-1 rounded-tag border border-done/35 bg-done-soft px-2 py-0.5 text-caption text-done">
+              <Bot className="h-3 w-3 shrink-0" />
+              <span className="truncate">{lane.onlineAgentNames[0]}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1.5 pt-3">
+          <div className="flex items-center justify-between text-caption text-ink-2">
+            <span>
+              {t(`${lane.nodeCount} 个节点`, `${lane.nodeCount} nodes`)}
+            </span>
+            <span className="font-mono font-semibold text-ink">{lane.avgProgressPct}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+            <div
+              className="h-full rounded-full bg-done transition-all"
+              style={{ width: `${Math.min(100, lane.avgProgressPct)}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-caption">
+            <span className="text-done">
+              {t(`${lane.completedCount} 完成`, `${lane.completedCount} done`)}
+            </span>
+            {lane.activeCount > 0 && (
+              <span className="text-ink-2">
+                · {t(`${lane.activeCount} 进行中`, `${lane.activeCount} active`)}
+              </span>
+            )}
+            {lane.blockedCount > 0 && (
+              <span className="text-collide">
+                · {t(`${lane.blockedCount} 阻塞`, `${lane.blockedCount} blocked`)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 bg-paper/30" />
+    </div>
+  );
 }
 
 function edgeOriginLabel(origin: EdgeOriginRecord | undefined, isEn: boolean): string | null {
@@ -893,6 +1035,7 @@ const nodeTypes = {
   rossyNode: RossyMainNodeCard,
   rossySatellite: RossySatelliteNodeCard,
   rossyGhost: RossyGhostNodeCard,
+  rossyLane: RossySwimlaneBackdrop,
 };
 
 function SpatialWorkflowCanvas({
@@ -961,6 +1104,12 @@ function SpatialWorkflowCanvas({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<CanvasLayoutMode>(() =>
+    loadSavedLayoutMode(snapshot.project.id),
+  );
+  const [swimlaneHintDismissed, setSwimlaneHintDismissed] = useState(false);
+  const prevLayoutModeRef = useRef<CanvasLayoutMode>(layoutMode);
+  const lastSwimlanePositionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const [assigneeAnchor, setAssigneeAnchor] = useState<AssigneePickerAnchor | null>(null);
   const [contextMenuAnchor, setContextMenuAnchor] = useState<NodeContextMenuAnchor | null>(null);
   const [autoDetectedMouse, setAutoDetectedMouse] = useState(false);
@@ -1481,7 +1630,101 @@ function SpatialWorkflowCanvas({
       });
     }
 
-    const flowNodes: Node<RossyAnyNodeData>[] = visibleCanvasNodes.map((wn) => {
+    const swimlaneGhostInputs: SwimlaneGhostInput[] = [];
+    if (layoutMode !== "free" && visiblePendingChangeSets.length > 0) {
+      for (const cs of visiblePendingChangeSets) {
+        const overridesForCs = cs.id === reviewingChangeSet?.id ? reviewOverrides : {};
+        const refToGhostId = new Map<string, string>();
+        for (const b of cs.batches) {
+          if (!b.revertedAt) {
+            for (const [tmp, realId] of Object.entries(b.idMap)) {
+              refToGhostId.set(tmp, realId);
+            }
+          }
+        }
+        cs.ops.forEach((op, idx) => {
+          if (op.op !== "add_node") return;
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          const ovr = overridesForCs[idx];
+          const reuseId =
+            ovr?.reuseExistingNodeId !== undefined
+              ? ovr.reuseExistingNodeId ?? undefined
+              : op.reuseExistingNodeId;
+          if (reuseId) {
+            refToGhostId.set(op.tempId, reuseId);
+            return;
+          }
+          refToGhostId.set(op.tempId, `ghost_${cs.id}__${op.tempId}`);
+        });
+
+        cs.ops.forEach((op, idx) => {
+          if (op.op !== "add_node") return;
+          const st = cs.opStates[idx];
+          if (st !== "pending" && st !== "awaiting_others") return;
+          const ovr = overridesForCs[idx];
+          const reuseId =
+            ovr?.reuseExistingNodeId !== undefined
+              ? ovr.reuseExistingNodeId ?? undefined
+              : op.reuseExistingNodeId;
+          if (reuseId) return;
+          const ghostId = `ghost_${cs.id}__${op.tempId}`;
+          const ownerIds = ovr?.suggestedOwnerMemberIds ?? op.suggestedOwnerMemberIds ?? [];
+          const dependsOnIds: string[] = [];
+          cs.ops.forEach((edgeOp, eIdx) => {
+            if (edgeOp.op !== "add_edge") return;
+            const est = cs.opStates[eIdx];
+            if (est !== "pending" && est !== "awaiting_others") return;
+            if (edgeOp.toRef === op.tempId) {
+              const src = refToGhostId.get(edgeOp.fromRef) ?? edgeOp.fromRef;
+              if (src) dependsOnIds.push(src);
+            }
+          });
+          swimlaneGhostInputs.push({
+            id: ghostId,
+            track: ovr?.track ?? op.track,
+            ...(ownerIds[0] ? { ownerMemberId: ownerIds[0] } : {}),
+            dependsOnIds,
+          });
+        });
+      }
+    }
+
+    const swimlaneLayout =
+      layoutMode !== "free"
+        ? computeSwimlaneLayout({
+            nodes: visibleCanvasNodes,
+            members: snapshot.members,
+            agents: snapshot.agents,
+            currentMemberId,
+            mode: layoutMode,
+            isEn,
+            ghosts: swimlaneGhostInputs,
+          })
+        : null;
+    lastSwimlanePositionsRef.current = swimlaneLayout ? swimlaneLayout.positions : {};
+
+    const flowNodes: Node<RossyAnyNodeData>[] = [];
+    if (swimlaneLayout) {
+      for (const lane of swimlaneLayout.lanes) {
+        flowNodes.push({
+          id: lane.id,
+          type: "rossyLane",
+          position: { x: lane.x, y: lane.y },
+          draggable: false,
+          selectable: false,
+          connectable: false,
+          focusable: false,
+          zIndex: -10,
+          data: {
+            isLane: true,
+            lane,
+          },
+        });
+      }
+    }
+
+    const mappedWorkNodes: Node<RossyAnyNodeData>[] = visibleCanvasNodes.map((wn) => {
       const owners = snapshot.members.filter((m) => wn.ownerMemberIds.includes(m.id));
       const pendingOwners = snapshot.members.filter((m) =>
         (wn.pendingOwnerMemberIds ?? []).includes(m.id),
@@ -1536,10 +1779,14 @@ function SpatialWorkflowCanvas({
         dimmed = !needsAttention;
       }
 
+      const lanePos = swimlaneLayout?.positions[wn.id];
       return {
         id: wn.id,
         type: childSub ? "rossySatellite" : "rossyNode",
-        position: { x: wn.posX, y: wn.posY },
+        draggable: layoutMode === "free",
+        selectable: true,
+        zIndex: 1,
+        position: lanePos ? { x: lanePos.x, y: lanePos.y } : { x: wn.posX, y: wn.posY },
         data: {
           workNode: wn,
           isSatellite: childSub,
@@ -1574,6 +1821,7 @@ function SpatialWorkflowCanvas({
         },
       };
     });
+    flowNodes.push(...mappedWorkNodes);
 
     const flowEdges: Edge[] = [];
     // 1. Primary workflow dependency edges
@@ -1755,7 +2003,10 @@ function SpatialWorkflowCanvas({
           }
           const ghostId = `ghost_${cs.id}__${op.tempId}`;
           refToCanvasId.set(op.tempId, ghostId);
-          const pos = ghostPositions[op.tempId] ?? { posX: 48, posY: 48 + idx * 240 };
+          const laneGhostPos = swimlaneLayout?.positions[ghostId];
+          const pos = laneGhostPos
+            ? { posX: laneGhostPos.x, posY: laneGhostPos.y }
+            : ghostPositions[op.tempId] ?? { posX: 48, posY: 48 + idx * 240 };
           const ownerIds = ovr?.suggestedOwnerMemberIds ?? op.suggestedOwnerMemberIds ?? [];
           const appr = cs.approvals.find((a) => a.opIndex === idx);
           const canApprove = canMemberApproveChangeSetOp(currentMemberId, appr, isProjectAdmin);
@@ -1778,6 +2029,7 @@ function SpatialWorkflowCanvas({
             type: "rossyGhost",
             draggable: false,
             selectable: false,
+            zIndex: 2,
             position: { x: pos.posX, y: pos.posY },
             data: {
               isGhost: true,
@@ -1846,8 +2098,8 @@ function SpatialWorkflowCanvas({
         // F9: never yank a node out from under the cursor, and keep a just-dropped
         // position until the snapshot reflects it.
         let position = next.position;
-        const local = localPositions.get(next.id);
-        if (prev.dragging) {
+        const local = layoutMode === "free" ? localPositions.get(next.id) : undefined;
+        if (layoutMode === "free" && prev.dragging) {
           position = prev.position;
         } else if (local) {
           const matches =
@@ -1865,6 +2117,11 @@ function SpatialWorkflowCanvas({
         return {
           ...prev,
           type: next.type,
+          draggable: next.draggable,
+          selectable: next.selectable,
+          connectable: next.connectable,
+          focusable: next.focusable,
+          zIndex: next.zIndex,
           position,
           data: next.data,
         };
@@ -1873,6 +2130,8 @@ function SpatialWorkflowCanvas({
     setEdges(flowEdges);
   }, [
     snapshot,
+    layoutMode,
+    isEn,
     selectedNodeId,
     activeGroupId,
     activeGroupTokens,
@@ -2055,15 +2314,77 @@ function SpatialWorkflowCanvas({
     return () => clearTimeout(timer);
   }, [selectedNodeId, contextIds, reactFlow, snapshot.nodes]);
 
-  // Re-fit camera cleanly when switching projects
+  // Re-fit camera cleanly when switching projects & restore saved project layout mode
   useEffect(() => {
     if (prevProjectRef.current === snapshot.project.id) return;
     prevProjectRef.current = snapshot.project.id;
+    const saved = loadSavedLayoutMode(snapshot.project.id);
+    setLayoutMode(saved);
+    prevLayoutModeRef.current = saved;
+    setSwimlaneHintDismissed(false);
     const timer = setTimeout(() => {
       void reactFlow.fitView({ padding: 0.14, duration: 360, maxZoom: 0.96 });
     }, 60);
     return () => clearTimeout(timer);
   }, [snapshot.project.id, reactFlow]);
+
+  // Smoothly fit camera whenever switching between Free / Member / Track swimlane views
+  useEffect(() => {
+    if (prevLayoutModeRef.current === layoutMode) return;
+    prevLayoutModeRef.current = layoutMode;
+    const timer = setTimeout(() => {
+      void reactFlow.fitView({ padding: 0.12, duration: 360, maxZoom: 0.92 });
+    }, 70);
+    return () => clearTimeout(timer);
+  }, [layoutMode, reactFlow]);
+
+  const handleSelectLayoutMode = useCallback(
+    (nextMode: CanvasLayoutMode) => {
+      setLayoutMode(nextMode);
+      saveLayoutMode(snapshot.project.id, nextMode);
+    },
+    [snapshot.project.id],
+  );
+
+  async function handlePersistSwimlanePositions() {
+    if (layoutMode === "free" || layoutBusy) return;
+    const projected = lastSwimlanePositionsRef.current;
+    const updates = snapshot.nodes
+      .filter((n) => Boolean(projected[n.id]))
+      .map((n) => ({
+        nodeId: n.id,
+        posX: projected[n.id]!.x,
+        posY: projected[n.id]!.y,
+      }));
+    if (updates.length === 0) return;
+    const previousPositions = snapshot.nodes.map((n) => ({
+      nodeId: n.id,
+      posX: n.posX,
+      posY: n.posY,
+    }));
+    setLayoutBusy(true);
+    try {
+      await rossyApi.batchUpdateNodePositions(snapshot.project.id, updates);
+      onToast(
+        t(
+          "已将当前泳道坐标保存为默认画布位置",
+          "Saved current swimlane positions as default canvas layout",
+        ),
+        {
+          label: t("撤销", "Undo"),
+          onUndo: async () => {
+            await rossyApi.batchUpdateNodePositions(snapshot.project.id, previousPositions);
+            onRefresh();
+          },
+        },
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLayoutBusy(false);
+    }
+  }
 
   // Scoped keyboard shortcuts: ONLY active when canvas is visible and no dialog/settings is open!
   useEffect(() => {
@@ -2171,14 +2492,14 @@ function SpatialWorkflowCanvas({
           }
         }}
         onNodeClick={(_e, node) => {
-          if (node.id.startsWith("ghost_")) return;
+          if (node.id.startsWith("ghost_") || node.id.startsWith("lane_")) return;
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
           setContextMenuAnchor(null);
           onSelectNode(node.id);
         }}
         onNodeDoubleClick={(_e, node) => {
-          if (node.id.startsWith("ghost_")) return;
+          if (node.id.startsWith("ghost_") || node.id.startsWith("lane_")) return;
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
           setContextMenuAnchor(null);
@@ -2186,7 +2507,7 @@ function SpatialWorkflowCanvas({
           onFocusNodeComposer?.(node.id);
         }}
         onNodeContextMenu={(e, node) => {
-          if (node.id.startsWith("ghost_")) return;
+          if (node.id.startsWith("ghost_") || node.id.startsWith("lane_")) return;
           e.preventDefault();
           setSelectedEdgeId(null);
           setAssigneeAnchor(null);
@@ -2212,6 +2533,7 @@ function SpatialWorkflowCanvas({
           setContextMenuAnchor(null);
         }}
         onNodeDragStart={(_e, node, draggedNodes) => {
+          if (layoutMode !== "free" || node.id.startsWith("lane_")) return;
           setAssigneeAnchor(null);
           setContextMenuAnchor(null);
           const all = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
@@ -2222,10 +2544,10 @@ function SpatialWorkflowCanvas({
           }
         }}
         onNodeDragStop={(_e, node, draggedNodes) => {
-          if (node.id.startsWith("ghost_")) return;
+          if (layoutMode !== "free" || node.id.startsWith("ghost_") || node.id.startsWith("lane_")) return;
           // B-7 fix: save ALL dragged nodes when multi-selecting on canvas
           const moved = (draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node]).filter(
-            (m) => !m.id.startsWith("ghost_"),
+            (m) => !m.id.startsWith("ghost_") && !m.id.startsWith("lane_"),
           );
           if (moved.length === 0) return;
           const entries = moved.map((m) => {
@@ -2308,6 +2630,7 @@ function SpatialWorkflowCanvas({
             pannable
             zoomable
             nodeColor={(n) => {
+              if (isLaneNodeData(n.data)) return "transparent";
               if (isGhostNodeData(n.data)) return COLOR.accent;
               const d = n.data as RossyFlowNodeData | undefined;
               if (!d || !d.workNode) return COLOR.ruleStrong;
@@ -2521,15 +2844,107 @@ function SpatialWorkflowCanvas({
           </button>
         )}
 
-        <button
-          type="button"
-          disabled={layoutBusy}
-          onClick={() => void handleAutoLayout()}
-          className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-          title={t("按依赖关系重新排布整张图（支持撤销）", "Auto-arrange layout by dependencies (undoable)")}
+        {/* Swimlane / Free Canvas Layout Switcher */}
+        <div
+          role="tablist"
+          aria-label={t("画布排布模式", "Canvas layout mode")}
+          data-testid="canvas-layout-mode-switcher"
+          className="inline-flex items-center gap-0.5 rounded-btn border border-rule bg-surface p-0.5 text-caption"
         >
-          {layoutBusy ? t("正在排布…", "Arranging…") : t("自动排布", "Auto Layout")}
-        </button>
+          {(
+            [
+              {
+                id: "free" as const,
+                label: t("自由", "Free"),
+                icon: LayoutGrid,
+                title: t("自由拓扑画布（支持手动拖拽坐标）", "Free topology canvas (drag nodes freely)"),
+              },
+              {
+                id: "member" as const,
+                label: t("成员泳道", "By Member"),
+                icon: Users,
+                title: t("按负责人分泳道横向排布，20+ 节点更清爽", "Group nodes into horizontal member swimlanes"),
+              },
+              {
+                id: "track" as const,
+                label: t("轨道泳道", "By Track"),
+                icon: Layers,
+                title: t("按研发 / 非研发双轨道分泳道排布", "Group nodes into Engineering vs General track swimlanes"),
+              },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const active = layoutMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`layout-mode-${opt.id}`}
+                onClick={() => handleSelectLayoutMode(opt.id)}
+                title={opt.title}
+                className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 font-medium transition-colors ${
+                  active
+                    ? "bg-ink text-ink-fg"
+                    : "text-ink-2 hover:bg-sunken hover:text-ink"
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {layoutMode === "free" ? (
+          <button
+            type="button"
+            disabled={layoutBusy}
+            onClick={() => void handleAutoLayout()}
+            className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+            title={t("按依赖关系重新排布整张图（支持撤销）", "Auto-arrange layout by dependencies (undoable)")}
+          >
+            {layoutBusy ? t("正在排布…", "Arranging…") : t("自动排布", "Auto Layout")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={layoutBusy}
+            onClick={() => void handlePersistSwimlanePositions()}
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+            title={t(
+              "把当前泳道排布坐标保存为自由视图默认坐标（支持撤销）",
+              "Save current swimlane positions as default canvas coordinates (undoable)",
+            )}
+          >
+            <Save className="h-3 w-3" />
+            {layoutBusy ? t("正在保存…", "Saving…") : t("应用坐标", "Save Layout")}
+          </button>
+        )}
+
+        {layoutMode === "free" && snapshot.nodes.length >= 20 && !swimlaneHintDismissed && (
+          <div className="inline-flex items-center gap-1.5 rounded-btn border border-accent/40 bg-accent-soft px-2.5 py-1 text-caption text-ink">
+            <button
+              type="button"
+              onClick={() => handleSelectLayoutMode("member")}
+              className="font-medium text-accent hover:underline"
+            >
+              {t(
+                `已有 ${snapshot.nodes.length} 个节点，切成员泳道更清爽`,
+                `${snapshot.nodes.length} nodes — try Member Swimlanes`,
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label={t("关闭提示", "Dismiss tip")}
+              onClick={() => setSwimlaneHintDismissed(true)}
+              className="text-ink-3 hover:text-ink"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
       </div>
 
       <AssigneePickerPopover

@@ -121,17 +121,32 @@ export interface AdminFunnelMetricsSnapshot {
     githubLinkedUsers: number;
     signupsLast24h: number;
     signupsLast7d: number;
+    workspacesCreatedLast24h: number;
+    workspacesCreatedLast7d: number;
   };
+  dailyNewWorkspaces: Array<{
+    date: string;
+    workspaces: number;
+    signups: number;
+  }>;
   funnel: {
     workspacesCreated: number;
     workspacesWithConnectedAgent: number;
     workspacesWithCompletedHandoff: number;
     workspacesWithSecondTeammate: number;
     workspacesWithFormalProject: number;
+    rates: {
+      connectedAgentPercent: number;
+      completedHandoffPercent: number;
+      secondTeammatePercent: number;
+      formalProjectPercent: number;
+    };
   };
   agentsByKind: {
+    totalAgents: number;
     total: Record<string, number>;
     activeLast24h: Record<string, number>;
+    shares: Record<string, number>;
   };
   recentWorkspaces: Array<{
     workspaceId: string;
@@ -1306,6 +1321,56 @@ export class RossyStore {
       "SELECT COUNT(*) AS cnt FROM user_accounts WHERE created_at >= ?",
       since7d,
     );
+    const workspacesCreatedLast24h = scalar(
+      "SELECT COUNT(*) AS cnt FROM workspaces WHERE created_at >= ?",
+      since24h,
+    );
+    const workspacesCreatedLast7d = scalar(
+      "SELECT COUNT(*) AS cnt FROM workspaces WHERE created_at >= ?",
+      since7d,
+    );
+
+    // 14-day UTC daily series (zero-filled so sparklines & tables never skip quiet days)
+    const todayUtcMid = Date.UTC(
+      Number(nowIso.slice(0, 4)),
+      Number(nowIso.slice(5, 7)) - 1,
+      Number(nowIso.slice(8, 10)),
+    );
+    const seriesDays = 14;
+    const seriesStartIso = new Date(todayUtcMid - (seriesDays - 1) * 24 * 60 * 60 * 1000).toISOString();
+    const wsDailyRows = this.db
+      .prepare(
+        `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+         FROM workspaces
+         WHERE created_at >= ?
+         GROUP BY day`,
+      )
+      .all(seriesStartIso) as Array<Record<string, unknown>>;
+    const wsByDay = new Map<string, number>();
+    for (const r of wsDailyRows) {
+      wsByDay.set(String(r.day), Number(r.cnt ?? 0));
+    }
+    const signupDailyRows = this.db
+      .prepare(
+        `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+         FROM user_accounts
+         WHERE created_at >= ?
+         GROUP BY day`,
+      )
+      .all(seriesStartIso) as Array<Record<string, unknown>>;
+    const signupsByDay = new Map<string, number>();
+    for (const r of signupDailyRows) {
+      signupsByDay.set(String(r.day), Number(r.cnt ?? 0));
+    }
+    const dailyNewWorkspaces: Array<{ date: string; workspaces: number; signups: number }> = [];
+    for (let i = seriesDays - 1; i >= 0; i--) {
+      const date = new Date(todayUtcMid - i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      dailyNewWorkspaces.push({
+        date,
+        workspaces: wsByDay.get(date) ?? 0,
+        signups: signupsByDay.get(date) ?? 0,
+      });
+    }
 
     const workspacesWithConnectedAgent = scalar(
       `SELECT COUNT(DISTINCT m.workspace_id) AS cnt
@@ -1352,8 +1417,16 @@ export class RossyStore {
       )
       .all() as Array<Record<string, unknown>>;
     const totalAgentsByKind: Record<string, number> = {};
+    let totalAgents = 0;
     for (const r of totalByKindRows) {
-      totalAgentsByKind[String(r.kind)] = Number(r.cnt ?? 0);
+      const cnt = Number(r.cnt ?? 0);
+      totalAgentsByKind[String(r.kind)] = cnt;
+      totalAgents += cnt;
+    }
+    const sharesByKind: Record<string, number> = {};
+    for (const [kind, cnt] of Object.entries(totalAgentsByKind)) {
+      sharesByKind[kind] =
+        totalAgents > 0 ? Math.round((cnt / totalAgents) * 1000) / 10 : 0;
     }
 
     const active24hByKindRows = this.db
@@ -1422,6 +1495,9 @@ export class RossyStore {
       };
     });
 
+    const pct1 = (part: number, total: number): number =>
+      total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
+
     return {
       overview: {
         totalWorkspaces,
@@ -1431,17 +1507,28 @@ export class RossyStore {
         githubLinkedUsers,
         signupsLast24h,
         signupsLast7d,
+        workspacesCreatedLast24h,
+        workspacesCreatedLast7d,
       },
+      dailyNewWorkspaces,
       funnel: {
         workspacesCreated: totalWorkspaces,
         workspacesWithConnectedAgent,
         workspacesWithCompletedHandoff,
         workspacesWithSecondTeammate,
         workspacesWithFormalProject,
+        rates: {
+          connectedAgentPercent: pct1(workspacesWithConnectedAgent, totalWorkspaces),
+          completedHandoffPercent: pct1(workspacesWithCompletedHandoff, totalWorkspaces),
+          secondTeammatePercent: pct1(workspacesWithSecondTeammate, totalWorkspaces),
+          formalProjectPercent: pct1(workspacesWithFormalProject, totalWorkspaces),
+        },
       },
       agentsByKind: {
+        totalAgents,
         total: totalAgentsByKind,
         activeLast24h: activeLast24hByKind,
+        shares: sharesByKind,
       },
       recentWorkspaces,
     };
