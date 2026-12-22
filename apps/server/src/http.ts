@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, resolve, sep } from "node:path";
@@ -31,6 +31,8 @@ import {
   type WorktreeSnapshot,
 } from "../../../packages/protocol/src/index.ts";
 import { SlidingWindowRateLimiter } from "./auth.ts";
+import { normalizeLocale } from "./email.ts";
+import { resolveSafeReturnOrigin } from "./githubOAuth.ts";
 import type { AgentAuthContext, RossyService } from "./service.ts";
 import { dispatchAgentWebhooks } from "./webhooks.ts";
 
@@ -605,6 +607,122 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "GET" && path === "/api/v1/auth/github/start") {
+        authRateLimiter.checkAndRecord(`github-start:${remoteIp}`);
+        if (!service.isGitHubOAuthEnabled()) {
+          reply(503, { error: "GitHub OAuth is not configured on this server" });
+          return;
+        }
+        const inviteCode = (url.searchParams.get("inviteCode") ?? "").trim() || undefined;
+        const locale = normalizeLocale(url.searchParams.get("locale"));
+        const rawReturnOrigin = url.searchParams.get("returnOrigin");
+        const allowedOrigins = service.getAllowedReturnOrigins(reqOriginHint);
+        const safeOrigin = resolveSafeReturnOrigin(rawReturnOrigin, allowedOrigins);
+        if (!safeOrigin.ok) {
+          reply(400, { error: safeOrigin.error });
+          return;
+        }
+        const redirectUri = service.resolveGitHubCallbackUrl(reqOriginHint);
+        const { authorizeUrl } = service.startGitHubOAuth({
+          ...(inviteCode ? { inviteCode } : {}),
+          locale,
+          returnOrigin: safeOrigin.origin,
+          redirectUri,
+        });
+        res.statusCode = 302;
+        res.setHeader("location", authorizeUrl);
+        res.setHeader("cache-control", "no-store");
+        res.end();
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/auth/github/callback") {
+        authRateLimiter.checkAndRecord(`github-callback:${remoteIp}`);
+        const fallbackOrigin =
+          service.getAllowedReturnOrigins(reqOriginHint)[0] ??
+          reqOriginHint ??
+          "http://127.0.0.1:4310";
+        const redirectError = (origin: string, msg: string) => {
+          res.statusCode = 302;
+          res.setHeader("location", `${origin}/#github_auth_error=${encodeURIComponent(msg)}`);
+          res.setHeader("cache-control", "no-store");
+          res.end();
+        };
+        if (!service.isGitHubOAuthEnabled()) {
+          redirectError(fallbackOrigin, "GitHub OAuth is not configured on this server");
+          return;
+        }
+        const rawState = url.searchParams.get("state");
+        const stateCheck = service.verifyGitHubOAuthState(rawState);
+        if (!stateCheck.ok) {
+          redirectError(fallbackOrigin, "Invalid, expired, or replayed GitHub OAuth state");
+          return;
+        }
+        const safeReturnOrigin = stateCheck.payload.returnOrigin;
+        const oauthError = url.searchParams.get("error");
+        if (oauthError) {
+          const desc = url.searchParams.get("error_description") || oauthError;
+          redirectError(safeReturnOrigin, desc);
+          return;
+        }
+        const code = (url.searchParams.get("code") ?? "").trim();
+        if (!code) {
+          redirectError(safeReturnOrigin, "Missing GitHub authorization code");
+          return;
+        }
+        try {
+          const { exchangeCode } = await service.completeGitHubOAuthCallback({
+            code,
+            statePayload: stateCheck.payload,
+            remoteIp,
+          });
+          res.statusCode = 302;
+          res.setHeader(
+            "location",
+            `${safeReturnOrigin}/#github_auth=${encodeURIComponent(exchangeCode)}`,
+          );
+          res.setHeader("cache-control", "no-store");
+          res.end();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          redirectError(safeReturnOrigin, msg);
+        }
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/auth/github/exchange") {
+        authRateLimiter.checkAndRecord(`github-exchange:${remoteIp}`);
+        const body = await readJsonBody(req);
+        const result = service.exchangeGitHubAuthCode(String(body.code ?? ""));
+        res.setHeader("cache-control", "no-store");
+        reply(200, result);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/admin/metrics") {
+        const expectedToken = (process.env.ROSSY_ADMIN_METRICS_TOKEN ?? "").trim();
+        if (!expectedToken) {
+          reply(404, { error: "Route not found: GET /api/v1/admin/metrics" });
+          return;
+        }
+        const authHeader =
+          typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+        const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const expectedBuf = Buffer.from(expectedToken, "utf8");
+        const providedBuf = Buffer.from(provided, "utf8");
+        const valid =
+          expectedBuf.length > 0 &&
+          providedBuf.length === expectedBuf.length &&
+          timingSafeEqual(expectedBuf, providedBuf);
+        if (!valid) {
+          reply(401, { error: "Unauthorized: invalid admin metrics token" });
+          return;
+        }
+        res.setHeader("cache-control", "no-store");
+        reply(200, service.getAdminMetrics());
+        return;
+      }
+
       if (method === "POST" && path === "/api/v1/auth/bootstrap") {
         authRateLimiter.checkAndRecord(`bootstrap:${remoteIp}`);
         const body = await readJsonBody(req);
@@ -634,6 +752,7 @@ export function createRossyHttpServer(
         const result = await service.sendEmailVerificationCode({
           email: String(body.email ?? ""),
           purpose: String(body.purpose ?? "") as "register" | "reset_password",
+          ...(typeof body.locale === "string" ? { locale: normalizeLocale(body.locale) } : {}),
           ...(typeof body.turnstileToken === "string"
             ? { turnstileToken: body.turnstileToken }
             : {}),
@@ -686,6 +805,7 @@ export function createRossyHttpServer(
             ? { turnstileToken: body.turnstileToken }
             : {}),
           ...(typeof body.honeypot === "string" ? { honeypot: body.honeypot } : {}),
+          ...(typeof body.locale === "string" ? { locale: normalizeLocale(body.locale) } : {}),
           remoteIp,
         });
         reply(201, result);
@@ -1482,7 +1602,12 @@ export function createRossyHttpServer(
         const projectId = decodeURIComponent(simHandoffMatch[1]!);
         const auth = resolveAuth(req, service);
         if (method === "POST") {
-          const result = service.simulateTeammateHandoff(auth, projectId);
+          const body = await readJsonBody(req);
+          const rawLocale =
+            typeof body.locale === "string" ? body.locale : url.searchParams.get("locale");
+          const result = service.simulateTeammateHandoff(auth, projectId, {
+            ...(rawLocale ? { locale: normalizeLocale(rawLocale) } : {}),
+          });
           reply(201, result);
           return;
         }

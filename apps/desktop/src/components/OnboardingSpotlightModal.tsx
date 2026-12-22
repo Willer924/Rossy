@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
+import { isStarterProjectName, useI18n } from "../i18n";
 import type {
   Project,
   ProjectSnapshot,
@@ -31,11 +32,11 @@ import { AgentConnectFlow } from "./AgentConnectWizard";
 
 export type OnboardingStage = "connect" | "simulate" | "invite" | "graduate";
 
-const JOURNEY_STEPS: Array<{ id: OnboardingStage; num: number; label: string }> = [
-  { id: "connect", num: 1, label: "接入 AI" },
-  { id: "simulate", num: 2, label: "模拟交接" },
-  { id: "invite", num: 3, label: "邀请队友" },
-  { id: "graduate", num: 4, label: "正式项目" },
+const JOURNEY_STEPS: Array<{ id: OnboardingStage; num: number; zh: string; en: string }> = [
+  { id: "connect", num: 1, zh: "接入 AI", en: "Connect AI" },
+  { id: "simulate", num: 2, zh: "模拟交接", en: "Live Handoff" },
+  { id: "invite", num: 3, zh: "邀请队友", en: "Invite Team" },
+  { id: "graduate", num: 4, zh: "正式项目", en: "Real Project" },
 ];
 
 async function copyClipboardText(text: string): Promise<boolean> {
@@ -99,6 +100,7 @@ export function OnboardingSpotlightModal({
   onOpenFullSettings,
   onGraduateCreateProject,
 }: OnboardingSpotlightModalProps) {
+  const { t, trError } = useI18n();
   const [nameDraft, setNameDraft] = useState(activeProfile.displayName);
   const [savingName, setSavingName] = useState(false);
 
@@ -184,7 +186,7 @@ export function OnboardingSpotlightModal({
   const teamJoined = realMemberCount >= 2;
 
   const starterProject = useMemo(() => {
-    const named = projects.find((p) => p.name === "快速上手项目");
+    const named = projects.find((p) => isStarterProjectName(p.name));
     if (named) return named;
     if (projects.length === 1 && snapshot?.project.id === projects[0]?.id) {
       return projects[0] ?? null;
@@ -201,9 +203,9 @@ export function OnboardingSpotlightModal({
     try {
       await rossyApi.updateMyProfile({ displayName: trimmedDraft });
       onDisplayNameUpdated?.(trimmedDraft);
-      onToast(`显示昵称已更新为 ${trimmedDraft}`);
+      onToast(t(`显示昵称已更新为 ${trimmedDraft}`, `Display name updated to ${trimmedDraft}`));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      onToast(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setSavingName(false);
     }
@@ -228,7 +230,13 @@ export function OnboardingSpotlightModal({
       setActiveInvite(res.invite);
       return res.invite;
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "生成邀请链接失败，请稍后重试");
+      onToast(
+        trError(
+          err instanceof Error
+            ? err.message
+            : t("生成邀请链接失败，请稍后重试", "Failed to generate invite link. Please try again."),
+        ),
+      );
       return null;
     } finally {
       setInviteLoading(false);
@@ -253,11 +261,17 @@ export function OnboardingSpotlightModal({
       setTimeout(() => setInviteCopiedKind(null), 3500);
       onToast(
         kind === "link"
-          ? "已复制专属邀请链接，直接发给队友即可加入当前空间"
-          : "已复制邀请码，队友可在登录页选择用邀请码加入",
+          ? t(
+              "已复制专属邀请链接，直接发给队友即可加入当前空间",
+              "Invite link copied — share it with teammates to join this workspace.",
+            )
+          : t(
+              "已复制邀请码，队友可在登录页选择用邀请码加入",
+              "Invite code copied — teammates can paste it on the sign-in screen.",
+            ),
       );
     } else {
-      onToast("已生成邀请信息，请手动复制下方内容");
+      onToast(t("已生成邀请信息，请手动复制下方内容", "Invite created — copy it below."));
     }
   }
 
@@ -285,35 +299,47 @@ export function OnboardingSpotlightModal({
 
   if (!open) return null;
 
-  const hasFormalProject = projects.some((p) => p.name !== "快速上手项目");
+  const hasFormalProject = projects.some((p) => !isStarterProjectName(p.name));
 
   const headerMeta: Record<
     OnboardingStage,
     { badge: string; title: string; subtitle: string }
   > = {
     connect: {
-      badge: showFullJourney ? "新手引导 · 第 1 步" : "欢迎来到 Rossy",
-      title: welcomeMode ? "先接上你的个人 AI，再开启同图协作" : "30 秒接入你的个人 AI",
-      subtitle:
+      badge: showFullJourney
+        ? t("新手引导 · 第 1 步", "Quickstart · Step 1")
+        : t("欢迎来到 Rossy", "Welcome to Rossy"),
+      title: welcomeMode
+        ? t("先接上你的个人 AI，再开启同图协作", "Connect your personal AI first")
+        : t("30 秒接入你的个人 AI", "Connect your personal AI in 30s"),
+      subtitle: t(
         "Rossy 的核心是让每个人自带顺手的 AI 在同一张画布上接力。只需 30 秒完成一次连接。",
+        "Everyone keeps their favorite AI agent on one shared canvas. Connect yours once in 30 seconds.",
+      ),
     },
     simulate: {
-      badge: "新手引导 · 第 2 步",
-      title: "30 秒体验模拟队友交接与 AI 建图",
-      subtitle:
+      badge: t("新手引导 · 第 2 步", "Quickstart · Step 2"),
+      title: t("30 秒体验模拟队友交接与 AI 建图", "Try a 30s simulated teammate handoff"),
+      subtitle: t(
         "不用等真队友上线，先和虚拟队友 小林 实景跑通 Rossy 最核心的两项能力。",
+        "No need to wait for a teammate — experience zero-copy handoff & AI draft nodes right now.",
+      ),
     },
     invite: {
-      badge: "新手引导 · 第 3 步（可选）",
-      title: "邀请第一位队友同图协作",
-      subtitle:
+      badge: t("新手引导 · 第 3 步（可选）", "Quickstart · Step 3 (Optional)"),
+      title: t("邀请第一位队友同图协作", "Invite your first teammate"),
+      subtitle: t(
         "把邀请链接发给同事，对方接上自己的 AI 后即可与你零复制交接；也可以先跳过独自使用。",
+        "Share an invite link so teammates connect their own AI too — or skip for now and explore solo.",
+      ),
     },
     graduate: {
-      badge: "新手引导完成 · 最后一步",
-      title: "创建你的第一个正式项目",
-      subtitle:
+      badge: t("新手引导完成 · 最后一步", "Quickstart Complete · Final Step"),
+      title: t("创建你的第一个正式项目", "Create your first real project"),
+      subtitle: t(
         "快速上手项目与演示队友仅用于熟悉流程。现在建一个真实项目，我们帮你把新手沙盒收拾干净。",
+        "The quickstart sandbox is just for practice. Spin up a real project and we will tidy up the demo.",
+      ),
     },
   };
 
@@ -373,7 +399,7 @@ export function OnboardingSpotlightModal({
                       >
                         {isDone && !isCurrent ? <Check className="h-2.5 w-2.5" /> : s.num}
                       </span>
-                      <span>{s.label}</span>
+                      <span>{t(s.zh, s.en)}</span>
                     </button>
                     {idx < JOURNEY_STEPS.length - 1 && (
                       <ChevronRight className="h-3.5 w-3.5 text-ink-3" />
@@ -425,7 +451,7 @@ export function OnboardingSpotlightModal({
                     className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink-2"
                   >
                     <User className="h-3.5 w-3.5 text-ink-3" />
-                    <span>怎么称呼你？</span>
+                    <span>{t("怎么称呼你？", "Your name")}</span>
                   </label>
                   <div className="flex min-w-[200px] flex-1 items-center gap-2">
                     <input
@@ -433,7 +459,7 @@ export function OnboardingSpotlightModal({
                       value={nameDraft}
                       onChange={(e) => setNameDraft(e.target.value)}
                       maxLength={48}
-                      placeholder="例如：林晨（可稍后在设置中修改）"
+                      placeholder={t("例如：林晨（可稍后在设置中修改）", "e.g., Alex (editable anytime in Settings)")}
                       className="h-8 flex-1 rounded-btn border border-rule-strong bg-surface px-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                     />
                     {isNameDirty && (
@@ -442,7 +468,7 @@ export function OnboardingSpotlightModal({
                         disabled={savingName}
                         className="h-8 shrink-0 rounded-btn bg-ink px-3 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
-                        {savingName ? "保存中…" : "保存"}
+                        {savingName ? t("保存中…", "Saving…") : t("保存", "Save")}
                       </button>
                     )}
                   </div>
@@ -462,7 +488,9 @@ export function OnboardingSpotlightModal({
                   }
                 }}
                 connectedCtaLabel={
-                  showFullJourney ? "下一步：体验模拟队友交接" : "进入画布开始协作"
+                  showFullJourney
+                    ? t("下一步：体验模拟队友交接", "Next: Try Simulated Handoff")
+                    : t("进入画布开始协作", "Open Canvas")
                 }
                 onRunSimulation={
                   showFullJourney
@@ -482,18 +510,26 @@ export function OnboardingSpotlightModal({
                 <div className="flex items-center gap-2.5 rounded-card border border-done/35 bg-done-soft/55 px-4 py-2.5 text-caption text-done">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span className="font-medium">
-                    你的个人 AI 已就绪！马上可以亲眼看到文档免复制自动直达你的 AI。
+                    {t(
+                      "你的个人 AI 已就绪！马上可以亲眼看到文档免复制自动直达你的 AI。",
+                      "Your personal AI is connected! Watch a teammate spec stream straight into it with zero copy-paste.",
+                    )}
                   </span>
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-rule bg-paper px-4 py-2.5 text-caption text-ink-2">
-                  <span>暂未检测到已连通的个人 AI，你依然可以先预览画布交接与 AI 建图体验。</span>
+                  <span>
+                    {t(
+                      "暂未检测到已连通的个人 AI，你依然可以先预览画布交接与 AI 建图体验。",
+                      "No active personal AI detected yet — you can still preview the canvas handoff & draft-node flow.",
+                    )}
+                  </span>
                   <button
                     type="button"
                     onClick={() => onChangeStage("connect")}
                     className="font-medium text-ink underline decoration-rule-strong decoration-dashed underline-offset-4"
                   >
-                    返回接入 AI
+                    {t("返回接入 AI", "Back to Connect AI")}
                   </button>
                 </div>
               )}
@@ -504,10 +540,15 @@ export function OnboardingSpotlightModal({
                     <span className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-accent shadow-card">
                       <FileText className="h-4 w-4" />
                     </span>
-                    <div className="text-body font-semibold text-ink">1. 零复制文档直读</div>
+                    <div className="text-body font-semibold text-ink">
+                      {t("1. 零复制文档直读", "1. Zero-Copy Spec Read")}
+                    </div>
                   </div>
                   <p className="text-caption leading-relaxed text-ink-2">
-                    虚拟队友 小林 刚交接了一份登录错误码规范文档。点一下同意推送，再回到你的个人 AI 发一句任意消息，它会自动直读全文。
+                    {t(
+                      "虚拟队友 小林 刚交接了一份登录错误码规范文档。点一下同意推送，再回到你的个人 AI 发一句任意消息，它会自动直读全文。",
+                      "A simulated teammate sends you an API handoff spec. Click Approve once, send any message in your AI, and watch it read the spec directly.",
+                    )}
                   </p>
                 </div>
 
@@ -516,16 +557,24 @@ export function OnboardingSpotlightModal({
                     <span className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-accent shadow-card">
                       <GitBranch className="h-4 w-4" />
                     </span>
-                    <div className="text-body font-semibold text-ink">2. AI 直接画图，人来拍板</div>
+                    <div className="text-body font-semibold text-ink">
+                      {t("2. AI 直接画图，人来拍板", "2. AI Drafts, You Confirm")}
+                    </div>
                   </div>
                   <p className="text-caption leading-relaxed text-ink-2">
-                    AI 顺手在画布生成了一张虚线预览节点。你在画布上直接点一下确认新建（或忽略），即可决定是否正式落图。
+                    {t(
+                      "AI 顺手在画布生成了一张虚线预览节点。你在画布上直接点一下确认新建（或忽略），即可决定是否正式落图。",
+                      "The agent proposes a dashed preview node on the canvas. Click Confirm (or Ignore) directly on the canvas to accept it.",
+                    )}
                   </p>
                 </div>
               </div>
 
               <div className="rounded-card border border-rule bg-paper/60 px-4 py-3 text-caption text-ink-2">
-                点击开始后，弹窗会暂时收起不遮挡画布，左下角会出现一张小任务卡陪你走完这 2 步；完成后会自动弹出下一步（演练数据稍后一键清空，绝不污染正式项目）。
+                {t(
+                  "点击开始后，弹窗会暂时收起不遮挡画布，左下角会出现一张小任务卡陪你走完这 2 步；完成后会自动弹出下一步（演练数据稍后一键清空，绝不污染正式项目）。",
+                  "Starting minimizes this dialog so your canvas stays clear, with a floating bottom-left mission card guiding both steps. Demo data cleans up in one click.",
+                )}
               </div>
 
               <button
@@ -538,12 +587,12 @@ export function OnboardingSpotlightModal({
                 {simBusy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>正在生成模拟交接场景…</span>
+                    <span>{t("正在生成模拟交接场景…", "Preparing simulated handoff…")}</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4" />
-                    <span>开始 30 秒模拟队友交接体验</span>
+                    <span>{t("开始 30 秒模拟队友交接体验", "Start 30s Simulated Handoff")}</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </>
                 )}
@@ -556,24 +605,41 @@ export function OnboardingSpotlightModal({
               {teamJoined ? (
                 <div className="flex items-center gap-2.5 rounded-card border border-done/35 bg-done-soft/55 px-4 py-3 text-body font-medium text-done">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>当前空间已有 {realMemberCount} 位成员，你也可以继续复制链接邀请更多队友。</span>
+                  <span>
+                    {t(
+                      `当前空间已有 ${realMemberCount} 位成员，你也可以继续复制链接邀请更多队友。`,
+                      `Your workspace already has ${realMemberCount} members. Copy the link below to invite more.`,
+                    )}
+                  </span>
                 </div>
               ) : (
                 <div className="rounded-card border border-rule bg-paper p-4 text-caption leading-relaxed text-ink-2">
                   <div className="flex items-center gap-2 text-body font-semibold text-ink">
                     <UserPlus className="h-4 w-4 text-accent" />
-                    <span>每位队友继续用自己顺手的 AI（Antigravity / Codex / WorkBuddy / Claude Code）</span>
+                    <span>
+                      {t(
+                        "每位队友继续用自己顺手的 AI（Antigravity / Codex / WorkBuddy / Claude Code）",
+                        "Each teammate brings their own AI (Antigravity / Codex / WorkBuddy / Claude Code)",
+                      )}
+                    </span>
                   </div>
                   <p className="mt-1.5">
-                    队友点开邀请链接注册后即可直接进入你的工作空间；如果你现在想先独自整理项目，直接点下方跳过即可，随时可在左侧 成员与权限 页邀请。
+                    {t(
+                      "队友点开邀请链接注册后即可直接进入你的工作空间；如果你现在想先独自整理项目，直接点下方跳过即可，随时可在左侧 成员与权限 页邀请。",
+                      "Teammates join your workspace directly via this link. Want to set up solo first? Skip below and invite anytime from Members.",
+                    )}
                   </p>
                 </div>
               )}
 
               <div className="space-y-3 rounded-card border border-rule-strong bg-paper p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                  <span className="font-semibold text-ink">工作空间专属邀请链接</span>
-                  <span className="text-ink-3">默认普通成员权限 · 7 天内有效 · 可邀请 10 人</span>
+                  <span className="font-semibold text-ink">
+                    {t("工作空间专属邀请链接", "Workspace Invite Link")}
+                  </span>
+                  <span className="text-ink-3">
+                    {t("默认普通成员权限 · 7 天内有效 · 可邀请 10 人", "Member role · Valid 7 days · Up to 10 uses")}
+                  </span>
                 </div>
 
                 {activeInvite ? (
@@ -597,12 +663,12 @@ export function OnboardingSpotlightModal({
                         {inviteCopiedKind === "link" ? (
                           <>
                             <Check className="h-4 w-4" />
-                            <span>已复制邀请链接！发给队友即可</span>
+                            <span>{t("已复制邀请链接！发给队友即可", "Invite link copied!")}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="h-4 w-4" />
-                            <span>复制邀请链接</span>
+                            <span>{t("复制邀请链接", "Copy Invite Link")}</span>
                           </>
                         )}
                       </button>
@@ -633,12 +699,12 @@ export function OnboardingSpotlightModal({
                     {inviteLoading ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>正在生成专属邀请链接…</span>
+                        <span>{t("正在生成专属邀请链接…", "Generating invite link…")}</span>
                       </>
                     ) : (
                       <>
                         <Link2 className="h-4 w-4" />
-                        <span>一键生成并复制邀请链接</span>
+                        <span>{t("一键生成并复制邀请链接", "Generate & Copy Invite Link")}</span>
                         <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                       </>
                     )}
@@ -661,7 +727,7 @@ export function OnboardingSpotlightModal({
                     htmlFor="rossy-graduate-project-name"
                     className="mb-1.5 block text-caption font-semibold text-ink"
                   >
-                    正式项目名称
+                    {t("正式项目名称", "Project Name")}
                   </label>
                   <input
                     id="rossy-graduate-project-name"
@@ -669,7 +735,10 @@ export function OnboardingSpotlightModal({
                     autoFocus
                     value={projName}
                     onChange={(e) => setProjName(e.target.value)}
-                    placeholder="例如：登录模块重构 / 夏季活动上线计划"
+                    placeholder={t(
+                      "例如：登录模块重构 / 夏季活动上线计划",
+                      "e.g., Payment Checkout v2 / Q2 Launch",
+                    )}
                     className="h-10 w-full rounded-btn border border-rule-strong bg-surface px-3 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   />
                 </div>
@@ -679,19 +748,21 @@ export function OnboardingSpotlightModal({
                     htmlFor="rossy-graduate-project-desc"
                     className="mb-1.5 block text-caption font-medium text-ink-2"
                   >
-                    项目简介（可选）
+                    {t("项目简介（可选）", "Description (optional)")}
                   </label>
                   <input
                     id="rossy-graduate-project-desc"
                     value={projDesc}
                     onChange={(e) => setProjDesc(e.target.value)}
-                    placeholder="一句话描述这个项目的协作目标"
+                    placeholder={t("一句话描述这个项目的协作目标", "One-line goal for this project")}
                     className="h-9 w-full rounded-btn border border-rule bg-surface px-3 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <span className="text-caption font-medium text-ink-2">默认任务类型</span>
+                  <span className="text-caption font-medium text-ink-2">
+                    {t("默认任务类型", "Default Track")}
+                  </span>
                   <div className="inline-flex items-center rounded-btn border border-rule bg-surface p-0.5 text-caption">
                     <button
                       type="button"
@@ -702,7 +773,7 @@ export function OnboardingSpotlightModal({
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >
-                      研发协同
+                      {t("研发协同", "Engineering")}
                     </button>
                     <button
                       type="button"
@@ -713,7 +784,7 @@ export function OnboardingSpotlightModal({
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >
-                      产品 / 运营 / 通用
+                      {t("产品 / 运营 / 通用", "Product / General")}
                     </button>
                   </div>
                 </div>
@@ -732,11 +803,11 @@ export function OnboardingSpotlightModal({
                       className="h-4 w-4 rounded accent-ink"
                     />
                     <span>
-                      创建后同步整理{" "}
+                      {t("创建后同步整理 ", "Clean up ")}
                       <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-medium text-ink">
                         {starterProject.name}
-                      </span>{" "}
-                      并清理演示队友数据
+                      </span>
+                      {t(" 并清理演示队友数据", " and remove demo data")}
                     </span>
                   </label>
 
@@ -755,9 +826,14 @@ export function OnboardingSpotlightModal({
                       >
                         <Archive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
                         <div className="min-w-0">
-                          <div className="font-semibold text-ink">隐藏并归档（推荐）</div>
+                          <div className="font-semibold text-ink">
+                            {t("隐藏并归档（推荐）", "Hide & Archive (Recommended)")}
+                          </div>
                           <div className="mt-0.5 text-ink-3">
-                            从侧边栏隐藏，日后可在设置中恢复或彻底删除
+                            {t(
+                              "从侧边栏隐藏，日后可在设置中恢复或彻底删除",
+                              "Hides from sidebar — restore or delete anytime in Settings",
+                            )}
                           </div>
                         </div>
                       </button>
@@ -775,9 +851,12 @@ export function OnboardingSpotlightModal({
                       >
                         <Trash2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-collide" />
                         <div className="min-w-0">
-                          <div className="font-semibold text-ink">彻底删除</div>
+                          <div className="font-semibold text-ink">{t("彻底删除", "Delete Permanently")}</div>
                           <div className="mt-0.5 text-ink-3">
-                            永久清除快速上手项目及全部示例节点，空间零残留
+                            {t(
+                              "永久清除快速上手项目及全部示例节点，空间零残留",
+                              "Permanently removes the quickstart project and sample nodes",
+                            )}
                           </div>
                         </div>
                       </button>
@@ -795,7 +874,7 @@ export function OnboardingSpotlightModal({
                 {creatingFormal ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>正在创建正式项目…</span>
+                    <span>{t("正在创建正式项目…", "Creating project…")}</span>
                   </>
                 ) : (
                   <>
@@ -803,9 +882,9 @@ export function OnboardingSpotlightModal({
                     <span>
                       {starterProject && cleanStarter
                         ? starterAction === "archive"
-                          ? "创建正式项目并隐藏快速上手项目"
-                          : "创建正式项目并删除快速上手项目"
-                        : "创建正式项目并开始协作"}
+                          ? t("创建正式项目并隐藏快速上手项目", "Create Project & Archive Sandbox")
+                          : t("创建正式项目并删除快速上手项目", "Create Project & Delete Sandbox")
+                        : t("创建正式项目并开始协作", "Create Project & Start")}
                     </span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </>
@@ -828,7 +907,7 @@ export function OnboardingSpotlightModal({
                 }}
                 className="inline-flex items-center gap-0.5 text-ink-3 transition-colors hover:text-ink"
               >
-                <span>使用 Cursor / 手动配置或管理全部 Agent</span>
+                <span>{t("使用 Cursor / 手动配置或管理全部 Agent", "Cursor / manual config or manage all agents")}</span>
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
 
@@ -846,7 +925,9 @@ export function OnboardingSpotlightModal({
                   className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3.5 py-1.5 font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  <span>{showFullJourney ? "下一步：模拟交接" : "进入画布开始协作"}</span>
+                  <span>
+                    {showFullJourney ? t("下一步：模拟交接", "Next: Live Handoff") : t("进入画布开始协作", "Open Canvas")}
+                  </span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               ) : (
@@ -856,7 +937,7 @@ export function OnboardingSpotlightModal({
                   onClick={onClose}
                   className="font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
                 >
-                  稍后再接入，先浏览画布
+                  {t("稍后再接入，先浏览画布", "Connect later, explore canvas")}
                 </button>
               )}
             </>
@@ -868,7 +949,7 @@ export function OnboardingSpotlightModal({
                 className="inline-flex items-center gap-1 text-ink-2 hover:text-ink"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回接入 AI</span>
+                <span>{t("返回接入 AI", "Back to Connect AI")}</span>
               </button>
               <button
                 type="button"
@@ -876,7 +957,7 @@ export function OnboardingSpotlightModal({
                 onClick={() => onChangeStage("invite")}
                 className="inline-flex items-center gap-1 font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 hover:text-ink"
               >
-                <span>跳过模拟体验，下一步邀请队友</span>
+                <span>{t("跳过模拟体验，下一步邀请队友", "Skip drill, invite teammates")}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </>
@@ -888,7 +969,7 @@ export function OnboardingSpotlightModal({
                 className="inline-flex items-center gap-1 text-ink-2 hover:text-ink"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回模拟交接</span>
+                <span>{t("返回模拟交接", "Back to Handoff Drill")}</span>
               </button>
               <button
                 type="button"
@@ -902,8 +983,8 @@ export function OnboardingSpotlightModal({
               >
                 <span>
                   {inviteCopiedKind || teamJoined
-                    ? "下一步：创建我的正式项目"
-                    : "暂时跳过，先自己用"}
+                    ? t("下一步：创建我的正式项目", "Next: Create Real Project")
+                    : t("暂时跳过，先自己用", "Skip for now")}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
@@ -916,7 +997,7 @@ export function OnboardingSpotlightModal({
                 className="inline-flex items-center gap-1 text-ink-2 hover:text-ink"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回邀请队友</span>
+                <span>{t("返回邀请队友", "Back to Invite")}</span>
               </button>
               <button
                 type="button"
@@ -924,7 +1005,7 @@ export function OnboardingSpotlightModal({
                 onClick={onFinishOnboarding}
                 className="font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 hover:text-ink"
               >
-                暂不新建，留在当前项目
+                {t("暂不新建，留在当前项目", "Stay in current project")}
               </button>
             </>
           )}
@@ -956,6 +1037,7 @@ export function SimulationMissionCard({
   onApproveDispatch: (dispatchId: string) => void;
   approvingDispatchId: string | null;
 }) {
+  const { t } = useI18n();
   const simDispatches = (snapshot.agentDispatches ?? []).filter(
     (d) =>
       d.recipientMemberId === currentMemberId &&
@@ -973,7 +1055,9 @@ export function SimulationMissionCard({
 
   const pendingSimChangeSet = (snapshot.pendingGraphChangeSets ?? []).find(
     (cs) =>
-      cs.proposedByMemberId.startsWith("m_sim_") || cs.summary.startsWith("演示提案"),
+      cs.proposedByMemberId.startsWith("m_sim_") ||
+      cs.summary.startsWith("演示提案") ||
+      cs.summary.toLowerCase().startsWith("demo proposal"),
   );
   const draftResolved = !pendingSimChangeSet;
 
@@ -992,12 +1076,12 @@ export function SimulationMissionCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-1.5 text-caption font-semibold text-accent">
           <Sparkles className="h-3.5 w-3.5 shrink-0" />
-          <span>新手引导 · 第 2 步 实景演练</span>
+          <span>{t("新手引导 · 第 2 步 实景演练", "Quickstart · Step 2 Live Drill")}</span>
         </div>
         <button
           type="button"
           onClick={onDismiss}
-          aria-label="收起演练引导卡"
+          aria-label={t("收起演练引导卡", "Dismiss drill card")}
           className="rounded-tag p-0.5 text-ink-3 hover:bg-sunken hover:text-ink"
         >
           <X className="h-3.5 w-3.5" />
@@ -1032,17 +1116,26 @@ export function SimulationMissionCard({
             <div className="min-w-0 flex-1">
               <div className="font-semibold text-ink">
                 {docConsumed
-                  ? "个人 AI 已零复制直读交接文档"
+                  ? t("个人 AI 已零复制直读交接文档", "Personal AI read the handoff spec!")
                   : docApproved
-                    ? "已推给你的 AI，去对话框发一句话试试"
-                    : "同意推送文档给个人 AI"}
+                    ? t("已推给你的 AI，去对话框发一句话试试", "Pushed! Send any prompt in your AI now")
+                    : t("同意推送文档给个人 AI", "Approve handoff to your personal AI")}
               </div>
               <div className="mt-0.5 text-ink-2">
                 {docConsumed
-                  ? "零复制交接已验证成功，无需再手动粘贴。"
+                  ? t(
+                      "零复制交接已验证成功，无需再手动粘贴。",
+                      "Zero-copy handoff verified — no manual copy-paste required.",
+                    )
                   : docApproved
-                    ? "在你的 AI 对话框说一句 看看刚交接的规范文档，这里会自动亮绿灯。"
-                    : "点击右下角或下方按钮，授权个人 AI 自动直读虚拟队友 小林 的规范文档。"}
+                    ? t(
+                        "在你的 AI 对话框说一句 看看刚交接的规范文档，这里会自动亮绿灯。",
+                        "Ask your AI 'check my latest Rossy handoff' and this card turns green automatically.",
+                      )
+                    : t(
+                        "点击右下角或下方按钮，授权个人 AI 自动直读虚拟队友 小林 的规范文档。",
+                        "Click Approve below (or bottom-right) so your AI reads the simulated teammate's spec.",
+                      )}
               </div>
               {latestSimDispatch && latestSimDispatch.status === "awaiting_consent" && (
                 <button
@@ -1054,8 +1147,8 @@ export function SimulationMissionCard({
                   <Bot className="h-3 w-3" />
                   <span>
                     {approvingDispatchId === latestSimDispatch.id
-                      ? "推送中…"
-                      : "同意并推给个人 AI"}
+                      ? t("推送中…", "Approving…")
+                      : t("同意并推给个人 AI", "Approve & Push to AI")}
                   </span>
                 </button>
               )}
@@ -1088,13 +1181,19 @@ export function SimulationMissionCard({
             <div className="min-w-0 flex-1">
               <div className="font-semibold text-ink">
                 {draftResolved
-                  ? "已确认画布上的 AI 待建节点"
-                  : "拍板画布上的 AI 虚线新建节点"}
+                  ? t("已确认画布上的 AI 待建节点", "AI draft node resolved on canvas")
+                  : t("拍板画布上的 AI 虚线新建节点", "Confirm the dashed AI draft node")}
               </div>
               <div className="mt-0.5 text-ink-2">
                 {draftResolved
-                  ? "AI 先建点预览、人一键确认或忽略的协作体验已完成。"
-                  : "在画布找到虚线卡片 演示后续：登录错误码回归验收，直接点 确认新建 或 忽略。"}
+                  ? t(
+                      "AI 先建点预览、人一键确认或忽略的协作体验已完成。",
+                      "Human-in-the-loop graph confirmation complete.",
+                    )
+                  : t(
+                      "在画布找到虚线卡片 演示后续：登录错误码回归验收，直接点 确认新建 或 忽略。",
+                      "Find the dashed draft card on the canvas and click Confirm Node or Ignore.",
+                    )}
               </div>
               {!draftResolved && downstreamSimNode && (
                 <button
@@ -1102,7 +1201,7 @@ export function SimulationMissionCard({
                   onClick={() => onFocusNode(downstreamSimNode.id)}
                   className="mt-1.5 inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
                 >
-                  定位到演练节点
+                  {t("定位到演练节点", "Locate Draft Node")}
                 </button>
               )}
             </div>
@@ -1114,10 +1213,12 @@ export function SimulationMissionCard({
         {bothDone ? (
           <span className="inline-flex items-center gap-1 text-caption font-medium text-done">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            全部完成，正在进入下一步…
+            {t("全部完成，正在进入下一步…", "All done! Advancing…")}
           </span>
         ) : (
-          <span className="text-caption text-ink-3">随时可点右侧进入邀请步骤</span>
+          <span className="text-caption text-ink-3">
+            {t("随时可点右侧进入邀请步骤", "Continue to invite anytime")}
+          </span>
         )}
         <button
           type="button"
@@ -1129,7 +1230,7 @@ export function SimulationMissionCard({
               : "border border-rule-strong bg-surface text-ink hover:bg-sunken"
           }`}
         >
-          <span>{anyProgress ? "体验完成，下一步" : "跳过，下一步"}</span>
+          <span>{anyProgress ? t("体验完成，下一步", "Next Step") : t("跳过，下一步", "Skip")}</span>
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </div>

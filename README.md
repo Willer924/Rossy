@@ -1,3 +1,5 @@
+<p align="right"><a href="README_EN.md">English</a> | <strong>简体中文</strong></p>
+
 <div align="center">
   <img src="apps/desktop/public/favicon.png" alt="Rossy" width="84" height="84" />
   <h1>Rossy</h1>

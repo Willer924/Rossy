@@ -96,9 +96,51 @@ export interface StoredUserAccount {
   passwordHash: string;
   workspaceId: string;
   workspaceRole: WorkspaceRole;
+  githubId?: string;
   githubLogin?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type UserAccountRecord = StoredUserAccount;
+
+export interface EmailSendLogEntry {
+  id?: string;
+  purpose: string;
+  provider: string;
+  ok: boolean;
+  createdAt?: string;
+}
+
+export interface AdminFunnelMetricsSnapshot {
+  overview: {
+    totalWorkspaces: number;
+    totalUsers: number;
+    totalProjects: number;
+    activeProjects: number;
+    githubLinkedUsers: number;
+    signupsLast24h: number;
+    signupsLast7d: number;
+  };
+  funnel: {
+    workspacesCreated: number;
+    workspacesWithConnectedAgent: number;
+    workspacesWithCompletedHandoff: number;
+    workspacesWithSecondTeammate: number;
+    workspacesWithFormalProject: number;
+  };
+  agentsByKind: {
+    total: Record<string, number>;
+    activeLast24h: Record<string, number>;
+  };
+  recentWorkspaces: Array<{
+    workspaceId: string;
+    name: string;
+    createdAt: string;
+    memberCount: number;
+    agentKinds: string[];
+    hasFormalProject: boolean;
+  }>;
 }
 
 export interface StoredEmailVerificationCode {
@@ -609,9 +651,25 @@ export class RossyStore {
 
       CREATE INDEX IF NOT EXISTS idx_email_codes_lookup
         ON email_verification_codes (email, purpose, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS email_send_logs (
+        id TEXT PRIMARY KEY,
+        purpose TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_send_logs_created_at
+        ON email_send_logs (created_at DESC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
+    this.ensureColumn("user_accounts", "github_id", "TEXT");
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_user_accounts_github_id
+        ON user_accounts (github_id) WHERE github_id IS NOT NULL;
+    `);
     this.ensureColumn("projects", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
     this.ensureColumn("projects", "admin_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -901,6 +959,7 @@ export class RossyStore {
       passwordHash: String(r.password_hash),
       workspaceId: String(r.workspace_id),
       workspaceRole: (r.workspace_role ? String(r.workspace_role) : "member") as WorkspaceRole,
+      ...(r.github_id ? { githubId: String(r.github_id) } : {}),
       ...(r.github_login ? { githubLogin: String(r.github_login) } : {}),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
@@ -935,6 +994,15 @@ export class RossyStore {
     return r ? this.mapUserAccount(r) : undefined;
   }
 
+  getUserAccountByGithubId(githubId: string): StoredUserAccount | undefined {
+    const cleanId = githubId.trim();
+    if (!cleanId) return undefined;
+    const r = this.db
+      .prepare("SELECT * FROM user_accounts WHERE github_id = ?")
+      .get(cleanId) as Record<string, unknown> | undefined;
+    return r ? this.mapUserAccount(r) : undefined;
+  }
+
   getUserAccountByMemberId(memberId: string): StoredUserAccount | undefined {
     const r = this.db
       .prepare("SELECT * FROM user_accounts WHERE member_id = ?")
@@ -947,13 +1015,14 @@ export class RossyStore {
       .prepare(
         `INSERT INTO user_accounts (
            member_id, email, password_hash, workspace_id, workspace_role,
-           github_login, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           github_id, github_login, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(member_id) DO UPDATE SET
            email = excluded.email,
            password_hash = excluded.password_hash,
            workspace_id = excluded.workspace_id,
            workspace_role = excluded.workspace_role,
+           github_id = excluded.github_id,
            github_login = excluded.github_login,
            updated_at = excluded.updated_at`,
       )
@@ -963,10 +1032,42 @@ export class RossyStore {
         account.passwordHash,
         account.workspaceId,
         account.workspaceRole,
+        account.githubId ?? null,
         account.githubLogin ?? null,
         account.createdAt,
         account.updatedAt,
       );
+  }
+
+  linkGithubToUserAccount(
+    memberId: string,
+    githubId: string,
+    githubLogin: string,
+  ): StoredUserAccount | undefined {
+    const cleanId = githubId.trim();
+    const cleanLogin = githubLogin.trim().replace(/^@/, "");
+    if (!cleanId) return undefined;
+    const now = new Date().toISOString();
+    return this.transaction(() => {
+      const existing = this.getUserAccountByMemberId(memberId);
+      if (!existing) return undefined;
+      const conflict = this.getUserAccountByGithubId(cleanId);
+      if (conflict && conflict.memberId !== memberId) {
+        throw new Error("This GitHub account is already linked to another Rossy account.");
+      }
+      const nextLogin = cleanLogin || existing.githubLogin || null;
+      this.db
+        .prepare(
+          "UPDATE user_accounts SET github_id = ?, github_login = ?, updated_at = ? WHERE member_id = ?",
+        )
+        .run(cleanId, nextLogin, now, memberId);
+      if (cleanLogin) {
+        this.db
+          .prepare("UPDATE members SET github_login = ? WHERE id = ?")
+          .run(cleanLogin, memberId);
+      }
+      return this.getUserAccountByMemberId(memberId);
+    });
   }
 
   private mapUserSession(r: Record<string, unknown>): StoredUserSession {
@@ -1159,6 +1260,191 @@ export class RossyStore {
       .prepare("DELETE FROM email_verification_codes WHERE created_at < ?")
       .run(cutoffIso);
     return Number(res.changes ?? 0);
+  }
+
+  recordEmailSendLog(entry: EmailSendLogEntry): void {
+    const id = entry.id ?? `eml_${randomUUID().slice(0, 10)}`;
+    const createdAt = entry.createdAt ?? new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO email_send_logs (id, purpose, provider, ok, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(id, entry.purpose, entry.provider, entry.ok ? 1 : 0, createdAt);
+  }
+
+  countEmailsSentSince(isoString: string, opts?: { includeFailed?: boolean }): number {
+    const sql = opts?.includeFailed
+      ? "SELECT COUNT(*) AS cnt FROM email_send_logs WHERE created_at >= ?"
+      : "SELECT COUNT(*) AS cnt FROM email_send_logs WHERE ok = 1 AND created_at >= ?";
+    const r = this.db.prepare(sql).get(isoString) as Record<string, unknown>;
+    return Number(r.cnt ?? 0);
+  }
+
+  getAdminFunnelMetrics(nowIso = new Date().toISOString()): AdminFunnelMetricsSnapshot {
+    const nowMs = Date.parse(nowIso);
+    const since24h = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+    const since7d = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    const scalar = (sql: string, ...params: Array<string | number>): number => {
+      const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
+      return Number(row?.cnt ?? 0);
+    };
+
+    const totalWorkspaces = scalar("SELECT COUNT(*) AS cnt FROM workspaces");
+    const totalUsers = scalar("SELECT COUNT(*) AS cnt FROM user_accounts");
+    const totalProjects = scalar("SELECT COUNT(*) AS cnt FROM projects");
+    const activeProjects = scalar("SELECT COUNT(*) AS cnt FROM projects WHERE archived_at IS NULL");
+    const githubLinkedUsers = scalar(
+      "SELECT COUNT(*) AS cnt FROM user_accounts WHERE github_id IS NOT NULL",
+    );
+    const signupsLast24h = scalar(
+      "SELECT COUNT(*) AS cnt FROM user_accounts WHERE created_at >= ?",
+      since24h,
+    );
+    const signupsLast7d = scalar(
+      "SELECT COUNT(*) AS cnt FROM user_accounts WHERE created_at >= ?",
+      since7d,
+    );
+
+    const workspacesWithConnectedAgent = scalar(
+      `SELECT COUNT(DISTINCT m.workspace_id) AS cnt
+       FROM agents a
+       INNER JOIN members m ON m.id = a.owner_member_id
+       INNER JOIN workspaces w ON w.id = m.workspace_id
+       WHERE a.revoked_at IS NULL AND a.last_heartbeat_at IS NOT NULL`,
+    );
+
+    const workspacesWithCompletedHandoff = scalar(
+      `SELECT COUNT(DISTINCT p.workspace_id) AS cnt
+       FROM agent_dispatches d
+       INNER JOIN projects p ON p.id = d.project_id
+       INNER JOIN workspaces w ON w.id = p.workspace_id
+       WHERE d.status = 'consumed_by_agent'`,
+    );
+
+    const workspacesWithSecondTeammate = scalar(
+      `SELECT COUNT(*) AS cnt
+       FROM (
+         SELECT ua.workspace_id
+         FROM user_accounts ua
+         INNER JOIN workspaces w ON w.id = ua.workspace_id
+         GROUP BY ua.workspace_id
+         HAVING COUNT(*) >= 2
+       )`,
+    );
+
+    const workspacesWithFormalProject = scalar(
+      `SELECT COUNT(DISTINCT p.workspace_id) AS cnt
+       FROM projects p
+       INNER JOIN workspaces w ON w.id = p.workspace_id
+       WHERE p.archived_at IS NULL
+         AND p.name NOT IN ('快速上手项目', 'Quickstart Project')`,
+    );
+
+    const totalByKindRows = this.db
+      .prepare(
+        `SELECT kind, COUNT(*) AS cnt
+         FROM agents
+         WHERE revoked_at IS NULL
+         GROUP BY kind
+         ORDER BY cnt DESC, kind ASC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    const totalAgentsByKind: Record<string, number> = {};
+    for (const r of totalByKindRows) {
+      totalAgentsByKind[String(r.kind)] = Number(r.cnt ?? 0);
+    }
+
+    const active24hByKindRows = this.db
+      .prepare(
+        `SELECT kind, COUNT(*) AS cnt
+         FROM agents
+         WHERE revoked_at IS NULL
+           AND last_heartbeat_at IS NOT NULL
+           AND last_heartbeat_at >= ?
+         GROUP BY kind
+         ORDER BY cnt DESC, kind ASC`,
+      )
+      .all(since24h) as Array<Record<string, unknown>>;
+    const activeLast24hByKind: Record<string, number> = {};
+    for (const r of active24hByKindRows) {
+      activeLast24hByKind[String(r.kind)] = Number(r.cnt ?? 0);
+    }
+
+    const recentWsRows = this.db
+      .prepare(
+        `SELECT id, name, created_at
+         FROM workspaces
+         ORDER BY created_at DESC
+         LIMIT 10`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const recentWorkspaces = recentWsRows.map((w) => {
+      const wsId = String(w.id);
+      const accountCount = scalar(
+        "SELECT COUNT(*) AS cnt FROM user_accounts WHERE workspace_id = ?",
+        wsId,
+      );
+      const memberCount =
+        accountCount > 0
+          ? accountCount
+          : scalar(
+              "SELECT COUNT(*) AS cnt FROM members WHERE workspace_id = ? AND id NOT LIKE 'm_sim_%'",
+              wsId,
+            );
+      const kindRows = this.db
+        .prepare(
+          `SELECT DISTINCT a.kind AS kind
+           FROM agents a
+           INNER JOIN members m ON m.id = a.owner_member_id
+           WHERE m.workspace_id = ? AND a.revoked_at IS NULL
+           ORDER BY a.kind ASC`,
+        )
+        .all(wsId) as Array<Record<string, unknown>>;
+      const hasFormalProject =
+        scalar(
+          `SELECT COUNT(*) AS cnt
+           FROM projects
+           WHERE workspace_id = ?
+             AND archived_at IS NULL
+             AND name NOT IN ('快速上手项目', 'Quickstart Project')`,
+          wsId,
+        ) > 0;
+      return {
+        workspaceId: wsId,
+        name: String(w.name),
+        createdAt: String(w.created_at),
+        memberCount,
+        agentKinds: kindRows.map((kr) => String(kr.kind)),
+        hasFormalProject,
+      };
+    });
+
+    return {
+      overview: {
+        totalWorkspaces,
+        totalUsers,
+        totalProjects,
+        activeProjects,
+        githubLinkedUsers,
+        signupsLast24h,
+        signupsLast7d,
+      },
+      funnel: {
+        workspacesCreated: totalWorkspaces,
+        workspacesWithConnectedAgent,
+        workspacesWithCompletedHandoff,
+        workspacesWithSecondTeammate,
+        workspacesWithFormalProject,
+      },
+      agentsByKind: {
+        total: totalAgentsByKind,
+        activeLast24h: activeLast24hByKind,
+      },
+      recentWorkspaces,
+    };
   }
 
   countActiveSessionsForMember(memberId: string): number {

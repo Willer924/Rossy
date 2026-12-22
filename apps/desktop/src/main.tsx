@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { consumeProfileQueryParam, hydrateKeychainTokens, loadDeviceSettings } from "./authStorage";
+import { LocaleProvider } from "./i18n";
 import { applyThemeMode } from "./utils/theme";
 import "./index.css";
 
@@ -15,7 +16,9 @@ consumeProfileQueryParam();
 void hydrateKeychainTokens().finally(() => {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <App />
+      <LocaleProvider>
+        <App />
+      </LocaleProvider>
     </StrictMode>,
   );
 });

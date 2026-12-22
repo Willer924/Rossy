@@ -1,41 +1,49 @@
+import { useI18n } from "../i18n";
 import type { AgentKind, InferredNodeStatus, PriorityLevel, ProjectTrack } from "../types";
 
 const STATUS_META: Record<
   InferredNodeStatus,
-  { label: string; dotColor: string; textColor: string }
+  { zh: string; en: string; dotColor: string; textColor: string }
 > = {
   blocked: {
-    label: "已阻塞",
+    zh: "已阻塞",
+    en: "Blocked",
     dotColor: "bg-collide",
     textColor: "text-collide",
   },
   needs_clarification: {
-    label: "待确认",
+    zh: "待确认",
+    en: "Needs Input",
     dotColor: "bg-wait",
     textColor: "text-wait",
   },
   pending_owner_confirm: {
-    label: "待本人确认",
+    zh: "待本人确认",
+    en: "Pending Review",
     dotColor: "bg-wait",
     textColor: "text-wait",
   },
   completed: {
-    label: "已完成",
+    zh: "已完成",
+    en: "Done",
     dotColor: "bg-done",
     textColor: "text-done",
   },
   active: {
-    label: "进行中",
+    zh: "进行中",
+    en: "In Progress",
     dotColor: "bg-ink-3",
     textColor: "text-ink-2",
   },
   unassigned: {
-    label: "待认领",
+    zh: "待认领",
+    en: "Unassigned",
     dotColor: "bg-ink-3",
     textColor: "text-ink-2",
   },
   idle: {
-    label: "未开始",
+    zh: "未开始",
+    en: "Planned",
     dotColor: "bg-rule-strong",
     textColor: "text-ink-3",
   },
@@ -50,29 +58,35 @@ export function InferredStatusBadge({
   isManualOverride?: boolean;
   waitingOnPredecessor?: boolean;
 }) {
+  const { t } = useI18n();
   const isPlannedWait = status === "blocked" && waitingOnPredecessor && !isManualOverride;
   const meta = isPlannedWait
     ? {
-        label: "等待前置",
+        label: t("等待前置", "Waiting"),
         dotColor: "bg-ink-3",
         textColor: "text-ink-2",
       }
-    : STATUS_META[status];
+    : {
+        label: t(STATUS_META[status].zh, STATUS_META[status].en),
+        dotColor: STATUS_META[status].dotColor,
+        textColor: STATUS_META[status].textColor,
+      };
   return (
     <span
       className={`inline-flex items-center gap-1.5 whitespace-nowrap text-caption font-medium ${meta.textColor}`}
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotColor}`} />
       <span>{meta.label}</span>
-      {isManualOverride && <span className="text-ink-3">（手动）</span>}
+      {isManualOverride && <span className="text-ink-3">{t("（手动）", "(manual)")}</span>}
     </span>
   );
 }
 
 export function TrackBadge({ track }: { track: ProjectTrack }) {
+  const { t } = useI18n();
   return (
     <span className="text-caption text-ink-3">
-      {track === "engineering" ? "研发" : "非研发"}
+      {track === "engineering" ? t("研发", "Engineering") : t("非研发", "General")}
     </span>
   );
 }
@@ -103,11 +117,13 @@ const AGENT_KIND_LABELS: Record<AgentKind, string> = {
   workbuddy: "WorkBuddy",
   openclaw: "OpenClaw",
   langgraph: "LangGraph",
-  custom: "自定义 Agent",
+  custom: "Custom Agent",
 };
 
 export function AgentPill({ kind, name }: { kind: AgentKind; name?: string }) {
-  const label = name || AGENT_KIND_LABELS[kind] || "Agent";
+  const { t } = useI18n();
+  const label =
+    name || (kind === "custom" ? t("自定义 Agent", "Custom Agent") : AGENT_KIND_LABELS[kind]) || "Agent";
   return (
     <span className="inline-flex items-center rounded-tag border border-rule px-1.5 text-caption text-ink-2">
       {label}

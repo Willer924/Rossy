@@ -1,5 +1,6 @@
 import { ArrowRight, Bot, CheckCircle2, FileText, MessageSquare, Sparkles, UserCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useI18n } from "../i18n";
 import { rossyApi } from "../api";
 import type {
   AgentDispatchItem,
@@ -49,6 +50,7 @@ export function InboxView({
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useI18n();
   const [filterTab, setFilterTab] = useState<InboxFilter>("all");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [replyingReqId, setReplyingReqId] = useState<string | null>(null);
@@ -340,12 +342,12 @@ export function InboxView({
 
   const graphTotalCount = summary.pendingGraphChangeSets.length + summary.pendingClaimNodes.length;
   const tabs: Array<{ id: InboxFilter; label: string; count: number }> = [
-    { id: "all", label: "全部", count: summary.inboxCount },
-    { id: "handoffs", label: "文档交接", count: artifactHandoffDispatches.length },
-    { id: "graph", label: "建图与认领", count: graphTotalCount },
-    { id: "requests", label: "发给我的请求", count: incomingRequests.length },
-    { id: "elicitations", label: "分工待确认", count: summary.relevantElicitations.length },
-    { id: "drafts", label: "待确认草稿", count: summary.pendingDrafts.length },
+    { id: "all", label: t("全部", "All"), count: summary.inboxCount },
+    { id: "handoffs", label: t("文档交接", "Handoffs"), count: artifactHandoffDispatches.length },
+    { id: "graph", label: t("建图与认领", "AI Drafts & Claims"), count: graphTotalCount },
+    { id: "requests", label: t("发给我的请求", "Requests"), count: incomingRequests.length },
+    { id: "elicitations", label: t("分工待确认", "Ownership"), count: summary.relevantElicitations.length },
+    { id: "drafts", label: t("待确认草稿", "Drafts"), count: summary.pendingDrafts.length },
   ];
 
   const visibleTotal =
@@ -392,7 +394,10 @@ export function InboxView({
 
           <div className="flex items-center gap-3 pb-2 text-caption">
             <span className="hidden text-ink-3 md:inline">
-              J/K 切换 · R 回复 · E 已处理 · Enter 看详情
+              {t(
+                "J/K 切换 · R 回复 · E 已处理 · Enter 看详情",
+                "J/K Navigate · R Reply · E Resolve · Enter Open",
+              )}
             </span>
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
               <input
@@ -401,7 +406,7 @@ export function InboxView({
                 onChange={(e) => setOnlyUnread(e.target.checked)}
                 className="accent-ink"
               />
-              只看未读（{unreadCount}）
+              {t(`只看未读（${unreadCount}）`, `Unread only (${unreadCount})`)}
             </label>
           </div>
         </div>
@@ -409,10 +414,15 @@ export function InboxView({
         {visibleTotal === 0 ? (
           <div className="rounded-card border border-rule bg-surface px-6 py-14 text-center">
             <div className="text-section font-semibold text-ink">
-              {onlyUnread ? "没有未读事项" : "暂无需要你处理的事项"}
+              {onlyUnread
+                ? t("没有未读事项", "No unread items")
+                : t("暂无需要你处理的事项", "You're all caught up")}
             </div>
             <p className="mt-1.5 text-body text-ink-2">
-              发给你的请求、涉及你的分工确认和待确认的 Agent 草稿都会自动汇总到这里。
+              {t(
+                "发给你的请求、涉及你的分工确认和待确认的 Agent 草稿都会自动汇总到这里。",
+                "Incoming handoff docs, teammate requests, AI drafts, and ownership checks will appear here.",
+              )}
             </p>
           </div>
         ) : (
@@ -422,7 +432,10 @@ export function InboxView({
               visibleArtifactHandoffs.length > 0 && (
                 <section className="space-y-2.5" data-testid="inbox-doc-handoffs">
                   <h2 className="text-section font-semibold text-ink">
-                    交接文档待同意（{visibleArtifactHandoffs.length}）
+                    {t(
+                      `交接文档待同意（${visibleArtifactHandoffs.length}）`,
+                      `Handoff Docs Awaiting Approval (${visibleArtifactHandoffs.length})`,
+                    )}
                   </h2>
                   <div className="space-y-2.5">
                     {visibleArtifactHandoffs.map((dsp) => {
@@ -497,7 +510,9 @@ export function InboxView({
                                 className="inline-flex items-center gap-1 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                               >
                                 <Bot className="h-3.5 w-3.5" />
-                                {busy ? "推送中…" : "同意并推给 Agent"}
+                                {busy
+                                  ? t("推送中…", "Pushing…")
+                                  : t("同意并推给 Agent", "Approve & Push to Agent")}
                               </button>
                             )}
                             <button
@@ -509,7 +524,7 @@ export function InboxView({
                               }}
                               className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
                             >
-                              查看原文
+                              {t("查看原文", "View Doc")}
                             </button>
                             <button
                               type="button"

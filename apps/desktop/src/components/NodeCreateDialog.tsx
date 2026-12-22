@@ -1,5 +1,6 @@
 import { AlertTriangle, Copy, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { GROUP_COLOR_TOKENS } from "../tokens";
 import { copyTextToClipboard } from "../utils/clipboard";
@@ -67,6 +68,7 @@ export function NodeCreateDialog({
   onGraphChangeSetProposed?: (changeSetId: string) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<"single" | "draft_graph">("single");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -437,17 +439,23 @@ export function NodeCreateDialog({
       onClose={onClose}
       title={
         preset?.parentId
-          ? "新建子项"
+          ? t("新建子项", "New Subtask")
           : preset?.dependsOn?.length
-            ? "新建后续节点"
+            ? t("新建后续节点", "New Follow-up Node")
             : mode === "draft_graph"
-              ? "一段话生成工作流草图"
-              : "新建节点"
+              ? t("一段话生成工作流草图", "Generate Workflow Draft from Text")
+              : t("新建节点", "New Node")
       }
       subtitle={
         mode === "draft_graph"
-          ? "粘贴一段需求或会议纪要，先在画布上以虚线预览，确认后才会正式落图"
-          : "研发与非研发节点可在同一张工作流中共同推进"
+          ? t(
+              "粘贴一段需求或会议纪要，先在画布上以虚线预览，确认后才会正式落图",
+              "Paste a spec or meeting notes to preview dashed AI draft nodes on canvas before confirming",
+            )
+          : t(
+              "研发与非研发节点可在同一张工作流中共同推进",
+              "Coordinate engineering branches and general deliverables on the same workflow canvas",
+            )
       }
       maxWidth="max-w-lg"
       footer={
@@ -459,7 +467,7 @@ export function NodeCreateDialog({
               className="mr-auto inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
             >
               <Copy className="h-3.5 w-3.5" />
-              复制给私人 Agent
+              {t("复制给私人 Agent", "Copy Prompt for Agent")}
             </button>
             {parsingDraft ? (
               <button
@@ -467,7 +475,7 @@ export function NodeCreateDialog({
                 onClick={() => void handleCancelDraftParse()}
                 className="rounded-btn border border-collide/40 bg-surface px-3 py-1 text-body font-medium text-collide hover:bg-collide-soft"
               >
-                取消生成
+                {t("取消生成", "Cancel")}
               </button>
             ) : (
               <button
@@ -475,7 +483,7 @@ export function NodeCreateDialog({
                 onClick={onClose}
                 className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
             )}
             <button
@@ -486,7 +494,7 @@ export function NodeCreateDialog({
               className="inline-flex items-center gap-1 rounded-btn bg-accent px-3.5 py-1 text-body font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {parsingDraft ? "正在生成草图…" : "生成预览"}
+              {parsingDraft ? t("正在生成草图…", "Generating…") : t("生成预览", "Preview Draft")}
             </button>
           </>
         ) : (
@@ -496,7 +504,7 @@ export function NodeCreateDialog({
               onClick={onClose}
               className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -504,7 +512,7 @@ export function NodeCreateDialog({
               onClick={() => void handleCreate()}
               className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
-              {creating ? "正在创建…" : "创建"}
+              {creating ? t("正在创建…", "Creating…") : t("创建", "Create")}
             </button>
           </>
         )
@@ -527,7 +535,7 @@ export function NodeCreateDialog({
                   : "text-ink-2 hover:text-ink"
               }`}
             >
-              新建单个节点
+              {t("新建单个节点", "Single Node")}
             </button>
             <button
               type="button"
@@ -542,7 +550,7 @@ export function NodeCreateDialog({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              一段话生成草图
+              {t("一段话生成草图", "Text to Graph Draft")}
             </button>
           </div>
         )}
@@ -647,7 +655,7 @@ export function NodeCreateDialog({
           <>
             <div>
               <label className="mb-1 block text-caption font-medium text-ink-2">
-                标题
+                {t("标题", "Title")}
               </label>
               <input
                 autoFocus
@@ -659,14 +667,17 @@ export function NodeCreateDialog({
                     void handleCreate();
                   }
                 }}
-                placeholder="例如：价格方案确认后，后端提供查询接口"
+                placeholder={t(
+                  "例如：价格方案确认后，后端提供查询接口",
+                  "e.g. Implement checkout webhook API after spec sign-off",
+                )}
                 className="w-full rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
             </div>
 
             <div>
               <label className="mb-1 block text-caption font-medium text-ink-2">
-                说明（输入 @ 指定成员，# 关联前置节点）
+                {t("说明（输入 @ 指定成员，# 关联前置节点）", "Description (type @ for members, # for upstream nodes)")}
               </label>
               <MentionTextarea
                 value={description}
@@ -686,7 +697,7 @@ export function NodeCreateDialog({
                   if (title.trim() && !creating) void handleCreate();
                 }}
                 rows={3}
-                placeholder="补充目标、验收标准或交付要求"
+                placeholder={t("补充目标、验收标准或交付要求", "Add goals, acceptance criteria, or deliverable details")}
                 className="w-full resize-none rounded-tag border border-rule bg-surface px-3 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
               />
             </div>
@@ -707,21 +718,21 @@ export function NodeCreateDialog({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-caption font-medium text-ink-2">
-                  类型
+                  {t("类型", "Track")}
                 </label>
                 <div className="grid grid-cols-2 gap-1 rounded-tag border border-rule bg-paper p-0.5 text-caption">
-                  {(["engineering", "general"] as const).map((t) => (
+                  {(["engineering", "general"] as const).map((tr) => (
                     <button
-                      key={t}
+                      key={tr}
                       type="button"
-                      onClick={() => setTrack(t)}
+                      onClick={() => setTrack(tr)}
                       className={`rounded-tag py-1 font-medium ${
-                        track === t
+                        track === tr
                           ? "bg-surface text-ink shadow-xs"
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >
-                      {t === "engineering" ? "研发" : "非研发"}
+                      {tr === "engineering" ? t("研发", "Engineering") : t("非研发", "General")}
                     </button>
                   ))}
                 </div>
@@ -729,7 +740,7 @@ export function NodeCreateDialog({
 
               <div>
                 <label className="mb-1 block text-caption font-medium text-ink-2">
-                  优先级
+                  {t("优先级", "Priority")}
                 </label>
                 <div className="grid grid-cols-4 gap-1 rounded-tag border border-rule bg-paper p-0.5 text-caption">
                   {(["P0", "P1", "P2", "P3"] as PriorityLevel[]).map((p) => (

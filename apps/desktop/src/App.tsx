@@ -43,7 +43,9 @@ import {
   saveDeviceSettings,
   setActiveProfileId,
   updateProfileMemberMetadata,
+  upsertSavedProfile,
 } from "./authStorage";
+import { LanguageToggle, isStarterProjectName, useI18n } from "./i18n";
 import { AuthScreen } from "./components/AuthScreen";
 import { GraphChangeSetReviewPanel } from "./components/GraphChangeSetReviewPanel";
 import { Avatar, GroupSwatch } from "./components/Identity";
@@ -161,6 +163,7 @@ function readInitialQueryParams(): {
 }
 
 export function App() {
+  const { locale, t, trError } = useI18n();
   const initialQuery = useMemo(() => readInitialQueryParams(), []);
 
   const [savedProfiles, setSavedProfiles] = useState<SavedAccountProfile[]>(() =>
@@ -1500,8 +1503,9 @@ export function App() {
         snapshot?.agents ?? [],
         currentMemberId,
         Math.max(statusClockMs, Date.now()),
+        locale,
       ),
-    [snapshot?.agents, currentMemberId, statusClockMs],
+    [snapshot?.agents, currentMemberId, statusClockMs, locale],
   );
 
   const projectProgressPct = useMemo(() => {
@@ -1612,7 +1616,7 @@ export function App() {
       !showAddAccountModal
     ) {
       const hasOnlyStarter =
-        projects.length === 1 && projects[0]?.name === "快速上手项目";
+        projects.length === 1 && isStarterProjectName(projects[0]?.name);
       const hasConsumed = (snapshot.agentDispatches ?? []).some(
         (d) => d.status === "consumed_by_agent",
       );
@@ -1634,6 +1638,46 @@ export function App() {
     projects,
   ]);
 
+  // Handle GitHub OAuth callback fragment even if the user was already signed in (e.g. Add Account modal)
+  useEffect(() => {
+    if (typeof window === "undefined" || !activeProfile || !isProfileSessionValid(activeProfile)) {
+      return;
+    }
+    const rawHash = window.location.hash.replace(/^#/, "");
+    if (!rawHash) return;
+    const hp = new URLSearchParams(rawHash);
+    const ghCode = hp.get("github_auth")?.trim();
+    const ghErr = hp.get("github_auth_error")?.trim();
+    if (!ghCode && !ghErr) return;
+
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+
+    if (ghErr) {
+      showToast(trError(ghErr));
+      return;
+    }
+    if (!ghCode) return;
+
+    const cleanUrl = (activeProfile.serverUrl || window.location.origin).trim().replace(/\/$/, "");
+    void rossyApi
+      .exchangeGithubOAuthCode(cleanUrl, ghCode)
+      .then((res) => {
+        const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
+        setShowAddAccountModal(false);
+        setReauthTarget(null);
+        setSavedProfiles(listSavedProfiles());
+        setActiveProfile(profile);
+        showToast(t(`已通过 GitHub 切换到 ${profile.displayName}`, `Switched via GitHub to ${profile.displayName}`));
+      })
+      .catch((err) => {
+        showToast(trError(err instanceof Error ? err.message : String(err)));
+      });
+  }, [activeProfile, showToast, t, trError]);
+
   // Auto-advance from Stage 2B live canvas mission card to Stage 3 (Invite) once both
   // doc consumption by personal AI and AI draft node resolution are completed!
   useEffect(() => {
@@ -1652,7 +1696,9 @@ export function App() {
     );
     const hasPendingSimChangeSet = (snapshot.pendingGraphChangeSets ?? []).some(
       (cs) =>
-        cs.proposedByMemberId.startsWith("m_sim_") || cs.summary.startsWith("演示提案"),
+        cs.proposedByMemberId.startsWith("m_sim_") ||
+        cs.summary.startsWith("演示提案") ||
+        cs.summary.toLowerCase().includes("demo"),
     );
     if (simDispatchConsumed && !hasPendingSimChangeSet && !simAutoAdvancedRef.current) {
       simAutoAdvancedRef.current = true;
@@ -1695,14 +1741,17 @@ export function App() {
       refreshWorkspace();
       setSelectedNodeId(res.downstreamNodeId);
       showToast(
-        "已进入实景演练：左下角任务卡会陪你完成文档直读与画布确认新建节点",
+        t(
+          "已进入实景演练：左下角任务卡会陪你完成文档直读与画布确认新建节点",
+          "Live drill started: follow the bottom-left mission card to test zero-copy handoff & AI draft confirmation",
+        ),
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      showToast(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setSimBusy(false);
     }
-  }, [activeProjectId, refreshWorkspace, showToast, simBusy]);
+  }, [activeProjectId, refreshWorkspace, showToast, simBusy, t, trError]);
 
   const handleClearSimulation = useCallback(async () => {
     if (!activeProjectId || simBusy) return;
@@ -1715,13 +1764,13 @@ export function App() {
       setSimulationGuideActive(false);
       setReviewingChangeSetId(null);
       refreshWorkspace();
-      showToast("已清理全部单人演练数据");
+      showToast(t("已清理全部单人演练数据", "Cleared all simulated drill data"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      showToast(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setSimBusy(false);
     }
-  }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy]);
+  }, [activeProjectId, refreshWorkspace, selectedNodeId, showToast, simBusy, t, trError]);
 
   const handleGraduateCreateProject = useCallback(
     async (input: {
@@ -1741,10 +1790,10 @@ export function App() {
         if (input.starterProjectId && input.starterProjectId !== res.project.id) {
           if (input.starterCleanupAction === "archive") {
             await rossyApi.archiveProject(input.starterProjectId, true);
-            cleanupNote = "，已隐藏快速上手项目";
+            cleanupNote = t("，已隐藏快速上手项目", " (Quickstart Project hidden)");
           } else if (input.starterCleanupAction === "delete") {
             await rossyApi.deleteProject(input.starterProjectId);
-            cleanupNote = "，已彻底删除快速上手项目";
+            cleanupNote = t("，已彻底删除快速上手项目", " (Quickstart Project deleted)");
           }
         }
         markWelcomeSeen();
@@ -1757,10 +1806,15 @@ export function App() {
         setFilter(INITIAL_FILTER);
         setActiveTab("workflow");
         await loadProjectsAndSnapshot(res.project.id, currentMemberId);
-        showToast(`已创建正式项目 ${res.project.name}${cleanupNote}`);
+        showToast(
+          t(
+            `已创建正式项目 ${res.project.name}${cleanupNote}`,
+            `Created project ${res.project.name}${cleanupNote}`,
+          ),
+        );
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err));
+        showToast(trError(err instanceof Error ? err.message : String(err)));
         return false;
       }
     },
@@ -1770,6 +1824,8 @@ export function App() {
       loadProjectsAndSnapshot,
       markWelcomeSeen,
       showToast,
+      t,
+      trError,
     ],
   );
 
@@ -1792,7 +1848,7 @@ export function App() {
           resetWorkspaceState();
           setSavedProfiles(listSavedProfiles());
           setActiveProfile(profile);
-          showToast(`欢迎回来，${profile.displayName}`);
+          showToast(t(`欢迎回来，${profile.displayName}`, `Welcome back, ${profile.displayName}`));
         }}
       />
     );
@@ -1800,10 +1856,10 @@ export function App() {
 
   const realtimeLabel =
     realtimeState === "live"
-      ? "实时"
+      ? t("实时", "Live")
       : realtimeState === "reconnecting"
-        ? "重连中"
-        : "连接中";
+        ? t("重连中", "Reconnecting")
+        : t("连接中", "Connecting");
 
   const sideRow = (active: boolean) =>
     `flex w-full items-center justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left text-body transition-colors ${
@@ -1890,49 +1946,52 @@ export function App() {
   if (filter.memberId !== "all") {
     const mName =
       filter.memberId === currentMemberId
-        ? "我"
+        ? t("我", "Me")
         : snapshot?.members.find((m) => m.id === filter.memberId)?.displayName ?? filter.memberId;
     activeFilterChips.push({
       key: "member",
-      label: `成员：${mName}`,
+      label: t(`成员：${mName}`, `Member: ${mName}`),
       onClear: () => setFilter((f) => ({ ...f, memberId: "all" })),
     });
   }
   if (filter.groupId !== "all") {
     const gName =
       filter.groupId === "__ungrouped__"
-        ? "未分组"
+        ? t("未分组", "Ungrouped")
         : snapshot?.groups.find((g) => g.id === filter.groupId)?.name ?? filter.groupId;
     activeFilterChips.push({
       key: "group",
-      label: `小组：${gName}`,
+      label: t(`小组：${gName}`, `Group: ${gName}`),
       onClear: () => setFilter((f) => ({ ...f, groupId: "all" })),
     });
   }
   if (filter.priority !== "all") {
     activeFilterChips.push({
       key: "priority",
-      label: `优先级：${filter.priority === "P0_P1" ? "P0 / P1" : filter.priority}`,
+      label: t(
+        `优先级：${filter.priority === "P0_P1" ? "P0 / P1" : filter.priority}`,
+        `Priority: ${filter.priority === "P0_P1" ? "P0 / P1" : filter.priority}`,
+      ),
       onClear: () => setFilter((f) => ({ ...f, priority: "all" })),
     });
   }
   if (filter.timeRange !== "all") {
     const tLabel =
       filter.timeRange === "today"
-        ? "今天"
+        ? t("今天", "Today")
         : filter.timeRange === "7d"
-          ? "近 7 天"
-          : "超过 48h 未动";
+          ? t("近 7 天", "Last 7d")
+          : t("超过 48h 未动", "Stale >48h");
     activeFilterChips.push({
       key: "time",
-      label: `时间：${tLabel}`,
+      label: t(`时间：${tLabel}`, `Updated: ${tLabel}`),
       onClear: () => setFilter((f) => ({ ...f, timeRange: "all" })),
     });
   }
   if (filter.track !== "all") {
     activeFilterChips.push({
       key: "track",
-      label: filter.track === "engineering" ? "研发" : "非研发",
+      label: filter.track === "engineering" ? t("研发", "Engineering") : t("非研发", "General"),
       onClear: () => setFilter((f) => ({ ...f, track: "all" })),
     });
   }
@@ -1989,8 +2048,12 @@ export function App() {
               <button
                 type="button"
                 onClick={handleToggleSidebarPinned}
-                title={sidebarPinned ? "取消固定（恢复悬停展开）" : "固定展开侧栏"}
-                aria-label={sidebarPinned ? "取消固定侧栏" : "固定展开侧栏"}
+                title={
+                  sidebarPinned
+                    ? t("取消固定（恢复悬停展开）", "Unpin sidebar (auto-collapse)")
+                    : t("固定展开侧栏", "Pin sidebar open")
+                }
+                aria-label={sidebarPinned ? t("取消固定侧栏", "Unpin sidebar") : t("固定展开侧栏", "Pin sidebar")}
                 aria-pressed={sidebarPinned}
                 data-testid="pin-sidebar-btn"
                 className={`inline-flex shrink-0 items-center gap-1 rounded-btn px-1.5 py-1 text-caption transition-colors ${
@@ -2028,11 +2091,11 @@ export function App() {
                   setNavHistory(freshNav);
                   void loadProjectsAndSnapshot(e.target.value, currentMemberId);
                 }}
-                aria-label="切换项目"
+                aria-label={t("切换项目", "Switch project")}
                 className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
               >
                 {projects.length === 0 ? (
-                  <option value="">暂无项目</option>
+                  <option value="">{t("暂无项目", "No projects")}</option>
                 ) : (
                   projects.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -2044,8 +2107,8 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowNewProject(true)}
-                title="新建项目"
-                aria-label="新建项目"
+                title={t("新建项目", "New project")}
+                aria-label={t("新建项目", "New project")}
                 className="shrink-0 rounded-btn border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
               >
                 <Plus className="h-4 w-4" />
@@ -2056,11 +2119,11 @@ export function App() {
           {/* Zone 2: Primary Views */}
           <nav
             className={`space-y-1 ${isSidebarExpanded ? "" : "flex flex-col items-center"}`}
-            aria-label="主视图"
+            aria-label={t("主视图", "Primary navigation")}
           >
             <button
               type="button"
-              title="工作流画布（G W）"
+              title={t("工作流画布（G W）", "Workflow Canvas (G W)")}
               onClick={() => setActiveTab("workflow")}
               className={
                 isSidebarExpanded
@@ -2074,13 +2137,13 @@ export function App() {
                     activeTab === "workflow" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>工作流画布</span>}
+                {isSidebarExpanded && <span>{t("工作流画布", "Workflow Canvas")}</span>}
               </span>
             </button>
 
             <button
               type="button"
-              title="待处理（G I）"
+              title={t("待处理（G I）", "Inbox (G I)")}
               onClick={() => setActiveTab("inbox")}
               className={
                 isSidebarExpanded
@@ -2094,7 +2157,7 @@ export function App() {
                     activeTab === "inbox" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>待处理</span>}
+                {isSidebarExpanded && <span>{t("待处理", "Inbox")}</span>}
               </span>
               {isSidebarExpanded &&
                 inboxSummary.inboxCount > 0 &&
@@ -2114,7 +2177,7 @@ export function App() {
 
             <button
               type="button"
-              title="分支和冲突（G B）"
+              title={t("分支和冲突（G B）", "Branches & Conflicts (G B)")}
               onClick={() => setActiveTab("worktrees")}
               className={
                 isSidebarExpanded
@@ -2128,7 +2191,7 @@ export function App() {
                     activeTab === "worktrees" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>分支和冲突</span>}
+                {isSidebarExpanded && <span>{t("分支和冲突", "Branches & Conflicts")}</span>}
               </span>
               {isSidebarExpanded &&
                 inboxSummary.conflictCount > 0 &&
@@ -2144,13 +2207,13 @@ export function App() {
 
             <button
               type="button"
-              title="成员与权限"
+              title={t("成员与权限", "Members & Access")}
               onClick={() => setSettingsSection("members_invites")}
               className={isSidebarExpanded ? sideRow(false) : railIconBtn(false)}
             >
               <span className="inline-flex items-center gap-2.5">
                 <Users className="h-4 w-4 shrink-0" />
-                {isSidebarExpanded && <span>成员与权限</span>}
+                {isSidebarExpanded && <span>{t("成员与权限", "Members & Access")}</span>}
               </span>
               {isSidebarExpanded && snapshot && countBadge(snapshot.members.length, "none")}
             </button>
@@ -2160,27 +2223,27 @@ export function App() {
           {isSidebarExpanded && snapshot ? (
             <div className="mt-3.5 flex-1 overflow-y-auto border-t border-rule pt-3">
               <div className="mb-1.5 flex items-center justify-between px-2">
-                <h3 className="text-caption font-semibold text-ink-3">协作小组</h3>
+                <h3 className="text-caption font-semibold text-ink-3">{t("协作小组", "Groups")}</h3>
                 <button
                   type="button"
                   onClick={() => {
                     setNewGroupMemberIds([currentMemberId]);
                     setShowNewGroupModal(true);
                   }}
-                  title="新建小组"
+                  title={t("新建小组", "New group")}
                   className="rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink"
                 >
-                  + 新建
+                  {t("+ 新建", "+ New")}
                 </button>
               </div>
 
               {activeProjectGroups.length === 0 && (
-                <p className="px-2 pb-1 text-caption text-ink-3">暂无小组</p>
+                <p className="px-2 pb-1 text-caption text-ink-3">{t("暂无小组", "No groups yet")}</p>
               )}
 
               <div className="space-y-0.5">
                 {myGroups.length > 0 && otherGroups.length > 0 && (
-                  <div className="px-2 pt-0.5 text-caption text-ink-3">我参与的</div>
+                  <div className="px-2 pt-0.5 text-caption text-ink-3">{t("我参与的", "My Groups")}</div>
                 )}
                 {[...myGroups, ...otherGroups].map((grp, idx) => {
                   const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
@@ -2193,7 +2256,7 @@ export function App() {
                   return (
                     <div key={grp.id}>
                       {showOtherDivider && (
-                        <div className="px-2 pt-2 text-caption text-ink-3">其他小组</div>
+                        <div className="px-2 pt-2 text-caption text-ink-3">{t("其他小组", "Other Groups")}</div>
                       )}
                       <button
                         type="button"
@@ -2251,7 +2314,7 @@ export function App() {
                   <span className="truncate">{personalAgentStatus.label}</span>
                 </span>
                 <span className="shrink-0 text-ink-3">
-                  {serverOnline ? realtimeLabel : "已断开"}
+                  {serverOnline ? realtimeLabel : t("已断开", "Offline")}
                 </span>
               </button>
             )}
@@ -2262,8 +2325,12 @@ export function App() {
                 <button
                   type="button"
                   onClick={handleToggleQuickTheme}
-                  title={resolvedTheme === "dark" ? "切换暖纸浅色主题" : "切换曜石深色主题"}
-                  aria-label="切换浅色或深色主题"
+                  title={
+                    resolvedTheme === "dark"
+                      ? t("切换暖纸浅色主题", "Switch to Warm Paper Light")
+                      : t("切换曜石深色主题", "Switch to Obsidian Dark")
+                  }
+                  aria-label={t("切换浅色或深色主题", "Toggle light/dark theme")}
                   data-testid="rail-theme-toggle"
                   className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
                 >
@@ -2276,8 +2343,8 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setSettingsSection("my_agents")}
-                  title={`设置中心（${SHORTCUTS.settings}）`}
-                  aria-label="打开设置中心"
+                  title={t(`设置中心（${SHORTCUTS.settings}）`, `Settings (${SHORTCUTS.settings})`)}
+                  aria-label={t("打开设置中心", "Open Settings")}
                   className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
                 >
                   <Settings className="h-4 w-4" />
@@ -2285,8 +2352,8 @@ export function App() {
                 <span
                   title={
                     serverOnline
-                      ? `${realtimeLabel} · ${personalAgentStatus.label}（${personalAgentStatus.tooltip}）`
-                      : "服务器已断开"
+                      ? `${realtimeLabel} · ${personalAgentStatus.label} (${personalAgentStatus.tooltip})`
+                      : t("服务器已断开", "Server disconnected")
                   }
                   className={`h-2 w-2 rounded-full ${
                     !serverOnline
@@ -2307,15 +2374,18 @@ export function App() {
                   isSidebarExpanded ? "left-0 right-0" : "left-1"
                 }`}
               >
-                {/* Quick 3-way theme switcher inside account popover */}
+                {/* Quick 3-way theme switcher & language toggle inside account popover */}
                 <div className="mb-1 border-b border-rule px-1.5 pb-2 pt-1">
-                  <div className="mb-1.5 text-caption text-ink-3">外观主题</div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-caption text-ink-3">{t("外观主题", "Appearance")}</span>
+                    <LanguageToggle compact />
+                  </div>
                   <div className="grid grid-cols-3 gap-1 rounded-btn bg-sunken p-0.5 text-caption">
                     {(
                       [
-                        { id: "light" as ThemeMode, label: "浅色", icon: Sun },
-                        { id: "dark" as ThemeMode, label: "深色", icon: Moon },
-                        { id: "system" as ThemeMode, label: "自动", icon: Monitor },
+                        { id: "light" as ThemeMode, label: t("浅色", "Light"), icon: Sun },
+                        { id: "dark" as ThemeMode, label: t("深色", "Dark"), icon: Moon },
+                        { id: "system" as ThemeMode, label: t("自动", "Auto"), icon: Monitor },
                       ] as const
                     ).map((opt) => {
                       const Icon = opt.icon;
@@ -2350,7 +2420,7 @@ export function App() {
                     className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
                   >
                     <User className="h-4 w-4 text-ink-2" />
-                    个人资料
+                    {t("个人资料", "Profile")}
                   </button>
                   <button
                     type="button"
@@ -2362,14 +2432,14 @@ export function App() {
                   >
                     <span className="inline-flex items-center gap-2">
                       <Settings className="h-4 w-4 text-ink-2" />
-                      设置中心
+                      {t("设置中心", "Settings")}
                     </span>
                     <span className="font-mono text-caption text-ink-3">{SHORTCUTS.settings}</span>
                   </button>
                 </div>
 
                 <div className="mb-1 mt-1.5 px-2 text-caption text-ink-3">
-                  切换账号（{savedProfiles.length}）
+                  {t(`切换账号（${savedProfiles.length}）`, `Switch Account (${savedProfiles.length})`)}
                 </div>
                 <div className="max-h-40 space-y-0.5 overflow-y-auto">
                   {savedProfiles.map((prof) => {
@@ -2392,7 +2462,9 @@ export function App() {
                                 {prof.displayName}
                               </span>
                               {prof.expired && (
-                                <span className="shrink-0 text-caption text-collide">已过期</span>
+                                <span className="shrink-0 text-caption text-collide">
+                                  {t("已过期", "Expired")}
+                                </span>
                               )}
                             </div>
                             <div className="truncate text-caption text-ink-3">
@@ -2408,8 +2480,8 @@ export function App() {
                               removeSavedProfile(prof.id);
                               setSavedProfiles(listSavedProfiles());
                             }}
-                            title="移除失效账号记录"
-                            aria-label={`移除失效账号 ${prof.displayName}`}
+                            title={t("移除失效账号记录", "Remove expired session")}
+                            aria-label={t(`移除失效账号 ${prof.displayName}`, `Remove expired account ${prof.displayName}`)}
                             className="shrink-0 rounded p-1 text-ink-3 hover:bg-sunken hover:text-ink"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -2430,7 +2502,7 @@ export function App() {
                     className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
                   >
                     <UserPlus className="h-4 w-4 text-ink-2" />
-                    添加账号
+                    {t("添加账号", "Add Account")}
                   </button>
                   <button
                     type="button"
@@ -2438,7 +2510,7 @@ export function App() {
                     className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-collide hover:bg-collide-soft"
                   >
                     <LogOut className="h-4 w-4" />
-                    退出登录
+                    {t("退出登录", "Sign Out")}
                   </button>
                 </div>
               </div>
@@ -2449,7 +2521,7 @@ export function App() {
                 type="button"
                 onClick={() => setShowAccountMenu((v) => !v)}
                 aria-expanded={showAccountMenu}
-                title="个人设置、主题与切换账号"
+                title={t("个人设置、主题、语言与切换账号", "Profile, theme, language & switch account")}
                 className={`flex min-w-0 flex-1 items-center gap-2 rounded-btn py-1 text-left hover:bg-hover ${
                   isSidebarExpanded ? "px-1.5" : "justify-center px-0"
                 }`}
@@ -2478,8 +2550,12 @@ export function App() {
                 <button
                   type="button"
                   onClick={handleToggleQuickTheme}
-                  title={resolvedTheme === "dark" ? "切换暖纸浅色" : "切换曜石深色"}
-                  aria-label="快速切换浅色或深色主题"
+                  title={
+                    resolvedTheme === "dark"
+                      ? t("切换暖纸浅色", "Switch to Light")
+                      : t("切换曜石深色", "Switch to Dark")
+                  }
+                  aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
                   data-testid="expanded-theme-toggle"
                   className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
                 >
@@ -2500,9 +2576,14 @@ export function App() {
       {!serverOnline ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-paper p-8 text-center">
           <div>
-            <h2 className="text-title font-semibold text-ink">连不上服务器</h2>
+            <h2 className="text-title font-semibold text-ink">
+              {t("连不上服务器", "Cannot reach server")}
+            </h2>
             <p className="mt-1.5 max-w-md text-body text-ink-2">
-              无法连接 {activeProfile.serverUrl}。可启动本机服务，或在设置中切换服务器地址。
+              {t(
+                `无法连接 ${activeProfile.serverUrl}。可启动本机服务，或在设置中切换服务器地址。`,
+                `Unable to connect to ${activeProfile.serverUrl}. Start your local server or switch server URL in Settings.`,
+              )}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
@@ -2511,30 +2592,37 @@ export function App() {
               onClick={() => void handleStartLocalServer()}
               className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
             >
-              {isTauriRuntime() ? "启动本机服务器" : "查看启动命令"}
+              {isTauriRuntime()
+                ? t("启动本机服务器", "Start Local Server")
+                : t("查看启动命令", "View Startup Command")}
             </button>
             <button
               type="button"
               onClick={() => setSettingsSection("device")}
               className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink hover:bg-sunken"
             >
-              检查服务器设置
+              {t("检查服务器设置", "Server Settings")}
             </button>
             <button
               type="button"
               onClick={refreshWorkspace}
               className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink-2 hover:bg-sunken hover:text-ink"
             >
-              重新连接
+              {t("重新连接", "Reconnect")}
             </button>
           </div>
         </div>
       ) : projectsLoaded && projects.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-paper p-8 text-center">
           <div>
-            <h2 className="text-title font-semibold text-ink">还没有项目</h2>
+            <h2 className="text-title font-semibold text-ink">
+              {t("还没有项目", "No projects yet")}
+            </h2>
             <p className="mt-1.5 max-w-md text-body text-ink-2">
-              创建一个项目，把研发分支和非研发交付节点放在同一张工作流中协同推进。
+              {t(
+                "创建一个项目，把研发分支和非研发交付节点放在同一张工作流中协同推进。",
+                "Create a project to coordinate engineering branches and non-engineering deliverables on one shared workflow canvas.",
+              )}
             </p>
           </div>
           <button
@@ -2543,12 +2631,12 @@ export function App() {
             className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
           >
             <Plus className="h-4 w-4" />
-            新建第一个项目
+            {t("新建第一个项目", "Create First Project")}
           </button>
         </div>
       ) : !snapshot ? (
         <div className="flex flex-1 items-center justify-center bg-paper text-body text-ink-3">
-          正在加载项目…
+          {t("正在加载项目…", "Loading project…")}
         </div>
       ) : (
         <div className="relative flex min-w-0 flex-1 overflow-hidden">
@@ -2563,8 +2651,8 @@ export function App() {
                       type="button"
                       disabled={!canGoBack}
                       onClick={handleNavBack}
-                      title={`返回上一视图（${SHORTCUTS.navBack}）`}
-                      aria-label="返回"
+                      title={t(`返回上一视图（${SHORTCUTS.navBack}）`, `Back (${SHORTCUTS.navBack})`)}
+                      aria-label={t("返回", "Back")}
                       className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -2573,8 +2661,8 @@ export function App() {
                       type="button"
                       disabled={!canGoForward}
                       onClick={handleNavForward}
-                      title={`前进到下一视图（${SHORTCUTS.navForward}）`}
-                      aria-label="前进"
+                      title={t(`前进到下一视图（${SHORTCUTS.navForward}）`, `Forward (${SHORTCUTS.navForward})`)}
+                      aria-label={t("前进", "Forward")}
                       className="rounded-btn p-1 text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
                     >
                       <ChevronRight className="h-4 w-4" />
@@ -2589,7 +2677,7 @@ export function App() {
                         value={projectNameDraft}
                         disabled={savingProjectName}
                         maxLength={80}
-                        aria-label="项目名称"
+                        aria-label={t("项目名称", "Project name")}
                         data-testid="project-name-input"
                         onChange={(e) => setProjectNameDraft(e.target.value)}
                         onCompositionStart={() => {
@@ -2618,8 +2706,8 @@ export function App() {
                         <button
                           type="button"
                           onClick={startEditingProjectName}
-                          title="点击重命名项目"
-                          aria-label={`重命名项目：${snapshot.project.name}`}
+                          title={t("点击重命名项目", "Click to rename project")}
+                          aria-label={t(`重命名项目：${snapshot.project.name}`, `Rename project: ${snapshot.project.name}`)}
                           data-testid="project-name-button"
                           className="group inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-btn px-1.5 py-0.5 text-left text-title font-bold tracking-tight text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink"
                         >
@@ -2633,8 +2721,8 @@ export function App() {
                       {activeTab === "workflow"
                         ? snapshot.project.name
                         : activeTab === "inbox"
-                          ? "待处理"
-                          : "分支和冲突"}
+                          ? t("待处理", "Inbox")
+                          : t("分支和冲突", "Branches & Conflicts")}
                     </h1>
                   )}
 
@@ -2643,7 +2731,7 @@ export function App() {
                     <div
                       className="flex min-w-0 items-center gap-1 pl-1"
                       role="tablist"
-                      aria-label="小组快速切换"
+                      aria-label={t("小组快速切换", "Quick group switch")}
                     >
                       <button
                         type="button"
@@ -2656,7 +2744,7 @@ export function App() {
                             : "text-ink-2 hover:bg-sunken/70 hover:text-ink"
                         }`}
                       >
-                        全部 · <span className="font-mono">{snapshot.nodes.length}</span>
+                        {t("全部", "All")} · <span className="font-mono">{snapshot.nodes.length}</span>
                       </button>
 
                       {headerInlineGroups.map((grp) => {
@@ -2687,8 +2775,8 @@ export function App() {
                           setNewGroupMemberIds([currentMemberId]);
                           setShowNewGroupModal(true);
                         }}
-                        title="新建协作小组"
-                        aria-label="新建协作小组"
+                        title={t("新建协作小组", "New group")}
+                        aria-label={t("新建协作小组", "New group")}
                         className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-sunken hover:text-ink"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -2707,8 +2795,8 @@ export function App() {
                           ref={searchInputRef}
                           value={filter.q}
                           onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
-                          placeholder={`搜索 ${SHORTCUTS.search}`}
-                          aria-label="搜索事项"
+                          placeholder={t(`搜索 ${SHORTCUTS.search}`, `Search ${SHORTCUTS.search}`)}
+                          aria-label={t("搜索事项", "Search nodes")}
                           className="h-8 w-full rounded-btn border border-transparent bg-sunken pl-8 pr-2 text-caption text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-rule-strong focus:bg-surface"
                         />
                       </div>
@@ -2727,7 +2815,7 @@ export function App() {
                           }`}
                         >
                           <SlidersHorizontal className="h-3.5 w-3.5" />
-                          <span>筛选</span>
+                          <span>{t("筛选", "Filter")}</span>
                           {popoverFilterCount > 0 && (
                             <span className="rounded-full bg-accent px-1.5 font-mono text-caption text-accent-fg">
                               {popoverFilterCount}
@@ -2738,58 +2826,68 @@ export function App() {
                         {showFilterPopover && (
                           <div className="absolute right-0 top-10 z-40 w-[308px] space-y-3 rounded-card border border-rule bg-surface p-3.5 shadow-pop">
                             <div className="flex items-center justify-between">
-                              <span className="text-body font-semibold text-ink">多维度筛选</span>
+                              <span className="text-body font-semibold text-ink">
+                                {t("多维度筛选", "Filter Nodes")}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() => setFilter(INITIAL_FILTER)}
                                 className="text-caption text-ink-3 hover:text-ink"
                               >
-                                重置全部
+                                {t("重置全部", "Reset")}
                               </button>
                             </div>
 
                             <div className="grid grid-cols-2 gap-2.5">
                               <div>
-                                <label className="mb-1 block text-caption text-ink-3">成员</label>
+                                <label className="mb-1 block text-caption text-ink-3">
+                                  {t("成员", "Member")}
+                                </label>
                                 <select
                                   value={filter.memberId}
                                   onChange={(e) =>
                                     setFilter((f) => ({ ...f, memberId: e.target.value }))
                                   }
-                                  aria-label="按成员筛选"
+                                  aria-label={t("按成员筛选", "Filter by member")}
                                   className={filterSelectCls}
                                 >
-                                  <option value="all">全部成员</option>
+                                  <option value="all">{t("全部成员", "All members")}</option>
                                   {snapshot.members.map((m) => (
                                     <option key={m.id} value={m.id}>
-                                      {m.id === currentMemberId ? `${m.displayName}（我）` : m.displayName}
+                                      {m.id === currentMemberId
+                                        ? `${m.displayName}${t("（我）", " (Me)")}`
+                                        : m.displayName}
                                     </option>
                                   ))}
                                 </select>
                               </div>
 
                               <div>
-                                <label className="mb-1 block text-caption text-ink-3">小组</label>
+                                <label className="mb-1 block text-caption text-ink-3">
+                                  {t("小组", "Group")}
+                                </label>
                                 <select
                                   value={filter.groupId}
                                   onChange={(e) =>
                                     setFilter((f) => ({ ...f, groupId: e.target.value }))
                                   }
-                                  aria-label="按小组筛选"
+                                  aria-label={t("按小组筛选", "Filter by group")}
                                   className={filterSelectCls}
                                 >
-                                  <option value="all">全部小组</option>
+                                  <option value="all">{t("全部小组", "All groups")}</option>
                                   {activeProjectGroups.map((g) => (
                                     <option key={g.id} value={g.id}>
                                       {g.name}
                                     </option>
                                   ))}
-                                  <option value="__ungrouped__">未分组</option>
+                                  <option value="__ungrouped__">{t("未分组", "Ungrouped")}</option>
                                 </select>
                               </div>
 
                               <div>
-                                <label className="mb-1 block text-caption text-ink-3">优先级</label>
+                                <label className="mb-1 block text-caption text-ink-3">
+                                  {t("优先级", "Priority")}
+                                </label>
                                 <select
                                   value={filter.priority}
                                   onChange={(e) =>
@@ -2798,20 +2896,22 @@ export function App() {
                                       priority: e.target.value as PriorityLevel | "P0_P1" | "all",
                                     }))
                                   }
-                                  aria-label="按优先级筛选"
+                                  aria-label={t("按优先级筛选", "Filter by priority")}
                                   className={filterSelectCls}
                                 >
-                                  <option value="all">全部优先级</option>
-                                  <option value="P0_P1">P0 和 P1</option>
-                                  <option value="P0">只看 P0</option>
-                                  <option value="P1">只看 P1</option>
-                                  <option value="P2">只看 P2</option>
-                                  <option value="P3">只看 P3</option>
+                                  <option value="all">{t("全部优先级", "All priorities")}</option>
+                                  <option value="P0_P1">{t("P0 和 P1", "P0 & P1")}</option>
+                                  <option value="P0">{t("只看 P0", "P0 only")}</option>
+                                  <option value="P1">{t("只看 P1", "P1 only")}</option>
+                                  <option value="P2">{t("只看 P2", "P2 only")}</option>
+                                  <option value="P3">{t("只看 P3", "P3 only")}</option>
                                 </select>
                               </div>
 
                               <div>
-                                <label className="mb-1 block text-caption text-ink-3">更新时间</label>
+                                <label className="mb-1 block text-caption text-ink-3">
+                                  {t("更新时间", "Updated")}
+                                </label>
                                 <select
                                   value={filter.timeRange}
                                   onChange={(e) =>
@@ -2820,25 +2920,27 @@ export function App() {
                                       timeRange: e.target.value as WorkflowFilterState["timeRange"],
                                     }))
                                   }
-                                  aria-label="按时间筛选"
+                                  aria-label={t("按时间筛选", "Filter by time")}
                                   className={filterSelectCls}
                                 >
-                                  <option value="all">不限时间</option>
-                                  <option value="today">今天更新</option>
-                                  <option value="7d">近 7 天</option>
-                                  <option value="stale_48h">超过 48h 未动</option>
+                                  <option value="all">{t("不限时间", "Any time")}</option>
+                                  <option value="today">{t("今天更新", "Today")}</option>
+                                  <option value="7d">{t("近 7 天", "Last 7 days")}</option>
+                                  <option value="stale_48h">{t("超过 48h 未动", "Stale >48h")}</option>
                                 </select>
                               </div>
                             </div>
 
                             <div>
-                              <label className="mb-1 block text-caption text-ink-3">协同轨道</label>
+                              <label className="mb-1 block text-caption text-ink-3">
+                                {t("协同轨道", "Track")}
+                              </label>
                               <div className="grid grid-cols-3 gap-1 rounded-btn bg-sunken p-0.5 text-caption">
                                 {(
                                   [
-                                    { id: "all", label: "全部" },
-                                    { id: "engineering", label: "研发" },
-                                    { id: "general", label: "非研发" },
+                                    { id: "all", label: t("全部", "All") },
+                                    { id: "engineering", label: t("研发", "Eng") },
+                                    { id: "general", label: t("非研发", "General") },
                                   ] as const
                                 ).map((opt) => (
                                   <button
@@ -2880,7 +2982,7 @@ export function App() {
                             : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink"
                         }`}
                       >
-                        只看我的
+                        {t("只看我的", "Mine")}
                       </button>
 
                       <div
@@ -2899,7 +3001,7 @@ export function App() {
                           }`}
                         >
                           <MapIcon className="h-3.5 w-3.5" />
-                          画布
+                          {t("画布", "Canvas")}
                         </button>
                         <button
                           type="button"
@@ -2913,7 +3015,7 @@ export function App() {
                           }`}
                         >
                           <ListFilter className="h-3.5 w-3.5" />
-                          列表
+                          {t("列表", "List")}
                         </button>
                       </div>
                     </>
@@ -2925,19 +3027,19 @@ export function App() {
                       setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
                       setShowNewNodeModal(true);
                     }}
-                    title="新建节点（快捷键 N）"
+                    title={t("新建节点（快捷键 N）", "New node (Shortcut N)")}
                     className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-3 text-body font-medium text-ink-fg transition-colors hover:bg-ink-hover"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    新建
+                    {t("新建", "New")}
                   </button>
 
                   {inspectorCollapsed && (
                     <button
                       type="button"
                       onClick={() => setInspectorCollapsed(false)}
-                      title={`展开右侧栏（${SHORTCUTS.inspector}）`}
-                      aria-label="展开右侧栏"
+                      title={t(`展开右侧栏（${SHORTCUTS.inspector}）`, `Open Inspector (${SHORTCUTS.inspector})`)}
+                      aria-label={t("展开右侧栏", "Open right inspector")}
                       className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-ink-2 hover:bg-sunken hover:text-ink"
                     >
                       <PanelRightOpen className="h-4 w-4" />
@@ -2961,14 +3063,17 @@ export function App() {
                     </button>
                   ))}
                   <span className="text-ink-3">
-                    整体进度 <span className="font-mono">{projectProgressPct}%</span>
+                    {t("整体进度", "Progress")} <span className="font-mono">{projectProgressPct}%</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => setFilter(INITIAL_FILTER)}
                     className="ml-auto rounded-tag px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink"
                   >
-                    清除全部（{filteredNodes.length}/{snapshot.nodes.length}）
+                    {t(
+                      `清除全部（${filteredNodes.length}/${snapshot.nodes.length}）`,
+                      `Clear all (${filteredNodes.length}/${snapshot.nodes.length})`,
+                    )}
                   </button>
                 </div>
               )}
@@ -3219,9 +3324,9 @@ export function App() {
       {snapshot && pendingDeleteNode && (
         <ConfirmDialog
           open
-          title={`删除节点 ${pendingDeleteNode.title}`}
+          title={t(`删除节点 ${pendingDeleteNode.title}`, `Delete node "${pendingDeleteNode.title}"`)}
           description={describeNodeDeleteImpact(snapshot, pendingDeleteNode)}
-          confirmLabel="确认删除"
+          confirmLabel={t("确认删除", "Delete")}
           danger
           busy={deletingNode}
           onCancel={() => {
@@ -3347,8 +3452,11 @@ export function App() {
       <Dialog
         open={showNewProject}
         onClose={() => setShowNewProject(false)}
-        title="新建项目"
-        subtitle="研发与非研发节点可在同一项目中并行协同"
+        title={t("新建项目", "New Project")}
+        subtitle={t(
+          "研发与非研发节点可在同一项目中并行协同",
+          "Coordinate engineering branches and general deliverables in one workflow",
+        )}
         maxWidth="max-w-md"
         footer={
           <>
@@ -3357,7 +3465,7 @@ export function App() {
               onClick={() => setShowNewProject(false)}
               className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -3365,7 +3473,7 @@ export function App() {
               onClick={() => void handleCreateProject()}
               className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
-              创建项目
+              {t("创建项目", "Create Project")}
             </button>
           </>
         }
@@ -3375,16 +3483,16 @@ export function App() {
             autoFocus
             value={newProjectName}
             onChange={(e) => setNewProjectName(e.target.value)}
-            placeholder="项目名称，例如：夏季活动增长计划"
-            aria-label="项目名称"
+            placeholder={t("项目名称，例如：夏季活动增长计划", "Project name, e.g. Checkout v2 Launch")}
+            aria-label={t("项目名称", "Project name")}
             className={inputCls}
           />
           <textarea
             value={newProjectDesc}
             onChange={(e) => setNewProjectDesc(e.target.value)}
             rows={2}
-            placeholder="项目说明（可选）"
-            aria-label="项目说明"
+            placeholder={t("项目说明（可选）", "Description (optional)")}
+            aria-label={t("项目说明", "Project description")}
             className={inputCls}
           />
         </div>
@@ -3394,8 +3502,11 @@ export function App() {
       <Dialog
         open={showNewGroupModal && Boolean(snapshot)}
         onClose={() => setShowNewGroupModal(false)}
-        title="新建小组"
-        subtitle="平等协作小组，点小组可在画布筛选并保留跨组上下游"
+        title={t("新建小组", "New Group")}
+        subtitle={t(
+          "平等协作小组，点小组可在画布筛选并保留跨组上下游",
+          "Filter canvas by group while keeping cross-group upstream & downstream links visible",
+        )}
         maxWidth="max-w-md"
         footer={
           <>
@@ -3404,7 +3515,7 @@ export function App() {
               onClick={() => setShowNewGroupModal(false)}
               className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -3412,7 +3523,7 @@ export function App() {
               onClick={() => void handleCreatePeerGroup()}
               className="rounded-btn bg-ink px-3.5 py-1 text-body font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
-              创建小组
+              {t("创建小组", "Create Group")}
             </button>
           </>
         }
@@ -3420,30 +3531,36 @@ export function App() {
         {snapshot && (
           <div className="space-y-3 text-caption">
             <div>
-              <label className="mb-1 block font-medium text-ink-2">小组名称</label>
+              <label className="mb-1 block font-medium text-ink-2">
+                {t("小组名称", "Group Name")}
+              </label>
               <input
                 autoFocus
                 value={newGroupName}
                 onChange={(e) => setNewGroupName(e.target.value)}
-                placeholder="例如：支付回调联调"
+                placeholder={t("例如：支付回调联调", "e.g. Payments & Webhooks")}
                 className={inputCls}
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-ink-2">目标（可选）</label>
+              <label className="mb-1 block font-medium text-ink-2">
+                {t("目标（可选）", "Goal (optional)")}
+              </label>
               <textarea
                 value={newGroupDesc}
                 onChange={(e) => setNewGroupDesc(e.target.value)}
                 rows={2}
-                placeholder="一句话说明这个小组负责什么"
+                placeholder={t("一句话说明这个小组负责什么", "One sentence on what this group owns")}
                 className={inputCls}
               />
             </div>
             <div>
-              <label className="mb-1.5 block font-medium text-ink-2">标识色</label>
+              <label className="mb-1.5 block font-medium text-ink-2">
+                {t("标识色", "Color")}
+              </label>
               <div className="flex flex-wrap gap-1.5">
                 {(Object.keys(GROUP_COLOR_TOKENS) as GroupColor[]).map((c) => {
-                  const t = GROUP_COLOR_TOKENS[c];
+                  const gt = GROUP_COLOR_TOKENS[c];
                   const selected = newGroupColor === c;
                   return (
                     <button
@@ -3457,15 +3574,17 @@ export function App() {
                           : "border-rule bg-surface text-ink-2 hover:border-rule-strong"
                       }`}
                     >
-                      <GroupSwatch color={t.spine} />
-                      {t.label}
+                      <GroupSwatch color={gt.spine} />
+                      {gt.label}
                     </button>
                   );
                 })}
               </div>
             </div>
             <div>
-              <label className="mb-1.5 block font-medium text-ink-2">成员</label>
+              <label className="mb-1.5 block font-medium text-ink-2">
+                {t("成员", "Members")}
+              </label>
               <div className="flex flex-wrap gap-1.5">
                 {snapshot.members.map((m) => {
                   const checked = newGroupMemberIds.includes(m.id);
@@ -3525,7 +3644,8 @@ export function App() {
         const top = pendingConsent[0];
         if (!top || !snapshot) return null;
         const sender =
-          snapshot.members.find((m) => m.id === top.senderMemberId)?.displayName ?? "队友";
+          snapshot.members.find((m) => m.id === top.senderMemberId)?.displayName ??
+          t("队友", "Teammate");
         const targetTitle =
           snapshot.nodes.find((n) => n.id === top.nodeId)?.title ?? top.title;
         return (
@@ -3537,7 +3657,9 @@ export function App() {
               <div className="flex min-w-0 items-center gap-1.5 text-caption font-medium text-ink-2">
                 <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span>
-                  {top.targetKind === "artifact" ? "收到交接文档 · 待同意直读" : "收到新请求 · 待同意直读"}
+                  {top.targetKind === "artifact"
+                    ? t("收到交接文档 · 待同意直读", "Handoff Doc · Awaiting Approval")
+                    : t("收到新请求 · 待同意直读", "New Request · Awaiting Approval")}
                 </span>
                 {pendingConsent.length > 1 && (
                   <span className="rounded-full bg-sunken px-1.5 font-mono text-caption text-ink-2">
@@ -3547,7 +3669,7 @@ export function App() {
               </div>
               <button
                 type="button"
-                aria-label="稍后处理"
+                aria-label={t("稍后处理", "Snooze")}
                 onClick={() => setSnoozedDispatchIds((prev) => [...prev, top.id])}
                 className="rounded-tag p-0.5 text-ink-3 hover:bg-sunken hover:text-ink"
               >
@@ -3555,13 +3677,17 @@ export function App() {
               </button>
             </div>
             <div className="mt-1.5 text-body font-semibold text-ink">
-              {sender}：{top.title}
+              {sender}
+              {t("：", ": ")}
+              {top.title}
               {top.artifactVersion ? ` (v${top.artifactVersion})` : ""}
             </div>
             {top.summary && (
               <p className="mt-1 line-clamp-2 text-caption text-ink-2">{top.summary}</p>
             )}
-            <div className="mt-1 text-caption text-ink-3">关联任务：{targetTitle}</div>
+            <div className="mt-1 text-caption text-ink-3">
+              {t(`关联任务：${targetTitle}`, `Task: ${targetTitle}`)}
+            </div>
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -3572,11 +3698,14 @@ export function App() {
                   try {
                     await rossyApi.approveAgentDispatch(top.id);
                     showToast(
-                      `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 将自动直读 ${top.title}）`,
+                      t(
+                        `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 将自动直读 ${top.title}）`,
+                        `Approved & pushed to your agent (${top.title} is ready for zero-copy read)`,
+                      ),
                     );
                     await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
                   } catch (err) {
-                    showToast(err instanceof Error ? err.message : String(err));
+                    showToast(trError(err instanceof Error ? err.message : String(err)));
                   } finally {
                     setApprovingBannerId(null);
                   }
@@ -3584,7 +3713,9 @@ export function App() {
                 className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
               >
                 <Bot className="h-3.5 w-3.5" />
-                {approvingBannerId === top.id ? "推送中…" : "同意并推给 Agent"}
+                {approvingBannerId === top.id
+                  ? t("推送中…", "Pushing…")
+                  : t("同意并推给 Agent", "Approve & Push to Agent")}
               </button>
               <button
                 type="button"
@@ -3595,14 +3726,14 @@ export function App() {
                 }}
                 className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink hover:bg-sunken"
               >
-                查看
+                {t("查看", "View")}
               </button>
               <button
                 type="button"
                 onClick={() => setSnoozedDispatchIds((prev) => [...prev, top.id])}
                 className="ml-auto rounded-btn px-2 py-1 text-caption text-ink-3 hover:bg-sunken hover:text-ink"
               >
-                稍后
+                {t("稍后", "Later")}
               </button>
             </div>
           </div>

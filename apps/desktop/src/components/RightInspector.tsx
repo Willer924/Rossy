@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { rossyApi } from "../api";
 import { getShortcutHints } from "../utils/platform";
 import type {
@@ -125,6 +126,7 @@ export function RightInspector({
     undo?: { label?: string; onUndo: () => void | Promise<void> },
   ) => void;
 }) {
+  const { t } = useI18n();
   const [focusTab, setFocusTab] = useState<FocusTab>("discussion");
   const [streamFilter, setStreamFilter] = useState<StreamFilter>("all");
   const [composerMode, setComposerMode] = useState<"request" | "subnode" | "comment">("request");
@@ -958,12 +960,12 @@ export function RightInspector({
       <aside className="flex h-full flex-col border-l border-rule bg-paper">
         {/* Overview header */}
         <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 className="text-title font-semibold text-ink">概览</h2>
+          <h2 className="text-title font-semibold text-ink">{t("概览", "Overview")}</h2>
           <button
             type="button"
             onClick={onCollapse}
-            title={`收起右侧栏（${getShortcutHints().inspector}）`}
-            aria-label="收起右侧栏"
+            title={t(`收起右侧栏（${getShortcutHints().inspector}）`, `Collapse Inspector (${getShortcutHints().inspector})`)}
+            aria-label={t("收起右侧栏", "Collapse inspector")}
             className="rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <PanelRightClose className="h-4 w-4" />
@@ -974,10 +976,10 @@ export function RightInspector({
           {/* 1. My queue */}
           <section className="py-5">
             <h3 className="mb-2 text-section font-semibold text-ink">
-              我负责的（{myQueue.length}）
+              {t(`我负责的（${myQueue.length}）`, `Assigned to Me (${myQueue.length})`)}
             </h3>
             {myQueue.length === 0 ? (
-              <p className="text-body text-ink-2">暂无负责的节点</p>
+              <p className="text-body text-ink-2">{t("暂无负责的节点", "No nodes assigned to you yet")}</p>
             ) : (
               <div className="-mx-2">
                 {myQueue.map((item) => (
@@ -999,7 +1001,7 @@ export function RightInspector({
                         {isSharedSubNode(item) && (
                           <span className="inline-flex items-center gap-1">
                             <GitFork className="h-3.5 w-3.5" />
-                            共享
+                            {t("共享", "Shared")}
                           </span>
                         )}
                       </div>
@@ -1015,7 +1017,9 @@ export function RightInspector({
 
           {/* 3. Recent activity */}
           <section className="py-5">
-            <h3 className="mb-2 text-section font-semibold text-ink">最近动态</h3>
+            <h3 className="mb-2 text-section font-semibold text-ink">
+              {t("最近动态", "Recent Activity")}
+            </h3>
             <div className="-mx-2">
               {recentPulse.map((item) => {
                 const targetNode = nodeOf(item.nodeId);
@@ -1242,13 +1246,22 @@ export function RightInspector({
   );
   const docsTotalCount = upstreamHandoffs.length + activeNodeArtifacts.length;
   const tabs: Array<{ id: FocusTab; label: string; dot?: boolean }> = [
-    { id: "discussion", label: nodeItems.length > 0 ? `讨论（${nodeItems.length}）` : "讨论" },
+    {
+      id: "discussion",
+      label:
+        nodeItems.length > 0
+          ? t(`讨论（${nodeItems.length}）`, `Discussion (${nodeItems.length})`)
+          : t("讨论", "Discussion"),
+    },
     {
       id: "docs",
-      label: docsTotalCount > 0 ? `文档（${docsTotalCount}）` : "文档",
+      label:
+        docsTotalCount > 0
+          ? t(`文档（${docsTotalCount}）`, `Docs (${docsTotalCount})`)
+          : t("文档", "Docs"),
       dot: pendingUpstreamHandoffs.length > 0,
     },
-    { id: "details", label: "详情" },
+    { id: "details", label: t("详情", "Details") },
   ];
 
   const isUnclaimedOrClarifying =
@@ -1275,7 +1288,7 @@ export function RightInspector({
               className="inline-flex shrink-0 items-center gap-1 rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              概览
+              {t("概览", "Overview")}
             </button>
             {parentNodes[0] && (
               <button
@@ -1312,23 +1325,26 @@ export function RightInspector({
               </button>
               {showOverrideMenu && (
                 <div className="absolute right-0 top-7 z-30 w-44 rounded-card border border-rule bg-surface p-1 text-body shadow-pop">
-                  <button
-                    type="button"
-                    onClick={() => void handleOverride(null)}
-                    className="block w-full rounded-btn px-2.5 py-1.5 text-left font-medium text-ink hover:bg-sunken"
-                  >
-                    交给系统自动判断
-                  </button>
-                  {(["active", "blocked", "completed"] as InferredNodeStatus[]).map((s) => (
                     <button
-                      key={s}
                       type="button"
-                      onClick={() => void handleOverride(s)}
-                      className="block w-full rounded-btn px-2.5 py-1.5 text-left text-ink-2 hover:bg-sunken hover:text-ink"
+                      onClick={() => void handleOverride(null)}
+                      className="block w-full rounded-btn px-2.5 py-1.5 text-left font-medium text-ink hover:bg-sunken"
                     >
-                      标为{STATUS_WORD[s] ?? s}
+                      {t("交给系统自动判断", "Auto-detect status")}
                     </button>
-                  ))}
+                    {(["active", "blocked", "completed"] as InferredNodeStatus[]).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => void handleOverride(s)}
+                        className="block w-full rounded-btn px-2.5 py-1.5 text-left text-ink-2 hover:bg-sunken hover:text-ink"
+                      >
+                        {t(
+                          `标为${STATUS_WORD[s] ?? s}`,
+                          `Mark as ${s === "active" ? "In Progress" : s === "blocked" ? "Blocked" : "Completed"}`,
+                        )}
+                      </button>
+                    ))}
                 </div>
               )}
             </div>
@@ -1491,7 +1507,7 @@ export function RightInspector({
                           className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-left text-body font-medium text-collide hover:bg-collide-soft"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          删除节点
+                          {t("删除节点", "Delete Node")}
                         </button>
                       </div>
                     )}
@@ -1502,8 +1518,8 @@ export function RightInspector({
             <button
               type="button"
               onClick={onCollapse}
-              title={`收起右侧栏（${getShortcutHints().inspector}）`}
-              aria-label="收起右侧栏"
+              title={t(`收起右侧栏（${getShortcutHints().inspector}）`, `Collapse Inspector (${getShortcutHints().inspector})`)}
+              aria-label={t("收起右侧栏", "Collapse inspector")}
               className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
             >
               <PanelRightClose className="h-3.5 w-3.5" />
@@ -1521,7 +1537,7 @@ export function RightInspector({
               onClick={() => void handleClaimCurrentNode(node)}
               className="shrink-0 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
-              认领
+              {t("认领", "Claim")}
             </button>
           )}
         </div>

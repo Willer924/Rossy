@@ -1,4 +1,5 @@
 import { Check, FolderPlus, Plug, Sparkles, Trash2, UserPlus, X } from "lucide-react";
+import { isStarterProjectName, useI18n } from "../i18n";
 import type { Project, ProjectSnapshot } from "../types";
 import type { OnboardingStage } from "./OnboardingSpotlightModal";
 
@@ -23,6 +24,7 @@ export function OnboardingBar({
   onOpenStage: (stage: OnboardingStage) => void;
   onClearSimulation: () => void;
 }) {
+  const { t } = useI18n();
   const myAgents = snapshot.agents.filter(
     (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
   );
@@ -34,7 +36,7 @@ export function OnboardingBar({
   );
   const realMemberCount = snapshot.members.filter((m) => !m.id.startsWith("m_sim_")).length;
   const teamJoined = realMemberCount >= 2;
-  const hasFormalProject = projects.some((p) => p.name !== "快速上手项目");
+  const hasFormalProject = projects.some((p) => !isStarterProjectName(p.name));
 
   const totalSteps = showFullJourney ? 4 : 1;
   const doneCount = showFullJourney
@@ -58,7 +60,10 @@ export function OnboardingBar({
         <div className="flex items-center gap-2 text-ink-2">
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>
-            当前项目包含单人演练数据（演示队友 · 小林），同意推送后可在个人 Agent 实测零复制直读
+            {t(
+              "当前项目包含单人演练数据（演示队友 · 小林），同意推送后可在个人 Agent 实测零复制直读",
+              "Demo handoff drill is active in this project. Approve the handoff to test zero-copy direct read in your personal Agent.",
+            )}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -69,7 +74,7 @@ export function OnboardingBar({
             className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-0.5 font-medium text-ink hover:bg-sunken disabled:opacity-50"
           >
             <Trash2 className="h-3 w-3" />
-            {simBusy ? "清理中…" : "一键清理演示数据"}
+            {simBusy ? t("清理中…", "Cleaning…") : t("一键清理演示数据", "Clear Demo Data")}
           </button>
         </div>
       </div>
@@ -91,7 +96,7 @@ export function OnboardingBar({
     >
       <div className="flex items-center gap-1.5 pr-1 font-medium text-ink">
         <Sparkles className="h-3.5 w-3.5 text-accent" />
-        <span>快速上手</span>
+        <span>{t("快速上手", "Quickstart")}</span>
         <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-2">
           {doneCount}/{totalSteps}
         </span>
@@ -111,10 +116,10 @@ export function OnboardingBar({
         {agentActive ? <Check className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}
         <span>
           {agentActive
-            ? "个人 AI 已连通"
+            ? t("个人 AI 已连通", "Personal AI Connected")
             : agentRegistered
-              ? "1. 激活个人 AI"
-              : "1. 30 秒接入个人 AI"}
+              ? t("1. 激活个人 AI", "1. Activate Personal AI")
+              : t("1. 30 秒接入个人 AI", "1. Connect Personal AI (30s)")}
         </span>
       </button>
 
@@ -140,12 +145,12 @@ export function OnboardingBar({
             )}
             <span>
               {simBusy
-                ? "生成演示中…"
+                ? t("生成演示中…", "Starting demo…")
                 : hasConsumedDispatch
-                  ? "已体验模拟交接"
+                  ? t("已体验模拟交接", "Handoff Tested")
                   : hasSimulatedDrill
-                    ? "2. 继续模拟交接"
-                    : "2. 体验模拟队友交接"}
+                    ? t("2. 继续模拟交接", "2. Continue Handoff Drill")
+                    : t("2. 体验模拟队友交接", "2. Try Teammate Handoff")}
             </span>
           </button>
 
@@ -166,7 +171,11 @@ export function OnboardingBar({
             ) : (
               <UserPlus className="h-3.5 w-3.5" />
             )}
-            <span>{teamJoined ? `已有 ${realMemberCount} 位成员` : "3. 邀请队友（可选）"}</span>
+            <span>
+              {teamJoined
+                ? t(`已有 ${realMemberCount} 位成员`, `${realMemberCount} Members Joined`)
+                : t("3. 邀请队友（可选）", "3. Invite Teammates (Optional)")}
+            </span>
           </button>
 
           <button
@@ -186,7 +195,11 @@ export function OnboardingBar({
             ) : (
               <FolderPlus className="h-3.5 w-3.5" />
             )}
-            <span>{hasFormalProject ? "已建正式项目" : "4. 新建正式项目"}</span>
+            <span>
+              {hasFormalProject
+                ? t("已建正式项目", "Project Created")
+                : t("4. 新建正式项目", "4. Create Real Project")}
+            </span>
           </button>
         </>
       )}
@@ -201,14 +214,14 @@ export function OnboardingBar({
             className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
           >
             <Trash2 className="h-3 w-3" />
-            清理演示
+            {t("清理演示", "Clear Demo")}
           </button>
         )}
         <button
           type="button"
           onClick={onDismiss}
-          title="隐藏新手引导条（随时可在设置页重新演练）"
-          aria-label="隐藏新手引导条"
+          title={t("隐藏新手引导条（随时可在设置页重新演练）", "Hide quickstart bar (reopen anytime in Settings)")}
+          aria-label={t("隐藏新手引导条", "Hide quickstart bar")}
           className="rounded-btn p-1 text-ink-3 hover:bg-sunken hover:text-ink"
         >
           <X className="h-3.5 w-3.5" />

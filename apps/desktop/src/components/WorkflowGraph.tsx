@@ -74,6 +74,7 @@ import {
   wouldCreateDependencyCycleLocal,
 } from "../utils/workflow";
 import { COLOR } from "../tokens";
+import { useI18n } from "../i18n";
 import {
   AssigneePickerPopover,
   type AssigneePickerAnchor,
@@ -139,15 +140,15 @@ function isGhostNodeData(data: unknown): data is GhostFlowNodeData {
   return Boolean(data && typeof data === "object" && (data as { isGhost?: unknown }).isGhost === true);
 }
 
-function edgeOriginLabel(origin?: EdgeOriginRecord): string | null {
+function edgeOriginLabel(origin: EdgeOriginRecord | undefined, isEn: boolean): string | null {
   if (!origin) return null;
   switch (origin.originType) {
     case "request_rule":
-      return "来自阻塞请求";
+      return isEn ? "From blocking request" : "来自阻塞请求";
     case "changeset":
-      return "来自建图提案";
+      return isEn ? "From AI proposal" : "来自建图提案";
     case "manual":
-      return "手动连线";
+      return isEn ? "Manual link" : "手动连线";
     default:
       return null;
   }
@@ -227,6 +228,7 @@ function OwnerCluster({
   onTogglePicker: (rect: DOMRect) => void;
   showAgents: boolean;
 }) {
+  const { t } = useI18n();
   const people = owners.slice(0, 3);
   const bots = showAgents ? agents.slice(0, 2) : [];
 
@@ -239,7 +241,10 @@ function OwnerCluster({
           data-assignee-trigger="true"
           aria-haspopup="dialog"
           aria-expanded={pickerOpen}
-          title={`已邀请 ${pendingOwners.map((m) => m.displayName).join("、")} 认领，点击可调整负责人`}
+          title={t(
+            `已邀请 ${pendingOwners.map((m) => m.displayName).join("、")} 认领，点击可调整负责人`,
+            `Invited ${pendingOwners.map((m) => m.displayName).join(", ")} to claim. Click to change owners`,
+          )}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePicker(e.currentTarget.getBoundingClientRect());
@@ -251,7 +256,7 @@ function OwnerCluster({
           }`}
         >
           <span className="truncate">
-            {compact ? "待认领" : `待 ${firstPending.displayName} 认领`}
+            {compact ? t("待认领", "Pending") : t(`待 ${firstPending.displayName} 认领`, `For ${firstPending.displayName}`)}
           </span>
         </button>
       );
@@ -262,7 +267,7 @@ function OwnerCluster({
         data-assignee-trigger="true"
         aria-haspopup="dialog"
         aria-expanded={pickerOpen}
-        title="点击指派负责人"
+        title={t("点击指派负责人", "Click to assign owners")}
         onClick={(e) => {
           e.stopPropagation();
           onTogglePicker(e.currentTarget.getBoundingClientRect());
@@ -274,7 +279,7 @@ function OwnerCluster({
         }`}
       >
         <UserPlus className="h-3 w-3 shrink-0" />
-        <span>{compact ? "指派" : "待指派"}</span>
+        <span>{compact ? t("指派", "Assign") : t("待指派", "Unassigned")}</span>
       </button>
     );
   }
@@ -285,7 +290,7 @@ function OwnerCluster({
       data-assignee-trigger="true"
       aria-haspopup="dialog"
       aria-expanded={pickerOpen}
-      title="点击修改负责人"
+      title={t("点击修改负责人", "Click to edit owners")}
       onClick={(e) => {
         e.stopPropagation();
         onTogglePicker(e.currentTarget.getBoundingClientRect());
@@ -339,16 +344,19 @@ const AGENT_SHORT: Record<string, string> = {
   custom: "Agent",
 };
 
-function worktreeSignal(worktree: WorktreeSnapshot): { label: string; tone: string } {
+function worktreeSignal(worktree: WorktreeSnapshot, isEn: boolean): { label: string; tone: string } {
   const pr = worktree.githubPr;
-  if (pr?.mergeable === "CONFLICTING") return { label: "有合并冲突", tone: "text-collide" };
-  if (pr?.ciStatus === "failing") return { label: "CI 失败", tone: "text-collide" };
-  if (pr?.ciStatus === "pending") return { label: "CI 运行中", tone: "text-wait" };
-  if (pr?.state === "MERGED") return { label: "已合并", tone: "text-done" };
-  if (pr?.ciStatus === "passing") return { label: "CI 通过", tone: "text-done" };
-  if (worktree.testStatus === "passing") return { label: "测试通过", tone: "text-done" };
-  if (worktree.testStatus === "failing") return { label: "测试失败", tone: "text-collide" };
-  return { label: `${worktree.changedFiles.length} 个文件`, tone: "text-ink-3" };
+  if (pr?.mergeable === "CONFLICTING") return { label: isEn ? "Merge conflict" : "有合并冲突", tone: "text-collide" };
+  if (pr?.ciStatus === "failing") return { label: isEn ? "CI failing" : "CI 失败", tone: "text-collide" };
+  if (pr?.ciStatus === "pending") return { label: isEn ? "CI running" : "CI 运行中", tone: "text-wait" };
+  if (pr?.state === "MERGED") return { label: isEn ? "Merged" : "已合并", tone: "text-done" };
+  if (pr?.ciStatus === "passing") return { label: isEn ? "CI passing" : "CI 通过", tone: "text-done" };
+  if (worktree.testStatus === "passing") return { label: isEn ? "Tests pass" : "测试通过", tone: "text-done" };
+  if (worktree.testStatus === "failing") return { label: isEn ? "Tests fail" : "测试失败", tone: "text-collide" };
+  return {
+    label: isEn ? `${worktree.changedFiles.length} files` : `${worktree.changedFiles.length} 个文件`,
+    tone: "text-ink-3",
+  };
 }
 
 function GroupMeta({
@@ -383,6 +391,7 @@ function GroupMeta({
 }
 
 function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
+  const { isEn, t, trReason } = useI18n();
   const {
     workNode,
     selected,
@@ -424,7 +433,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="target"
         position={Position.Left}
-        title="拖到这里建立先后依赖（成为后续节点）"
+        title={t("拖到这里建立先后依赖（成为后续节点）", "Drop here to add a dependency")}
         className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-rule-strong transition-transform hover:!scale-125 hover:!bg-accent"
       />
       <Handle
@@ -448,7 +457,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             {!bird && <PriorityBadge priority={workNode.priority} />}
             {reusedInPreview && (
               <span className="shrink-0 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
-                拟复用
+                {t("拟复用", "Reused")}
               </span>
             )}
           </div>
@@ -492,7 +501,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             {/* Concise status rationale / summary */}
             {(derivedState.reasons[0] || workNode.description) && (
               <div className="mt-1 line-clamp-2 text-caption text-ink-2">
-                {derivedState.reasons[0] || workNode.description}
+                {derivedState.reasons[0] ? trReason(derivedState.reasons[0]) : workNode.description}
               </div>
             )}
 
@@ -501,20 +510,24 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
               <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
-                  文件冲突 <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
+                  {t("文件冲突", "Conflict")}{" "}
+                  <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
                 </span>
               </div>
             ) : derivedState.openElicitationIds.length > 0 ? (
               <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
                 <HelpCircle className="h-3.5 w-3.5 shrink-0" />
                 {derivedState.openElicitationIds.length === 1
-                  ? "待确认负责人"
-                  : `${derivedState.openElicitationIds.length} 项分工待确认`}
+                  ? t("待确认负责人", "Owner confirmation needed")
+                  : t(
+                      `${derivedState.openElicitationIds.length} 项分工待确认`,
+                      `${derivedState.openElicitationIds.length} items need owner confirmation`,
+                    )}
               </div>
             ) : isStale ? (
               <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
-                超过 48 小时无更新
+                {t("超过 48 小时无更新", "No updates in 48h")}
               </div>
             ) : null}
 
@@ -523,9 +536,12 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
               <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-ink-3">
                 <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
                 {workNode.groupVisibility === "group_only" && (
-                  <span title="只有小组成员和管理员能看到" className="inline-flex items-center gap-1">
+                  <span
+                    title={t("只有小组成员和管理员能看到", "Visible only to group members & admins")}
+                    className="inline-flex items-center gap-1"
+                  >
                     <Lock className="h-3 w-3" />
-                    组内可见
+                    {t("组内可见", "Group only")}
                   </span>
                 )}
               </div>
@@ -536,12 +552,12 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
               <div className="mt-2 border-t border-rule/70 pt-2">
                 <div className="flex items-center justify-between text-caption text-ink-2">
                   <span className="inline-flex items-center gap-1.5">
-                    内部步骤
+                    {t("内部步骤", "Steps")}
                     <span className="inline-flex items-center gap-1">
                       {microChildren.map((mc) => (
                         <span
                           key={mc.id}
-                          title={`${mc.title}（${mc.derivedState.completionPercent}%）`}
+                          title={`${mc.title} (${mc.derivedState.completionPercent}%)`}
                           className={`h-1.5 w-1.5 rounded-full ${statusDotColor(mc.derivedState.status)}`}
                         />
                       ))}
@@ -594,11 +610,13 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                 {worktree?.githubPr && (
                   <span className="shrink-0 font-semibold">#{worktree.githubPr.number}</span>
                 )}
-                <span className="truncate">{worktree ? worktree.branch : "研发分支"}</span>
+                <span className="truncate">
+                  {worktree ? worktree.branch : t("研发分支", "Eng branch")}
+                </span>
               </span>
               {worktree ? (
-                <span className={`shrink-0 font-medium ${worktreeSignal(worktree).tone}`}>
-                  {worktreeSignal(worktree).label}
+                <span className={`shrink-0 font-medium ${worktreeSignal(worktree, isEn).tone}`}>
+                  {worktreeSignal(worktree, isEn).label}
                 </span>
               ) : (
                 <span className="shrink-0 font-mono text-ink-3">
@@ -614,7 +632,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                   {([...workNode.artifactRefs]
                     .reverse()
                     .find((a) => a.status !== "superseded") ?? workNode.artifactRefs[0])?.title ??
-                    "非研发交付"}
+                    t("非研发交付", "General deliverable")}
                 </span>
               </span>
               <span className="shrink-0 font-mono text-ink-3">
@@ -628,7 +646,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       <Handle
         type="source"
         position={Position.Right}
-        title="从这里拖到另一个节点左侧，建立先后依赖"
+        title={t("从这里拖到另一个节点左侧，建立先后依赖", "Drag to another node to link dependency")}
         className="!h-2.5 !w-2.5 !cursor-crosshair !border-[1.5px] !border-surface !bg-ink-2 transition-transform hover:!scale-125 hover:!bg-accent"
       />
       <Handle
@@ -643,6 +661,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
 }
 
 function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
+  const { t } = useI18n();
   const {
     workNode,
     isShared,
@@ -713,10 +732,10 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         {isShared ? (
           <span className="inline-flex items-center gap-1">
             <GitFork className="h-3.5 w-3.5" />
-            挂在 {parentCount} 处
+            {t(`挂在 ${parentCount} 处`, `Shared (${parentCount})`)}
           </span>
         ) : (
-          <span>子项</span>
+          <span>{t("子项", "Subtask")}</span>
         )}
         <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
         <span className="ml-auto font-mono">{derivedState.completionPercent}%</span>
@@ -740,6 +759,7 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
 }
 
 function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
+  const { t } = useI18n();
   return (
     <div
       data-testid="rossy-ghost-node"
@@ -760,11 +780,11 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
         <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
           <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
             <Sparkles className="h-3 w-3" />
-            AI 拟新建
+            {t("AI 拟新建", "AI Draft")}
           </span>
           {data.suggestedOwnerNames.length > 0 ? (
             <span className="truncate rounded-full bg-wait-soft px-2 py-0.5 font-medium text-wait">
-              待 {data.suggestedOwnerNames[0]} 认领
+              {t(`待 ${data.suggestedOwnerNames[0]} 认领`, `For ${data.suggestedOwnerNames[0]}`)}
             </span>
           ) : data.proposerLabel ? (
             <span className="truncate text-ink-3">{data.proposerLabel}</span>
@@ -774,7 +794,9 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
           {data.title}
         </div>
         {data.quote && (
-          <div className="mt-1 line-clamp-2 text-caption text-ink-3">依据：{data.quote}</div>
+          <div className="mt-1 line-clamp-2 text-caption text-ink-3">
+            {t(`依据：${data.quote}`, `Basis: ${data.quote}`)}
+          </div>
         )}
         <div className="mt-2.5 flex items-center justify-between gap-2 text-caption">
           <span className="inline-flex items-center gap-1.5">
@@ -782,7 +804,9 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
             <TrackBadge track={data.track} />
           </span>
           {data.attachedEdgeCount > 0 && (
-            <span className="text-ink-3">含 {data.attachedEdgeCount} 条连线</span>
+            <span className="text-ink-3">
+              {t(`含 ${data.attachedEdgeCount} 条连线`, `${data.attachedEdgeCount} link(s)`)}
+            </span>
           )}
         </div>
       </div>
@@ -809,7 +833,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
               ) : (
                 <Check className="h-3.5 w-3.5" />
               )}
-              <span>{data.busy ? "处理中…" : "确认新建"}</span>
+              <span>{data.busy ? t("处理中…", "Saving…") : t("确认新建", "Confirm Node")}</span>
             </button>
             <button
               type="button"
@@ -822,7 +846,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
               className="inline-flex items-center justify-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 font-medium text-ink-2 transition-colors hover:border-collide/40 hover:bg-collide-soft hover:text-collide disabled:opacity-50"
             >
               <X className="h-3.5 w-3.5" />
-              <span>忽略</span>
+              <span>{t("忽略", "Ignore")}</span>
             </button>
             <button
               type="button"
@@ -832,14 +856,16 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
                 data.onInspect();
               }}
               className="rounded-btn px-2 py-1.5 font-medium text-ink-2 transition-colors hover:bg-surface hover:text-ink disabled:opacity-50"
-              title="打开右侧面板修改标题、负责人或依赖后再确认"
+              title={t("打开右侧面板修改标题、负责人或依赖后再确认", "Open right panel to edit before confirming")}
             >
-              编辑
+              {t("编辑", "Edit")}
             </button>
           </>
         ) : (
           <div className="flex w-full items-center justify-between gap-2">
-            <span className="font-medium text-accent">待相关负责人确认</span>
+            <span className="font-medium text-accent">
+              {t("待相关负责人确认", "Awaiting owner approval")}
+            </span>
             <button
               type="button"
               onClick={(e) => {
@@ -848,7 +874,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
               }}
               className="rounded-btn border border-rule bg-surface px-2 py-1 font-medium text-ink hover:bg-sunken"
             >
-              查看详情
+              {t("查看详情", "Details")}
             </button>
           </div>
         )}
@@ -923,6 +949,7 @@ function SpatialWorkflowCanvas({
   onOpenChangeSetReview?: (changeSetId: string) => void;
   onFlagWrongEdge?: (nodeId: string, depNodeId: string) => void | Promise<void>;
 }) {
+  const { isEn, t } = useI18n();
   const reactFlow = useReactFlow();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const lastPaneClickAtRef = useRef(0);
@@ -1582,7 +1609,7 @@ function SpatialWorkflowCanvas({
         const effectiveStroke = isEdgeSelected ? COLOR.ink : stroke;
         const origin = edgeOriginMap.get(`blocks:${depId}->${wn.id}`);
         const autoOriginLabel =
-          origin && origin.originType !== "manual" ? edgeOriginLabel(origin) : null;
+          origin && origin.originType !== "manual" ? edgeOriginLabel(origin, isEn) : null;
         const showOriginLabel =
           Boolean(autoOriginLabel) &&
           (isEdgeSelected || selectedNodeId === wn.id || selectedNodeId === depId);
@@ -2313,8 +2340,14 @@ function SpatialWorkflowCanvas({
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span className="font-medium text-ink">
               {ghostNodeIds.length > 0
-                ? `画布上有 ${ghostNodeIds.length} 个 AI 待确认节点`
-                : `有 ${visiblePendingChangeSets.length} 份 AI 连线变更待确认`}
+                ? t(
+                    `画布上有 ${ghostNodeIds.length} 个 AI 待确认节点`,
+                    `${ghostNodeIds.length} AI draft node(s) awaiting confirmation`,
+                  )
+                : t(
+                    `有 ${visiblePendingChangeSets.length} 份 AI 连线变更待确认`,
+                    `${visiblePendingChangeSets.length} AI link proposal(s) awaiting review`,
+                  )}
             </span>
             <button
               type="button"
@@ -2322,7 +2355,7 @@ function SpatialWorkflowCanvas({
               className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink transition-colors hover:bg-sunken"
             >
               <Crosshair className="h-3 w-3" />
-              定位查看
+              {t("定位查看", "Locate")}
             </button>
             {totalActionableChangeSetOps > 0 && (
               <button
@@ -2337,7 +2370,7 @@ function SpatialWorkflowCanvas({
                 ) : (
                   <Check className="h-3 w-3" />
                 )}
-                全部确认
+                {t("全部确认", "Confirm All")}
               </button>
             )}
             {onOpenChangeSetReview && (
@@ -2346,7 +2379,7 @@ function SpatialWorkflowCanvas({
                 onClick={() => onOpenChangeSetReview(visiblePendingChangeSets[0]!.id)}
                 className="rounded-btn px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
               >
-                详情
+                {t("详情", "Details")}
               </button>
             )}
           </div>
@@ -2356,25 +2389,25 @@ function SpatialWorkflowCanvas({
       {selectedDepEdge && (
         <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-ink bg-surface px-3 py-1.5 text-caption shadow-pop">
           <span className="max-w-[300px] truncate text-ink">
-            先后顺序：
+            {t("先后顺序：", "Depends: ")}
             <span className="font-medium">{selectedDepEdge.sourceNode.title}</span>
             <span className="mx-1.5 text-ink-3">→</span>
             <span className="font-medium">{selectedDepEdge.targetNode.title}</span>
           </span>
-          {selectedDepEdge.origin && edgeOriginLabel(selectedDepEdge.origin) && (
+          {selectedDepEdge.origin && edgeOriginLabel(selectedDepEdge.origin, isEn) && (
             <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-2">
-              {edgeOriginLabel(selectedDepEdge.origin)}
+              {edgeOriginLabel(selectedDepEdge.origin, isEn)}
             </span>
           )}
           <button
             type="button"
             disabled={edgeBusy}
             onClick={() => void handleFlagSelectedEdge()}
-            title="标记这条硬依赖不准确，降级为软关联参考"
+            title={t("标记这条硬依赖不准确，降级为软关联参考", "Downgrade to soft reference link")}
             className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-wait hover:bg-wait-soft disabled:opacity-50"
           >
             <Flag className="h-3 w-3" />
-            这条线不对
+            {t("这条线不对", "Wrong Link")}
           </button>
           <button
             type="button"
@@ -2382,14 +2415,14 @@ function SpatialWorkflowCanvas({
             onClick={() => void handleDisconnectSelectedEdge()}
             className="rounded-btn border border-collide/40 bg-surface px-2 py-0.5 font-medium text-collide hover:bg-sunken disabled:opacity-50"
           >
-            {edgeBusy ? "正在断开…" : "断开连线"}
+            {edgeBusy ? t("正在断开…", "Removing…") : t("断开连线", "Disconnect")}
           </button>
           <button
             type="button"
             onClick={() => setSelectedEdgeId(null)}
             className="rounded-btn px-1.5 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
           >
-            取消
+            {t("取消", "Cancel")}
           </button>
         </div>
       )}
@@ -2398,7 +2431,7 @@ function SpatialWorkflowCanvas({
       {selectedRelEdge && (
         <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-ink bg-surface px-3 py-1.5 text-caption shadow-pop">
           <span className="max-w-[320px] truncate text-ink">
-            软关联参考：
+            {t("软关联参考：", "Related: ")}
             <span className="font-medium">{selectedRelEdge.sourceNode.title}</span>
             <span className="mx-1.5 text-ink-3">—</span>
             <span className="font-medium">{selectedRelEdge.targetNode.title}</span>
@@ -2409,14 +2442,14 @@ function SpatialWorkflowCanvas({
             onClick={() => void handleDisconnectSelectedRelEdge()}
             className="rounded-btn border border-collide/40 bg-surface px-2 py-0.5 font-medium text-collide hover:bg-sunken disabled:opacity-50"
           >
-            {edgeBusy ? "移除中…" : "移除关联"}
+            {edgeBusy ? t("移除中…", "Removing…") : t("移除关联", "Remove")}
           </button>
           <button
             type="button"
             onClick={() => setSelectedEdgeId(null)}
             className="rounded-btn px-1.5 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
           >
-            取消
+            {t("取消", "Cancel")}
           </button>
         </div>
       )}
@@ -2427,8 +2460,8 @@ function SpatialWorkflowCanvas({
           <button
             type="button"
             onClick={() => void reactFlow.zoomOut({ duration: 200 })}
-            title="缩小"
-            aria-label="缩小"
+            title={t("缩小", "Zoom out")}
+            aria-label={t("缩小", "Zoom out")}
             className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <Minus className="h-3.5 w-3.5" />
@@ -2439,15 +2472,19 @@ function SpatialWorkflowCanvas({
           <button
             type="button"
             onClick={() => void reactFlow.zoomIn({ duration: 200 })}
-            title="放大"
-            aria-label="放大"
+            title={t("放大", "Zoom in")}
+            aria-label={t("放大", "Zoom in")}
             className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
           <span className="mx-0.5 h-3.5 w-px bg-rule" />
           <span className="px-1.5 text-caption text-ink-3">
-            {lodMode === "bird" ? "概览" : lodMode === "closeup" ? "细节" : "标准"}
+            {lodMode === "bird"
+              ? t("概览", "Bird")
+              : lodMode === "closeup"
+                ? t("细节", "Detail")
+                : t("标准", "Standard")}
           </span>
         </div>
 
@@ -2456,11 +2493,17 @@ function SpatialWorkflowCanvas({
           onClick={onToggleExpandAllSubNodes}
           aria-pressed={expandAllSubNodes}
           className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-          title="默认只把跨人、共享、P0 或阻塞的子项画在画布上，同一个人的内部步骤收在父节点里"
+          title={t(
+            "默认只把跨人、共享、P0 或阻塞的子项画在画布上，同一个人的内部步骤收在父节点里",
+            "By default only cross-owner, shared, P0, or blocked subtasks appear on canvas",
+          )}
         >
           {expandAllSubNodes
-            ? "收起内部步骤"
-            : `显示全部子项${microSubCount > 0 ? `（还有 ${microSubCount} 个）` : ""}`}
+            ? t("收起内部步骤", "Collapse Subtasks")
+            : t(
+                `显示全部子项${microSubCount > 0 ? `（还有 ${microSubCount} 个）` : ""}`,
+                `Show All Subtasks${microSubCount > 0 ? ` (+${microSubCount})` : ""}`,
+              )}
         </button>
 
         {hasActiveFilter && onToggleUnmatchedDisplay && (
@@ -2468,9 +2511,13 @@ function SpatialWorkflowCanvas({
             type="button"
             onClick={onToggleUnmatchedDisplay}
             className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-            title="切换未命中筛选节点的显示方式：淡显可保留上下游关系，隐藏更聚焦"
+            title={t(
+              "切换未命中筛选节点的显示方式：淡显可保留上下游关系，隐藏更聚焦",
+              "Toggle unmatched nodes: Dim preserves context, Hide focuses strictly",
+            )}
           >
-            筛选外节点：{unmatchedDisplay === "dim" ? "淡显" : "隐藏"}
+            {t("筛选外节点：", "Unmatched: ")}
+            {unmatchedDisplay === "dim" ? t("淡显", "Dim") : t("隐藏", "Hide")}
           </button>
         )}
 
@@ -2479,9 +2526,9 @@ function SpatialWorkflowCanvas({
           disabled={layoutBusy}
           onClick={() => void handleAutoLayout()}
           className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-          title="按依赖关系重新排布整张图（支持撤销）"
+          title={t("按依赖关系重新排布整张图（支持撤销）", "Auto-arrange layout by dependencies (undoable)")}
         >
-          {layoutBusy ? "正在排布…" : "自动排布"}
+          {layoutBusy ? t("正在排布…", "Arranging…") : t("自动排布", "Auto Layout")}
         </button>
       </div>
 

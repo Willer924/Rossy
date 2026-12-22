@@ -1,3 +1,4 @@
+import type { RossyLocale } from "./i18nCore";
 import type { AgentInfo } from "../types";
 
 /** Window within which a genuine MCP/REST heartbeat marks a personal Agent as actively working. */
@@ -38,17 +39,23 @@ export function isAgentRecentlyActive(
   return nowMs - hbMs <= AGENT_ACTIVE_WINDOW_MS;
 }
 
-export function formatRelativeActivity(iso: string | undefined, nowMs: number): string {
-  if (!iso) return "尚未调用";
+export function formatRelativeActivity(
+  iso: string | undefined,
+  nowMs: number,
+  locale: RossyLocale = "zh",
+): string {
+  const en = locale === "en";
+  if (!iso) return en ? "never called" : "尚未调用";
   const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "尚未调用";
+  if (!Number.isFinite(ts)) return en ? "never called" : "尚未调用";
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
+  if (diffSec < 60) return en ? "just now" : "刚刚";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return en ? `${diffMin}m ago` : `${diffMin} 分钟前`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小时前`;
-  return `${Math.floor(diffHr / 24)} 天前`;
+  if (diffHr < 24) return en ? `${diffHr}h ago` : `${diffHr} 小时前`;
+  const diffDay = Math.floor(diffHr / 24);
+  return en ? `${diffDay}d ago` : `${diffDay} 天前`;
 }
 
 /**
@@ -60,7 +67,9 @@ export function selectPersonalAgentStatus(
   agents: AgentInfo[],
   currentMemberId: string,
   nowMs = Date.now(),
+  locale: RossyLocale = "zh",
 ): PersonalAgentStatus {
+  const en = locale === "en";
   const connected = agents.filter((a) => !a.revokedAt);
   const teamConnectedCount = connected.length;
   const teamActiveCount = connected.filter((a) => isAgentRecentlyActive(a, nowMs)).length;
@@ -69,14 +78,18 @@ export function selectPersonalAgentStatus(
   const myActive = myAgents.filter((a) => isAgentRecentlyActive(a, nowMs));
   const teamSuffix =
     teamConnectedCount > myAgents.length
-      ? ` · 团队共 ${teamConnectedCount} 个已接入${teamActiveCount > 0 ? `（${teamActiveCount} 个活跃）` : ""}`
+      ? en
+        ? ` · ${teamConnectedCount} team agents connected${teamActiveCount > 0 ? ` (${teamActiveCount} live)` : ""}`
+        : ` · 团队共 ${teamConnectedCount} 个已接入${teamActiveCount > 0 ? `（${teamActiveCount} 个活跃）` : ""}`
       : "";
 
   if (myAgents.length === 0) {
     return {
       state: "unconfigured",
-      label: "接入我的 Agent",
-      tooltip: `本人尚未接入个人 Agent，点击配置 MCP / Token${teamSuffix}`,
+      label: en ? "Connect My Agent" : "接入我的 Agent",
+      tooltip: en
+        ? `No personal agent connected yet. Click to set up MCP / Token.${teamSuffix}`
+        : `本人尚未接入个人 Agent，点击配置 MCP / Token${teamSuffix}`,
       myAgentCount: 0,
       myActiveCount: 0,
       teamConnectedCount,
@@ -90,8 +103,10 @@ export function selectPersonalAgentStatus(
     if (isAgentRecentlyActive(a, nowMs)) {
       return {
         state: "active",
-        label: `${kind} 活跃`,
-        tooltip: `${a.name} · 最近调用：${formatRelativeActivity(a.lastHeartbeatAt, nowMs)}${teamSuffix}`,
+        label: en ? `${kind} Live` : `${kind} 活跃`,
+        tooltip: en
+          ? `${a.name} · Last call: ${formatRelativeActivity(a.lastHeartbeatAt, nowMs, locale)}${teamSuffix}`
+          : `${a.name} · 最近调用：${formatRelativeActivity(a.lastHeartbeatAt, nowMs, locale)}${teamSuffix}`,
         myAgentCount: 1,
         myActiveCount: 1,
         teamConnectedCount,
@@ -101,10 +116,20 @@ export function selectPersonalAgentStatus(
     const hasEverCalled = Boolean(a.lastHeartbeatAt);
     return {
       state: "standby",
-      label: hasEverCalled ? `${kind} 待命` : `${kind} 待接入`,
+      label: hasEverCalled
+        ? en
+          ? `${kind} Standby`
+          : `${kind} 待命`
+        : en
+          ? `${kind} Pending`
+          : `${kind} 待接入`,
       tooltip: hasEverCalled
-        ? `${a.name} · 已接入待命（最近调用：${formatRelativeActivity(a.lastHeartbeatAt, nowMs)}）${teamSuffix}`
-        : `${a.name} · Token 已生成，尚未收到首次 MCP 调用，点击查看接入配置${teamSuffix}`,
+        ? en
+          ? `${a.name} · Standby (last call: ${formatRelativeActivity(a.lastHeartbeatAt, nowMs, locale)})${teamSuffix}`
+          : `${a.name} · 已接入待命（最近调用：${formatRelativeActivity(a.lastHeartbeatAt, nowMs, locale)}）${teamSuffix}`
+        : en
+          ? `${a.name} · Token issued, waiting for first MCP call. Click for setup.${teamSuffix}`
+          : `${a.name} · Token 已生成，尚未收到首次 MCP 调用，点击查看接入配置${teamSuffix}`,
       myAgentCount: 1,
       myActiveCount: 0,
       teamConnectedCount,
@@ -116,10 +141,16 @@ export function selectPersonalAgentStatus(
     .map((a) => {
       const k = AGENT_KIND_LABEL[a.kind] ?? a.kind;
       const st = isAgentRecentlyActive(a, nowMs)
-        ? "活跃"
+        ? en
+          ? "live"
+          : "活跃"
         : a.lastHeartbeatAt
-          ? "待命"
-          : "待接入";
+          ? en
+            ? "standby"
+            : "待命"
+          : en
+            ? "pending"
+            : "待接入";
       return `${k} ${st}`;
     })
     .join(" / ");
@@ -127,7 +158,9 @@ export function selectPersonalAgentStatus(
   if (myActive.length > 0) {
     return {
       state: "active",
-      label: `我的 Agent · ${myActive.length}/${myAgents.length} 活跃`,
+      label: en
+        ? `My Agents · ${myActive.length}/${myAgents.length} Live`
+        : `我的 Agent · ${myActive.length}/${myAgents.length} 活跃`,
       tooltip: `${detail}${teamSuffix}`,
       myAgentCount: myAgents.length,
       myActiveCount: myActive.length,
@@ -138,7 +171,9 @@ export function selectPersonalAgentStatus(
 
   return {
     state: "standby",
-    label: `我的 Agent · ${myAgents.length} 待命`,
+    label: en
+      ? `My Agents · ${myAgents.length} Standby`
+      : `我的 Agent · ${myAgents.length} 待命`,
     tooltip: `${detail}${teamSuffix}`,
     myAgentCount: myAgents.length,
     myActiveCount: 0,

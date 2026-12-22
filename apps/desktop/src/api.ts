@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
+import { getCurrentLocale } from "./i18n";
 import type {
   AgentDispatchItem,
   AgentExecutionMode,
@@ -204,11 +205,12 @@ export const rossyApi = {
       verificationCode?: string;
       turnstileToken?: string;
       honeypot?: string;
+      locale?: "zh" | "en";
     },
   ) =>
     apiJson<{ user: AuthenticatedUser; sessionToken: string; project: Project }>(
       "/api/v1/auth/register",
-      { method: "POST", body: JSON.stringify(input) },
+      { method: "POST", body: JSON.stringify({ locale: getCurrentLocale(), ...input }) },
       undefined,
       { baseUrl, skipAuth: true },
     ),
@@ -221,6 +223,7 @@ export const rossyApi = {
       turnstileToken?: string;
       challengeProof?: AuthChallengeProof;
       honeypot?: string;
+      locale?: "zh" | "en";
     },
   ) =>
     apiJson<{
@@ -230,7 +233,29 @@ export const rossyApi = {
       message: string;
     }>(
       "/api/v1/auth/send-code",
-      { method: "POST", body: JSON.stringify(input) },
+      { method: "POST", body: JSON.stringify({ locale: getCurrentLocale(), ...input }) },
+      undefined,
+      { baseUrl, skipAuth: true },
+    ),
+
+  getGithubOAuthStartUrl: (
+    baseUrl: string,
+    opts?: { inviteCode?: string; locale?: "zh" | "en"; returnOrigin?: string },
+  ) => {
+    const cleanBase = baseUrl.replace(/\/$/, "");
+    const params = new URLSearchParams();
+    params.set("locale", opts?.locale ?? getCurrentLocale());
+    if (opts?.inviteCode?.trim()) params.set("inviteCode", opts.inviteCode.trim());
+    const returnOrigin =
+      opts?.returnOrigin ?? (typeof window !== "undefined" ? window.location.origin : "");
+    if (returnOrigin) params.set("returnOrigin", returnOrigin);
+    return `${cleanBase}/api/v1/auth/github/start?${params.toString()}`;
+  },
+
+  exchangeGithubOAuthCode: (baseUrl: string, code: string) =>
+    apiJson<{ user: AuthenticatedUser; sessionToken: string; isNewUser?: boolean }>(
+      "/api/v1/auth/github/exchange",
+      { method: "POST", body: JSON.stringify({ code }) },
       undefined,
       { baseUrl, skipAuth: true },
     ),
@@ -1164,10 +1189,10 @@ export const rossyApi = {
     ),
 
   // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----
-  simulateTeammateHandoff: (projectId: string) =>
+  simulateTeammateHandoff: (projectId: string, locale?: "zh" | "en") =>
     apiJson<SimulateHandoffResult>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/simulate-handoff`,
-      { method: "POST", body: JSON.stringify({}) },
+      { method: "POST", body: JSON.stringify({ locale: locale ?? getCurrentLocale() }) },
     ),
 
   clearSimulatedTeammateHandoff: (projectId: string) =>

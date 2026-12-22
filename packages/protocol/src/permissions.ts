@@ -94,6 +94,9 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/auth/status" ||
     path === "/api/v1/auth/challenge" ||
     path === "/api/v1/auth/invite-preview" ||
+    path === "/api/v1/auth/github/start" ||
+    path === "/api/v1/auth/github/callback" ||
+    path === "/api/v1/auth/github/exchange" ||
     path === "/api/v1/skills/rossy-collab" ||
     path === "/api/v1/plugins/rossy-mcp.mjs" ||
     path === "/api/v1/plugins/rossy-hook.mjs" ||
@@ -105,6 +108,7 @@ export function requiredScopeForRestRoute(
 
   // Identity, governance and owner-only decisions are reserved for humans.
   if (
+    path === "/api/v1/admin/metrics" ||
     path.startsWith("/api/v1/agents") ||
     path.startsWith("/api/v1/workspace") ||
     path === "/api/v1/members" ||

@@ -1,11 +1,21 @@
 export type EmailVerificationPurpose = "register" | "reset_password";
 
+export type RossyLocale = "zh" | "en";
+
+export function normalizeLocale(raw?: unknown): RossyLocale {
+  if (typeof raw === "string" && raw.trim().toLowerCase().startsWith("en")) {
+    return "en";
+  }
+  return "zh";
+}
+
 export interface EmailVerificationPayload {
   to: string;
   code: string;
   purpose: EmailVerificationPurpose;
   expiresInMinutes: number;
   publicUrl?: string;
+  locale?: RossyLocale;
 }
 
 export interface EmailSendResult {
@@ -36,6 +46,46 @@ export function buildVerificationEmailContent(input: EmailVerificationPayload): 
   text: string;
 } {
   const isReset = input.purpose === "reset_password";
+  const locale = normalizeLocale(input.locale);
+  const safeSite = escapeHtml((input.publicUrl || "https://getrossy.me").replace(/\/$/, ""));
+  const safeCode = escapeHtml(input.code);
+
+  if (locale === "en") {
+    const actionTitle = isReset
+      ? "Reset your Rossy password"
+      : "Verify your email & open your Rossy workspace";
+    const actionDesc = isReset
+      ? "You requested a password reset for your Rossy account. Enter this 6-digit verification code to continue:"
+      : "Welcome to Rossy! Enter this 6-digit verification code to verify your email address:";
+    const subject = isReset
+      ? `[Rossy] Password reset code: ${input.code}`
+      : `[Rossy] Verification code: ${input.code}`;
+
+    const html = `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#f7f5f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1816;">
+    <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e7e2d9;border-radius:12px;padding:28px 28px 24px;">
+      <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1a1816;margin-bottom:16px;">Rossy</div>
+      <h1 style="margin:0 0 10px;font-size:19px;font-weight:600;color:#1a1816;">${escapeHtml(actionTitle)}</h1>
+      <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#57524b;">${escapeHtml(actionDesc)}</p>
+      <div style="margin:0 0 20px;padding:16px 20px;background:#f7f5f0;border:1px dashed #d5cdc0;border-radius:10px;text-align:center;">
+        <span style="font-family:'SFMono-Regular',Consolas,Menlo,monospace;font-size:30px;font-weight:700;letter-spacing:0.24em;color:#1a1816;">${safeCode}</span>
+      </div>
+      <p style="margin:0 0 16px;font-size:13px;line-height:1.6;color:#6e6860;">
+        This code expires in <strong>${input.expiresInMinutes} minutes</strong> and can only be used once. If you didn't request this, you can safely ignore this email.
+      </p>
+      <div style="padding-top:14px;border-top:1px solid #eee9e1;font-size:12px;color:#8e877e;">
+        Rossy · Multiplayer &amp; Personal Agent Workflow Canvas · <a href="${safeSite}" style="color:#6e6860;text-decoration:none;">${safeSite}</a>
+      </div>
+    </div>
+  </body>
+</html>`;
+
+    const text = `${actionTitle}\n\n${actionDesc}\n\nVerification code: ${input.code}\n\nValid for ${input.expiresInMinutes} minutes (single use). If you didn't request this, you can safely ignore this email.\n${input.publicUrl || "https://getrossy.me"}`;
+
+    return { subject, html, text };
+  }
+
   const actionTitle = isReset ? "重置你的 Rossy 登录密码" : "验证你的邮箱并开启 Rossy 空间";
   const actionDesc = isReset
     ? "你正在申请重置 Rossy 账号密码，请在页面中输入以下 6 位验证码："
@@ -43,8 +93,6 @@ export function buildVerificationEmailContent(input: EmailVerificationPayload): 
   const subject = isReset
     ? `【Rossy】重置密码验证码：${input.code}`
     : `【Rossy】注册验证码：${input.code}`;
-  const safeSite = escapeHtml((input.publicUrl || "https://getrossy.me").replace(/\/$/, ""));
-  const safeCode = escapeHtml(input.code);
 
   const html = `<!doctype html>
 <html lang="zh-CN">

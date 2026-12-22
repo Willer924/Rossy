@@ -64,6 +64,7 @@ export interface AuthStatusResponse {
   passwordResetEnabled?: boolean;
   turnstileSiteKey?: string;
   antiAbuseChallengeRequired?: boolean;
+  githubOAuthEnabled?: boolean;
   workspace: Workspace | null;
   demoAccounts?: Array<{
     memberId: string;

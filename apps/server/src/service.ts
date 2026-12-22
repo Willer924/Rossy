@@ -119,14 +119,23 @@ import {
 } from "./auth.ts";
 import {
   createTurnstileVerifier,
+  normalizeLocale,
   ResendEmailSender,
   type EmailSender,
   type EmailVerificationPurpose,
+  type RossyLocale,
   type TurnstileVerifier,
 } from "./email.ts";
+import {
+  GitHubHttpOAuthClient,
+  GitHubOAuthSessionManager,
+  type GitHubOAuthClient,
+  type GitHubOAuthStatePayload,
+} from "./githubOAuth.ts";
 import { DEMO_DEFAULT_PASSWORD } from "./seed.ts";
 import type { RealtimeHub } from "./realtime.ts";
 import type {
+  AdminFunnelMetricsSnapshot,
   RossyStore,
   StoredAgentIdentity,
   StoredProjectChatBot,
@@ -261,6 +270,16 @@ export class RossyService {
   readonly maxProjectsPerWorkspace: number;
   readonly maxNodesPerProject: number;
   readonly maxUploadBytesPerWorkspace: number;
+  private readonly githubOAuth: GitHubOAuthClient;
+  private readonly githubOAuthSessions: GitHubOAuthSessionManager;
+  readonly resendDailyLimit: number;
+  readonly resendAlertThreshold: number;
+  private readonly adminAlertWebhookUrl?: string;
+  private readonly adminAlertWebhookSender?: (
+    url: string,
+    payload: Record<string, unknown>,
+  ) => Promise<void>;
+  private lastQuotaAlertUtcDate?: string;
 
   constructor(
     store: RossyStore,
@@ -272,6 +291,11 @@ export class RossyService {
       publicSignupEnabled?: boolean;
       emailVerificationEnabled?: boolean;
       emailSender?: EmailSender;
+      githubOAuthClient?: GitHubOAuthClient;
+      resendDailyLimit?: number;
+      resendAlertThreshold?: number;
+      adminAlertWebhookUrl?: string;
+      adminAlertWebhookSender?: (url: string, payload: Record<string, unknown>) => Promise<void>;
       turnstileSiteKey?: string;
       turnstileSecretKey?: string;
       turnstileVerifier?: TurnstileVerifier;
@@ -351,6 +375,23 @@ export class RossyService {
         "ROSSY_MAX_UPLOAD_BYTES_PER_WORKSPACE",
         this.publicSignupEnabled ? 50 * 1024 * 1024 : 500 * 1024 * 1024,
       );
+    this.githubOAuth = options.githubOAuthClient ?? new GitHubHttpOAuthClient();
+    this.githubOAuthSessions = new GitHubOAuthSessionManager(this.challengeSecret);
+    this.resendDailyLimit =
+      options.resendDailyLimit ?? envNum("ROSSY_RESEND_DAILY_LIMIT", 100);
+    this.resendAlertThreshold =
+      options.resendAlertThreshold ?? envNum("ROSSY_RESEND_ALERT_THRESHOLD", 80);
+    const alertWebhookRaw = (
+      options.adminAlertWebhookUrl ??
+      process.env.ROSSY_ADMIN_ALERT_WEBHOOK_URL ??
+      ""
+    ).trim();
+    if (alertWebhookRaw) {
+      this.adminAlertWebhookUrl = alertWebhookRaw;
+    }
+    if (options.adminAlertWebhookSender) {
+      this.adminAlertWebhookSender = options.adminAlertWebhookSender;
+    }
     this.sweepStaleChangeSets();
     this.staleTimer = setInterval(() => this.sweepStaleChangeSets(), 6 * 60 * 60 * 1000);
     this.staleTimer.unref?.();
@@ -6007,6 +6048,7 @@ export class RossyService {
     publicSignupEnabled: boolean;
     emailVerificationRequired: boolean;
     passwordResetEnabled: boolean;
+    githubOAuthEnabled: boolean;
     turnstileSiteKey?: string;
     antiAbuseChallengeRequired: boolean;
     workspace: Workspace | null;
@@ -6031,6 +6073,7 @@ export class RossyService {
       emailVerificationRequired:
         this.publicSignupEnabled && this.emailVerificationEnabled && emailConfigured,
       passwordResetEnabled: emailConfigured,
+      githubOAuthEnabled: this.githubOAuth.isConfigured(),
       ...(this.turnstileRequired && this.turnstileSiteKey
         ? { turnstileSiteKey: this.turnstileSiteKey }
         : {}),
@@ -6051,6 +6094,295 @@ export class RossyService {
           }
         : {}),
     };
+  }
+
+  isGitHubOAuthEnabled(): boolean {
+    return this.githubOAuth.isConfigured();
+  }
+
+  resolveGitHubCallbackUrl(requestOrigin?: string): string {
+    const explicit = this.githubOAuth.getConfiguredCallbackUrl?.();
+    if (explicit) return explicit;
+    const base = this.resolvePublicBaseUrl(requestOrigin) || "http://127.0.0.1:4310";
+    return `${base.replace(/\/+$/, "")}/api/v1/auth/github/callback`;
+  }
+
+  getAllowedReturnOrigins(requestOrigin?: string): string[] {
+    const out: string[] = [];
+    for (const candidate of [process.env.ROSSY_PUBLIC_URL, requestOrigin, this.publicBaseUrlHint]) {
+      if (!candidate) continue;
+      try {
+        const u = new URL(candidate.trim());
+        if ((u.protocol === "http:" || u.protocol === "https:") && !out.includes(u.origin)) {
+          out.push(u.origin);
+        }
+      } catch {
+        // ignore invalid origin
+      }
+    }
+    return out;
+  }
+
+  startGitHubOAuth(input: {
+    inviteCode?: string;
+    locale?: string;
+    returnOrigin: string;
+    redirectUri: string;
+  }): { authorizeUrl: string; state: string } {
+    if (!this.githubOAuth.isConfigured()) {
+      throw this.httpError("GitHub OAuth is not configured on this server", 503);
+    }
+    const state = this.githubOAuthSessions.createState({
+      ...(input.inviteCode?.trim() ? { inviteCode: input.inviteCode.trim() } : {}),
+      locale: normalizeLocale(input.locale),
+      returnOrigin: input.returnOrigin,
+      redirectUri: input.redirectUri,
+    });
+    const authorizeUrl = this.githubOAuth.buildAuthorizeUrl(state, input.redirectUri);
+    return { authorizeUrl, state };
+  }
+
+  verifyGitHubOAuthState(
+    rawState: string | null | undefined,
+  ): { ok: true; payload: GitHubOAuthStatePayload } | { ok: false; reason: string } {
+    return this.githubOAuthSessions.verifyAndConsumeState(rawState);
+  }
+
+  async loginOrRegisterWithGithub(input: {
+    githubId: string;
+    login: string;
+    name: string;
+    email: string;
+    emailVerified?: boolean;
+    inviteCode?: string;
+    locale?: RossyLocale | string;
+    deviceLabel?: string;
+    remoteIp?: string;
+  }): Promise<{
+    user: AuthenticatedUser;
+    sessionToken: string;
+    isNewUser: boolean;
+    project?: Project;
+  }> {
+    const githubId = input.githubId.trim();
+    const githubLogin = input.login.trim().replace(/^@/, "");
+    const locale = normalizeLocale(input.locale);
+    if (!githubId) {
+      throw this.httpError("Invalid GitHub user profile: missing id", 400);
+    }
+    const rawEmail = normalizeEmail(input.email || "");
+    const email = rawEmail && rawEmail.includes("@")
+      ? rawEmail
+      : `${githubId}+${githubLogin || "github"}@users.noreply.github.com`.toLowerCase();
+    const emailVerified = Boolean(input.emailVerified && rawEmail && rawEmail.includes("@"));
+    const displayName = (input.name.trim() || githubLogin || `github-${githubId}`).slice(0, 48);
+    const deviceLabel = input.deviceLabel ?? "GitHub OAuth";
+
+    // 1) Lookup by githubId -> login existing user
+    const existingByGithub = this.store.getUserAccountByGithubId(githubId);
+    if (existingByGithub) {
+      if (githubLogin && existingByGithub.githubLogin !== githubLogin) {
+        this.store.linkGithubToUserAccount(existingByGithub.memberId, githubId, githubLogin);
+      }
+      const issued = this.issueUserSession(
+        existingByGithub.memberId,
+        existingByGithub.workspaceId,
+        deviceLabel,
+      );
+      return { ...issued, isNewUser: false };
+    }
+
+    // 2) Else lookup by verified email -> link githubId + githubLogin to existing account & member
+    if (emailVerified) {
+      const existingByEmail = this.store.getUserAccountByEmail(email);
+      if (existingByEmail) {
+        this.store.linkGithubToUserAccount(existingByEmail.memberId, githubId, githubLogin);
+        this.realtime.broadcast({
+          event: "snapshot.changed",
+          workspaceId: existingByEmail.workspaceId,
+          data: { reason: "member.updated", memberId: existingByEmail.memberId },
+        });
+        const issued = this.issueUserSession(
+          existingByEmail.memberId,
+          existingByEmail.workspaceId,
+          deviceLabel,
+        );
+        return { ...issued, isNewUser: false };
+      }
+    }
+
+    const precomputedPasswordHash = await this.hashPasswordAsyncOr400(
+      randomBytes(32).toString("hex"),
+    );
+
+    // 3) Else if inviteCode -> join existing workspace + link githubId & githubLogin
+    const inviteCode = input.inviteCode?.trim();
+    if (inviteCode) {
+      const joined = this.joinWithInvite({
+        inviteCode,
+        email,
+        password: "",
+        displayName,
+        deviceLabel,
+        locale,
+        githubId,
+        githubLogin,
+        precomputedPasswordHash,
+      });
+      return { ...joined, isNewUser: true };
+    }
+
+    // 4) Else -> register new public workspace (no email OTP required; respects publicSignupEnabled & cap)
+    const created = this.registerPublicWorkspace({
+      displayName,
+      email,
+      password: "",
+      deviceLabel,
+      locale,
+      githubId,
+      githubLogin,
+      skipEmailVerification: true,
+      precomputedPasswordHash,
+    });
+    return { ...created, isNewUser: true };
+  }
+
+  async completeGitHubOAuthCallback(input: {
+    code: string;
+    statePayload: GitHubOAuthStatePayload;
+    remoteIp?: string;
+  }): Promise<{ exchangeCode: string; isNewUser: boolean }> {
+    if (!this.githubOAuth.isConfigured()) {
+      throw this.httpError("GitHub OAuth is not configured on this server", 503);
+    }
+    const profile = await this.githubOAuth.exchangeCodeForProfile(
+      input.code,
+      input.statePayload.redirectUri,
+    );
+    const result = await this.loginOrRegisterWithGithub({
+      githubId: profile.githubId,
+      login: profile.login,
+      name: profile.name,
+      email: profile.email,
+      emailVerified: profile.emailVerified,
+      ...(input.statePayload.inviteCode ? { inviteCode: input.statePayload.inviteCode } : {}),
+      locale: input.statePayload.locale,
+      ...(input.remoteIp ? { remoteIp: input.remoteIp } : {}),
+    });
+    const exchangeCode = this.githubOAuthSessions.createExchangeCode({
+      sessionToken: result.sessionToken,
+      user: result.user,
+      isNewUser: result.isNewUser,
+      ...(result.project ? { project: result.project } : {}),
+    });
+    return { exchangeCode, isNewUser: result.isNewUser };
+  }
+
+  exchangeGitHubAuthCode(code: string): {
+    sessionToken: string;
+    user: AuthenticatedUser;
+    isNewUser: boolean;
+    project?: Project;
+  } {
+    const consumed = this.githubOAuthSessions.consumeExchangeCode(code);
+    if (!consumed) {
+      throw this.httpError("Invalid, expired, or already used GitHub auth exchange code", 400);
+    }
+    return {
+      sessionToken: consumed.sessionToken,
+      user: consumed.user,
+      isNewUser: consumed.isNewUser,
+      ...(consumed.project ? { project: consumed.project } : {}),
+    };
+  }
+
+  getAdminMetrics(nowIso = new Date().toISOString()): AdminFunnelMetricsSnapshot & {
+    generatedAt: string;
+    emailQuota: {
+      sentTodayUtc: number;
+      dailyLimit: number;
+      alertThreshold: number;
+      utilizationPercent: number;
+      alertTriggeredToday: boolean;
+      sentLast7d: number;
+    };
+  } {
+    const snapshot = this.store.getAdminFunnelMetrics(nowIso);
+    const utcDate = nowIso.slice(0, 10);
+    const utcDayStart = `${utcDate}T00:00:00.000Z`;
+    const since7d = new Date(Date.parse(nowIso) - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const sentTodayUtc = this.store.countEmailsSentSince(utcDayStart);
+    const sentLast7d = this.store.countEmailsSentSince(since7d);
+    const utilizationPercent =
+      this.resendDailyLimit > 0
+        ? Math.round((sentTodayUtc / this.resendDailyLimit) * 1000) / 10
+        : 0;
+    const alertTriggeredToday =
+      this.lastQuotaAlertUtcDate === utcDate || sentTodayUtc >= this.resendAlertThreshold;
+    return {
+      generatedAt: nowIso,
+      ...snapshot,
+      emailQuota: {
+        sentTodayUtc,
+        dailyLimit: this.resendDailyLimit,
+        alertThreshold: this.resendAlertThreshold,
+        utilizationPercent,
+        alertTriggeredToday,
+        sentLast7d,
+      },
+    };
+  }
+
+  private checkAndFireEmailQuotaAlert(nowIso: string): void {
+    const utcDate = nowIso.slice(0, 10);
+    if (this.lastQuotaAlertUtcDate === utcDate) return;
+    const utcDayStart = `${utcDate}T00:00:00.000Z`;
+    const sentTodayUtc = this.store.countEmailsSentSince(utcDayStart);
+    if (sentTodayUtc < this.resendAlertThreshold) return;
+
+    this.lastQuotaAlertUtcDate = utcDate;
+    const utilizationPercent =
+      this.resendDailyLimit > 0
+        ? Math.round((sentTodayUtc / this.resendDailyLimit) * 1000) / 10
+        : 0;
+    const alertText = `[Rossy Quota Alert] Daily email sends reached ${sentTodayUtc}/${this.resendDailyLimit} (${utilizationPercent}%, threshold ${this.resendAlertThreshold}) on ${utcDate} UTC.`;
+    console.warn(alertText);
+
+    if (!this.adminAlertWebhookUrl) return;
+    const webhookUrl = this.adminAlertWebhookUrl;
+    const payload: Record<string, unknown> = {
+      msg_type: "text",
+      text: alertText,
+      content: { text: alertText },
+      event: "rossy.email_quota_alert",
+      meta: {
+        utcDate,
+        sentTodayUtc,
+        dailyLimit: this.resendDailyLimit,
+        alertThreshold: this.resendAlertThreshold,
+        utilizationPercent,
+      },
+    };
+
+    const dispatch = async () => {
+      try {
+        if (this.adminAlertWebhookSender) {
+          await this.adminAlertWebhookSender(webhookUrl, payload);
+          return;
+        }
+        await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(5_000),
+        });
+      } catch (err) {
+        console.warn(
+          `[Rossy Quota Alert] Failed to notify admin webhook: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    };
+    void dispatch();
   }
 
   private issueUserSession(
@@ -6211,10 +6543,10 @@ export class RossyService {
    * Atomically creates an isolated Workspace, an admin Member + UserAccount, an initial project
    * with an optional 3-node dual-track starter workflow, and issues a live session token.
    */
-  private deriveDefaultDisplayName(email: string): string {
+  private deriveDefaultDisplayName(email: string, locale: RossyLocale = "zh"): string {
     const local = normalizeEmail(email).split("@")[0] ?? "";
     const cleaned = local.replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "").slice(0, 24);
-    return cleaned || "新成员";
+    return cleaned || (locale === "en" ? "Member" : "新成员");
   }
 
   registerPublicWorkspace(input: {
@@ -6229,6 +6561,10 @@ export class RossyService {
     verificationCode?: string;
     verifiedCodeId?: string;
     precomputedPasswordHash?: string;
+    locale?: RossyLocale | string;
+    githubId?: string;
+    githubLogin?: string;
+    skipEmailVerification?: boolean;
   }): { user: AuthenticatedUser; sessionToken: string; project: Project } {
     if (!this.publicSignupEnabled) {
       throw this.httpError(
@@ -6242,22 +6578,34 @@ export class RossyService {
         503,
       );
     }
+    const locale = normalizeLocale(input.locale);
     const email = normalizeEmail(input.email);
     if (!email || !email.includes("@")) {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
-    const displayName = (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email);
+    const displayName =
+      (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email, locale);
     if (displayName.length > 48) {
       throw this.httpError("昵称长度不能超过 48 个字符", 400);
     }
-    const workspaceName = (input.workspaceName ?? "").trim() || `${displayName} 的空间`;
+    const defaultWorkspaceName =
+      locale === "en" ? `${displayName}'s Workspace` : `${displayName} 的空间`;
+    const workspaceName = (input.workspaceName ?? "").trim() || defaultWorkspaceName;
     if (workspaceName.length > 64) {
       throw this.httpError("工作空间名称不能超过 64 个字符", 400);
     }
     if (this.store.getUserAccountByEmail(email)) {
       throw this.httpError("该邮箱已注册，请直接登录", 409);
     }
-    const requiresOtp = this.emailVerificationEnabled && this.emailSender.isConfigured();
+    const cleanGithubId = input.githubId?.trim() || undefined;
+    const cleanGithubLogin = input.githubLogin?.trim().replace(/^@/, "") || undefined;
+    if (cleanGithubId && this.store.getUserAccountByGithubId(cleanGithubId)) {
+      throw this.httpError("This GitHub account is already registered", 409);
+    }
+    const requiresOtp =
+      !input.skipEmailVerification &&
+      this.emailVerificationEnabled &&
+      this.emailSender.isConfigured();
     const codeIdToConsume =
       input.verifiedCodeId ??
       (requiresOtp ? this.verifyEmailCodeOutsideTx(email, "register", input.verificationCode) : undefined);
@@ -6275,6 +6623,9 @@ export class RossyService {
       }
       if (this.store.getUserAccountByEmail(email)) {
         throw this.httpError("该邮箱已注册，请直接登录", 409);
+      }
+      if (cleanGithubId && this.store.getUserAccountByGithubId(cleanGithubId)) {
+        throw this.httpError("This GitHub account is already registered", 409);
       }
       if (codeIdToConsume) {
         const consumed = this.store.consumeEmailVerificationCode(codeIdToConsume, 5, now);
@@ -6308,12 +6659,14 @@ export class RossyService {
         displayName,
         email,
         workspaceRole: "admin",
+        ...(cleanGithubLogin ? { githubLogin: cleanGithubLogin } : {}),
         defaultAutonomy: "L3_AUTONOMOUS",
         manifest: {
           roles: ["admin"],
           keywords: [displayName],
           ownedPaths: [],
-          summary: "工作空间创建者与项目管理员",
+          summary:
+            locale === "en" ? "Workspace creator & project admin" : "工作空间创建者与项目管理员",
         },
         createdAt: now,
       };
@@ -6324,14 +6677,21 @@ export class RossyService {
         passwordHash,
         workspaceId: wsId,
         workspaceRole: "admin",
+        ...(cleanGithubId ? { githubId: cleanGithubId } : {}),
+        ...(cleanGithubLogin ? { githubLogin: cleanGithubLogin } : {}),
         createdAt: now,
         updatedAt: now,
       });
 
       const project = this.createProject({
         workspaceId: wsId,
-        name: input.initialProjectName?.trim() || "快速上手项目",
-        description: "双轨协作与 Agent 实时同步入门模板，可自由修改或删除",
+        name:
+          input.initialProjectName?.trim() ||
+          (locale === "en" ? "Quickstart Project" : "快速上手项目"),
+        description:
+          locale === "en"
+            ? "Dual-track collaboration & real-time AI agent sync template — feel free to edit or delete."
+            : "双轨协作与 Agent 实时同步入门模板，可自由修改或删除",
         defaultTrack: "engineering",
         creatorMemberId: memberId,
         adminMemberIds: [memberId],
@@ -6339,38 +6699,76 @@ export class RossyService {
       });
 
       if (input.seedStarterNodes !== false) {
-        const n1 = this.createNode({
-          projectId: project.id,
-          title: "对齐需求与里程碑",
-          description: "在非研发轨道沉淀背景文档与验收标准；可直接点击节点右侧回复或附带文档链接。",
-          track: "general",
-          priority: "P1",
-          ownerMemberIds: [memberId],
-          posX: 80,
-          posY: 160,
-        });
-        const n2 = this.createNode({
-          projectId: project.id,
-          title: "接入个人 Agent 并推进开发",
-          description: "打开左下角 接入我的 Agent，生成个人 MCP 令牌后即可在 Codex / Antigravity / Claude Code 中同步进度。",
-          track: "engineering",
-          priority: "P1",
-          dependsOn: [n1.id],
-          ownerMemberIds: [memberId],
-          posX: 460,
-          posY: 100,
-        });
-        this.createNode({
-          projectId: project.id,
-          title: "邀请队友并上线验收",
-          description: "打开左栏 成员与权限 生成邀请链接发给队友，体验多人与多异构 Agent 协同。",
-          track: "general",
-          priority: "P2",
-          dependsOn: [n2.id],
-          ownerMemberIds: [memberId],
-          posX: 840,
-          posY: 160,
-        });
+        if (locale === "en") {
+          const n1 = this.createNode({
+            projectId: project.id,
+            title: "Connect Your Personal AI",
+            description:
+              "Open Connect My Agent in the sidebar to install the MCP + zero-copy Hook plugin for Antigravity, Codex, WorkBuddy, or Claude Code in 30 seconds.",
+            track: "engineering",
+            priority: "P1",
+            ownerMemberIds: [memberId],
+            posX: 80,
+            posY: 160,
+          });
+          const n2 = this.createNode({
+            projectId: project.id,
+            title: "Try Zero-Copy Handoff",
+            description:
+              "Run the 30-second simulated teammate handoff drill to approve a spec delivery and accept a ghost canvas node with zero copy-paste.",
+            track: "engineering",
+            priority: "P1",
+            dependsOn: [n1.id],
+            ownerMemberIds: [memberId],
+            posX: 460,
+            posY: 100,
+          });
+          this.createNode({
+            projectId: project.id,
+            title: "Invite Your First Teammate",
+            description:
+              "Open Members & Access to generate an invite link for a teammate and collaborate across heterogeneous AI agents in real time.",
+            track: "general",
+            priority: "P2",
+            dependsOn: [n2.id],
+            ownerMemberIds: [memberId],
+            posX: 840,
+            posY: 160,
+          });
+        } else {
+          const n1 = this.createNode({
+            projectId: project.id,
+            title: "对齐需求与里程碑",
+            description: "在非研发轨道沉淀背景文档与验收标准；可直接点击节点右侧回复或附带文档链接。",
+            track: "general",
+            priority: "P1",
+            ownerMemberIds: [memberId],
+            posX: 80,
+            posY: 160,
+          });
+          const n2 = this.createNode({
+            projectId: project.id,
+            title: "接入个人 Agent 并推进开发",
+            description: "打开左下角 接入我的 Agent，生成个人 MCP 令牌后即可在 Codex / Antigravity / Claude Code 中同步进度。",
+            track: "engineering",
+            priority: "P1",
+            dependsOn: [n1.id],
+            ownerMemberIds: [memberId],
+            posX: 460,
+            posY: 100,
+          });
+          this.createNode({
+            projectId: project.id,
+            title: "邀请队友并上线验收",
+            description: "打开左栏 成员与权限 生成邀请链接发给队友，体验多人与多异构 Agent 协同。",
+            track: "general",
+            priority: "P2",
+            dependsOn: [n2.id],
+            ownerMemberIds: [memberId],
+            posX: 840,
+            posY: 160,
+          });
+        }
       }
 
       const issued = this.issueUserSession(memberId, wsId, input.deviceLabel);
@@ -6439,6 +6837,7 @@ export class RossyService {
     turnstileToken?: string;
     honeypot?: string;
     remoteIp?: string;
+    locale?: RossyLocale | string;
   }): Promise<{ user: AuthenticatedUser; sessionToken: string; project: Project }> {
     if (input.honeypot && input.honeypot.trim().length > 0) {
       throw this.httpError("请求校验未通过，请刷新页面重试", 400);
@@ -6455,15 +6854,19 @@ export class RossyService {
         503,
       );
     }
+    const locale = normalizeLocale(input.locale);
     const email = normalizeEmail(input.email);
     if (!email || !email.includes("@")) {
       throw this.httpError("请填写有效的邮箱地址", 400);
     }
-    const displayName = (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email);
+    const displayName =
+      (input.displayName ?? "").trim() || this.deriveDefaultDisplayName(email, locale);
     if (displayName.length > 48) {
       throw this.httpError("昵称长度不能超过 48 个字符", 400);
     }
-    const workspaceName = (input.workspaceName ?? "").trim() || `${displayName} 的空间`;
+    const workspaceName =
+      (input.workspaceName ?? "").trim() ||
+      (locale === "en" ? `${displayName}'s Workspace` : `${displayName} 的空间`);
     if (workspaceName.length > 64) {
       throw this.httpError("工作空间名称不能超过 64 个字符", 400);
     }
@@ -6483,6 +6886,7 @@ export class RossyService {
     const precomputedPasswordHash = await this.hashPasswordAsyncOr400(input.password);
     return this.registerPublicWorkspace({
       ...input,
+      locale,
       ...(verifiedCodeId ? { verifiedCodeId } : {}),
       precomputedPasswordHash,
     });
@@ -6559,6 +6963,7 @@ export class RossyService {
     challengeProof?: Partial<AuthChallengeProof>;
     honeypot?: string;
     remoteIp?: string;
+    locale?: RossyLocale | string;
   }): Promise<{
     ok: true;
     cooldownSeconds: number;
@@ -6568,6 +6973,7 @@ export class RossyService {
     const COOLDOWN_SECONDS = 60;
     const DAILY_LIMIT = 5;
     const EXPIRES_MINUTES = 10;
+    const locale = normalizeLocale(input.locale);
 
     if (!this.emailSender.isConfigured()) {
       throw this.httpError("当前服务器未启用邮件验证码服务，请联系管理员", 503);
@@ -6626,7 +7032,10 @@ export class RossyService {
         ok: true,
         cooldownSeconds: COOLDOWN_SECONDS,
         expiresInMinutes: EXPIRES_MINUTES,
-        message: "如果该邮箱已注册，6 位验证码已发送至你的收件箱",
+        message:
+          locale === "en"
+            ? "If an account exists for this email, a 6-digit verification code has been sent."
+            : "如果该邮箱已注册，6 位验证码已发送至你的收件箱",
       };
     }
 
@@ -6650,23 +7059,37 @@ export class RossyService {
       purpose: input.purpose,
       expiresInMinutes: EXPIRES_MINUTES,
       publicUrl: this.publicBaseUrlHint || process.env.ROSSY_PUBLIC_URL || "https://getrossy.me",
+      locale,
+    });
+    const sentAtIso = new Date().toISOString();
+    this.store.recordEmailSendLog({
+      purpose: input.purpose,
+      provider: sent.provider,
+      ok: sent.ok,
+      createdAt: sentAtIso,
     });
     if (!sent.ok) {
-      this.store.invalidateUnusedEmailCodes(email, input.purpose, new Date().toISOString());
+      this.store.invalidateUnusedEmailCodes(email, input.purpose, sentAtIso);
       throw this.httpError(
         `验证码邮件发送失败，请稍后重试${sent.error ? `（${sent.error}）` : ""}`,
         502,
       );
     }
 
+    this.checkAndFireEmailQuotaAlert(sentAtIso);
+
     return {
       ok: true,
       cooldownSeconds: COOLDOWN_SECONDS,
       expiresInMinutes: EXPIRES_MINUTES,
       message:
-        input.purpose === "reset_password"
-          ? "如果该邮箱已注册，6 位验证码已发送至你的收件箱"
-          : "6 位验证码已发送至你的邮箱，10 分钟内有效",
+        locale === "en"
+          ? input.purpose === "reset_password"
+            ? "If an account exists for this email, a 6-digit verification code has been sent."
+            : "A 6-digit verification code has been sent to your email. Valid for 10 minutes."
+          : input.purpose === "reset_password"
+            ? "如果该邮箱已注册，6 位验证码已发送至你的收件箱"
+            : "6 位验证码已发送至你的邮箱，10 分钟内有效",
     };
   }
 
@@ -6805,7 +7228,11 @@ export class RossyService {
     defaultAutonomy?: AutonomyLevel;
     deviceLabel?: string;
     precomputedPasswordHash?: string;
+    locale?: RossyLocale | string;
+    githubId?: string;
+    githubLogin?: string;
   }): { user: AuthenticatedUser; sessionToken: string } {
+    const locale = normalizeLocale(input.locale);
     const invite = this.store.getInvite(input.inviteCode);
     if (!invite) {
       throw this.httpError("邀请码不存在，请核对后重试", 404);
@@ -6825,6 +7252,11 @@ export class RossyService {
     }
     if (this.store.getUserAccountByEmail(email)) {
       throw this.httpError("该邮箱已注册，请直接登录", 409);
+    }
+    const cleanGithubId = input.githubId?.trim() || undefined;
+    const cleanGithubLogin = input.githubLogin?.trim().replace(/^@/, "") || undefined;
+    if (cleanGithubId && this.store.getUserAccountByGithubId(cleanGithubId)) {
+      throw this.httpError("This GitHub account is already registered", 409);
     }
     const displayName = input.displayName.trim();
     if (!displayName) {
@@ -6846,19 +7278,27 @@ export class RossyService {
       if (this.store.getUserAccountByEmail(email)) {
         throw this.httpError("该邮箱已注册，请直接登录", 409);
       }
+      if (cleanGithubId && this.store.getUserAccountByGithubId(cleanGithubId)) {
+        throw this.httpError("This GitHub account is already registered", 409);
+      }
       const member: Member = {
         id: memberId,
         workspaceId: invite.workspaceId,
         displayName,
         email,
         workspaceRole: invite.role,
+        ...(cleanGithubLogin ? { githubLogin: cleanGithubLogin } : {}),
         defaultAutonomy: input.defaultAutonomy ?? "L3_AUTONOMOUS",
         manifest: {
           roles: input.roles && input.roles.length > 0 ? input.roles : [invite.role],
           keywords:
             input.keywords && input.keywords.length > 0 ? input.keywords : [displayName],
           ownedPaths: [],
-          summary: input.summary?.trim() || `${displayName} 的协作职责与偏好`,
+          summary:
+            input.summary?.trim() ||
+            (locale === "en"
+              ? `${displayName}'s collaboration scope & preferences`
+              : `${displayName} 的协作职责与偏好`),
         },
         createdAt: now,
       };
@@ -6869,6 +7309,8 @@ export class RossyService {
         passwordHash,
         workspaceId: invite.workspaceId,
         workspaceRole: invite.role,
+        ...(cleanGithubId ? { githubId: cleanGithubId } : {}),
+        ...(cleanGithubLogin ? { githubLogin: cleanGithubLogin } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -10092,10 +10534,16 @@ export class RossyService {
     return `m_sim_${workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "ws"}`;
   }
 
-  simulateTeammateHandoff(auth: AgentAuthContext, projectId: string): SimulateHandoffResult {
+  simulateTeammateHandoff(
+    auth: AgentAuthContext,
+    projectId: string,
+    options?: { locale?: RossyLocale | string },
+  ): SimulateHandoffResult {
     const project = this.assertCanAccessProject(auth, projectId);
     const wsId = project.workspaceId ?? "ws_default";
     const demoMemberId = this.demoTeammateId(wsId);
+    const locale = normalizeLocale(options?.locale);
+    const isEn = locale === "en";
 
     // Always clean previous simulation in this project first so re-running stays spotless.
     this.store.hardDeleteSimulatedDrill(projectId, demoMemberId);
@@ -10104,14 +10552,23 @@ export class RossyService {
     const demoMember: Member = {
       id: demoMemberId,
       workspaceId: wsId,
-      displayName: "演示队友 · 小林",
+      displayName: isEn ? "Alex (Demo Teammate)" : "演示队友 · 小林",
       workspaceRole: "member",
       defaultAutonomy: "L2_SEMI_AUTO",
-      manifest: {
-        roles: ["产品/协作演练"],
-        summary: "用于单人演练零复制文档交接与幽灵建图提案的虚拟队友，可随时一键清理。",
-        keywords: ["产品", "文档", "交接", "演练"],
-      },
+      manifest: isEn
+        ? {
+            roles: ["Product / Demo Teammate"],
+            summary:
+              "Virtual teammate for solo zero-copy handoff & ghost graph drills. Clear anytime in one click.",
+            keywords: ["product", "spec", "handoff", "demo"],
+            ownedPaths: [],
+          }
+        : {
+            roles: ["产品/协作演练"],
+            summary: "用于单人演练零复制文档交接与幽灵建图提案的虚拟队友，可随时一键清理。",
+            keywords: ["产品", "文档", "交接", "演练"],
+            ownedPaths: [],
+          },
       createdAt: now,
     };
     this.store.upsertMember(demoMember);
@@ -10135,9 +10592,12 @@ export class RossyService {
     this.store.upsertNode({
       id: upstreamNodeId,
       projectId,
-      title: "演示上游：登录错误码与文案定稿",
-      description:
-        "单人演练节点：模拟产品/上游队友已定稿一份规范文档，并向你的任务发起交接（可随时一键清理）。",
+      title: isEn
+        ? "Demo Upstream: Checkout API Contract Finalized"
+        : "演示上游：登录错误码与文案定稿",
+      description: isEn
+        ? "Solo drill node: simulates an upstream teammate finalizing a spec document and handing it off to your task (clear anytime in one click)."
+        : "单人演练节点：模拟产品/上游队友已定稿一份规范文档，并向你的任务发起交接（可随时一键清理）。",
       track: "general",
       priority: "P1",
       linkedParentIds: [],
@@ -10160,9 +10620,12 @@ export class RossyService {
     this.store.upsertNode({
       id: downstreamNodeId,
       projectId,
-      title: "演示任务：接入登录错误码与限流提示",
-      description:
-        "你的演练任务：点击上方「同意并推给 Agent」后，回到你的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息（例如「看看刚交接的规范文档」），即可体验零复制自动直读与绿色已读回执。",
+      title: isEn
+        ? "Demo Task: Implement Checkout API & Rate Limit UX"
+        : "演示任务：接入登录错误码与限流提示",
+      description: isEn
+        ? "Your drill task: click Approve & Push to Agent above, then send any prompt in Antigravity / Codex / WorkBuddy / Claude Code to experience zero-copy reading and live read receipts."
+        : "你的演练任务：点击上方「同意并推给 Agent」后，回到你的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息（例如「看看刚交接的规范文档」），即可体验零复制自动直读与绿色已读回执。",
       track: "engineering",
       priority: "P1",
       linkedParentIds: [],
@@ -10182,29 +10645,45 @@ export class RossyService {
       updatedAt: now,
     });
 
-    const markdownBody = [
-      "# 登录错误码与限流规范（单人演练文档）",
-      "",
-      "| 错误码 | HTTP 状态 | 前端展示文案 | 重试策略 |",
-      "| --- | --- | --- | --- |",
-      "| `INVALID_CREDENTIALS` | 401 | 账号或密码不正确，请重新输入 | 允许立即重试，禁止提示账号是否存在 |",
-      "| `RATE_LIMITED` | 429 | 尝试次数过多，请 60 秒后再试 | 读取 `Retry-After` 响应头展示倒计时 |",
-      "| `SESSION_EXPIRED` | 401 | 登录状态已过期，请重新登录 | 清理本地令牌并跳回登录页 |",
-      "",
-      "## 联调验收清单",
-      "1. 登录接口失败时统一返回 `INVALID_CREDENTIALS`，防止账号枚举攻击；",
-      "2. 同一 IP 连续失败 5 次触发 `RATE_LIMITED`，响应头附带 `Retry-After: 60`；",
-      "3. 读完这份文档后，你可以在 Agent 对话里直接总结这 3 条错误码，验证零复制直读已生效。",
-    ].join("\n");
+    const markdownBody = isEn
+      ? [
+          "# Checkout API Handoff Spec (Demo)",
+          "",
+          "| Error Code | HTTP Status | Client Behavior | Retry Policy |",
+          "| --- | --- | --- | --- |",
+          "| `CHECKOUT_SIGNATURE_INVALID` | 401 | Reject unsigned webhook & log audit event | Do not retry; verify HMAC secret |",
+          "| `IDEMPOTENCY_CONFLICT` | 409 | Return cached checkout receipt without double-charging | Safe to treat as completed |",
+          "| `RATE_LIMITED` | 429 | Show countdown banner from `Retry-After` header | Exponential backoff after cooldown |",
+          "",
+          "## Handoff Verification Checklist",
+          "1. Validate `X-Checkout-Signature` with constant-time HMAC-SHA256 before parsing payload;",
+          "2. Persist `Idempotency-Key` for 24h to guarantee exactly-once order settlement;",
+          "3. After reading this spec, ask your personal AI to summarize these 3 rules to confirm zero-copy injection works.",
+        ].join("\n")
+      : [
+          "# 登录错误码与限流规范（单人演练文档）",
+          "",
+          "| 错误码 | HTTP 状态 | 前端展示文案 | 重试策略 |",
+          "| --- | --- | --- | --- |",
+          "| `INVALID_CREDENTIALS` | 401 | 账号或密码不正确，请重新输入 | 允许立即重试，禁止提示账号是否存在 |",
+          "| `RATE_LIMITED` | 429 | 尝试次数过多，请 60 秒后再试 | 读取 `Retry-After` 响应头展示倒计时 |",
+          "| `SESSION_EXPIRED` | 401 | 登录状态已过期，请重新登录 | 清理本地令牌并跳回登录页 |",
+          "",
+          "## 联调验收清单",
+          "1. 登录接口失败时统一返回 `INVALID_CREDENTIALS`，防止账号枚举攻击；",
+          "2. 同一 IP 连续失败 5 次触发 `RATE_LIMITED`，响应头附带 `Retry-After: 60`；",
+          "3. 读完这份文档后，你可以在 Agent 对话里直接总结这 3 条错误码，验证零复制直读已生效。",
+        ].join("\n");
 
     const { artifact } = this.addNodeArtifact({
       nodeId: upstreamNodeId,
       mode: "markdown",
-      title: "登录错误码与限流规范.md",
+      title: isEn ? "Checkout API Handoff Spec (Demo)" : "登录错误码与限流规范.md",
       role: "handoff",
-      logicalKey: "sim-login-error-codes",
-      summary:
-        "统一返回 INVALID_CREDENTIALS / RATE_LIMITED / SESSION_EXPIRED，含前端文案与 Retry-After 约定（点「同意并推给 Agent」体验零复制直读）。",
+      logicalKey: isEn ? "sim-checkout-api-handoff-spec" : "sim-login-error-codes",
+      summary: isEn
+        ? "Standardized checkout webhook HMAC verification, idempotency keys & Retry-After contract (click Approve & Push to Agent for zero-copy read)."
+        : "统一返回 INVALID_CREDENTIALS / RATE_LIMITED / SESSION_EXPIRED，含前端文案与 Retry-After 约定（点「同意并推给 Agent」体验零复制直读）。",
       content: markdownBody,
       handoffToMemberIds: [auth.memberId],
       uploadedByMemberId: demoMemberId,
@@ -10226,25 +10705,35 @@ export class RossyService {
           {
             projectId,
             source: "mcp_agent",
-            summary: "演示提案：基于刚交接的错误码规范，补充下游回归验收节点与依赖边",
+            summary: isEn
+              ? "Demo proposal: add downstream webhook integration task grounded in Checkout API Handoff Spec (Demo)"
+              : "演示提案：基于刚交接的错误码规范，补充下游回归验收节点与依赖边",
             idempotencyKey: `sim_drill_${projectId}_${short}`,
             ops: [
               {
                 op: "add_node",
                 tempId: "tmp_sim_qa",
-                title: "演示后续：登录错误码回归验收与埋点核对",
-                description: "核对 401/429 错误码提示文案与 Retry-After 倒计时是否符合规范文档。",
+                title: isEn
+                  ? "Integrate Checkout Webhook (Demo)"
+                  : "演示后续：登录错误码回归验收与埋点核对",
+                description: isEn
+                  ? "Verify HMAC-SHA256 webhook signature checks, idempotency replay protection, and Retry-After handling against the handoff spec."
+                  : "核对 401/429 错误码提示文案与 Retry-After 倒计时是否符合规范文档。",
                 track: "engineering",
                 priority: "P2",
                 suggestedOwnerMemberIds: [auth.memberId],
-                rationale: "根据《登录错误码与限流规范.md》验收清单自动补齐后续测试节点",
+                rationale: isEn
+                  ? "Auto-proposed follow-up integration node based on Checkout API Handoff Spec (Demo)"
+                  : "根据《登录错误码与限流规范.md》验收清单自动补齐后续测试节点",
               },
               {
                 op: "add_edge",
                 fromRef: downstreamNodeId,
                 toRef: "tmp_sim_qa",
                 kind: "blocks",
-                reason: "需先完成错误码接入与限流提示，再开展回归验收",
+                reason: isEn
+                  ? "Complete the core Checkout API task before integrating webhook handlers"
+                  : "需先完成错误码接入与限流提示，再开展回归验收",
               },
             ],
             perOpConfidence: [0.92, 0.9],

@@ -12,6 +12,12 @@ import type {
 } from "../src/types.ts";
 import { selectPersonalAgentStatus } from "../src/utils/agentStatus.ts";
 import {
+  isStarterProjectName,
+  normalizeLocale,
+  translateServerMessage,
+  translateStatusReason,
+} from "../src/utils/i18nCore.ts";
+import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
@@ -859,4 +865,57 @@ test("Pure-JS sha256Utf8 matches Node crypto byte-for-byte and solveAuthChalleng
   const proof = await solveAuthChallenge(challenge);
   const verified = verifyAuthChallengeProof(secret, proof, 12);
   assert.equal(verified.ok, true);
+});
+
+test("Bilingual i18n helpers normalize locales, recognize starter projects, translate server messages, and format English agent status", () => {
+  assert.equal(normalizeLocale("en-US"), "en");
+  assert.equal(normalizeLocale("EN"), "en");
+  assert.equal(normalizeLocale("zh-CN"), "zh");
+  assert.equal(normalizeLocale("fr-FR"), null);
+
+  assert.equal(isStarterProjectName("快速上手项目"), true);
+  assert.equal(isStarterProjectName("Quickstart Project"), true);
+  assert.equal(isStarterProjectName("Checkout v2"), false);
+
+  assert.equal(
+    translateServerMessage("邮箱或密码错误", "en"),
+    "Incorrect email or password.",
+  );
+  assert.equal(translateServerMessage("邮箱或密码错误", "zh"), "邮箱或密码错误");
+  assert.equal(
+    translateServerMessage("当前服务器未开放公开注册", "en"),
+    "Public signups are disabled on this server.",
+  );
+  assert.equal(translateStatusReason("暂无进行中的请求", "en"), "No open requests");
+  assert.equal(
+    translateStatusReason("等待前置：Connect Your Personal AI", "en"),
+    "Waiting on: Connect Your Personal AI",
+  );
+  assert.equal(
+    translateStatusReason("分支 feat/auth 测试未通过", "en"),
+    "Branch feat/auth tests failing",
+  );
+
+  const now = Date.parse("2026-12-22T10:00:00.000Z");
+  const unconfigured = selectPersonalAgentStatus([], "m_me", now, "en");
+  assert.equal(unconfigured.label, "Connect My Agent");
+
+  const active = selectPersonalAgentStatus(
+    [
+      {
+        id: "ag_1",
+        name: "My Antigravity",
+        kind: "antigravity",
+        ownerMemberId: "m_me",
+        presence: "online",
+        scopes: ["read"],
+        lastHeartbeatAt: "2026-12-22T09:58:00.000Z",
+      } as AgentInfo,
+    ],
+    "m_me",
+    now,
+    "en",
+  );
+  assert.equal(active.state, "active");
+  assert.equal(active.label, "Antigravity Live");
 });

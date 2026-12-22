@@ -31,10 +31,12 @@ import {
   CodexIcon,
   DingTalkIcon,
   FeishuIcon,
+  GitHubIcon,
   SlackIcon,
   WeComIcon,
   WorkBuddyIcon,
 } from "./BrandIcons";
+import { LanguageToggle, useI18n } from "../i18n";
 import { TurnstileWidget } from "./TurnstileWidget";
 import { solveAuthChallenge } from "../utils/authChallenge";
 import {
@@ -55,7 +57,14 @@ import { applyThemeMode, resolveThemeMode } from "../utils/theme";
 
 type AuthTab = "login" | "register" | "join" | "bootstrap" | "reset";
 
-const SPECIALTY_PRESETS = ["产品", "设计", "前端", "后端", "测试", "运营"] as const;
+const SPECIALTY_PRESETS = [
+  { zh: "产品", en: "Product" },
+  { zh: "设计", en: "Design" },
+  { zh: "前端", en: "Frontend" },
+  { zh: "后端", en: "Backend" },
+  { zh: "测试", en: "QA" },
+  { zh: "运营", en: "Ops" },
+] as const;
 
 function readInviteCodeFromLocation(): string {
   if (typeof window === "undefined") return "";
@@ -96,6 +105,7 @@ export function AuthScreen({
   onAuthenticated: (profile: SavedAccountProfile) => void;
   onClose?: () => void;
 }) {
+  const { locale, t, trError } = useI18n();
   const [serverUrl, setServerUrl] = useState(
     () => (initialServerUrl || detectDefaultServerUrl()).replace(/\/$/, ""),
   );
@@ -106,6 +116,7 @@ export function AuthScreen({
   const [showServerEditor, setShowServerEditor] = useState(false);
   const [tab, setTab] = useState<AuthTab>(() => (initialInviteCode ? "join" : "login"));
   const [busy, setBusy] = useState(false);
+  const [githubBusy, setGithubBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -183,8 +194,14 @@ export function AuthScreen({
         setStatus(null);
         setServerError(
           err instanceof Error
-            ? `连不上服务器：${err.message}。请检查地址，或确认服务器已经启动。`
-            : "连不上服务器。请检查地址，或确认服务器已经启动。",
+            ? t(
+                `连不上服务器：${err.message}。请检查地址，或确认服务器已经启动。`,
+                `Cannot reach server: ${err.message}. Check the URL or make sure the server is running.`,
+              )
+            : t(
+                "连不上服务器。请检查地址，或确认服务器已经启动。",
+                "Cannot reach server. Check the URL or make sure the server is running.",
+              ),
         );
         setShowServerEditor(true);
       } finally {
@@ -248,6 +265,67 @@ export function AuthScreen({
   useEffect(() => {
     void probeServer(serverUrl);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Handle GitHub OAuth callback fragment (#github_auth=<exchangeCode> or #github_auth_error=<msg>)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawHash = window.location.hash.replace(/^#/, "");
+    if (!rawHash) return;
+    const hp = new URLSearchParams(rawHash);
+    const ghCode = hp.get("github_auth")?.trim();
+    const ghErr = hp.get("github_auth_error")?.trim();
+    if (!ghCode && !ghErr) return;
+
+    // Immediately scrub sensitive hash fragment from URL bar & browser history.
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+
+    if (ghErr) {
+      setError(trError(ghErr));
+      return;
+    }
+    if (!ghCode) return;
+
+    let cancelled = false;
+    setGithubBusy(true);
+    setBusy(true);
+    setError(null);
+    const cleanUrl = serverUrl.trim().replace(/\/$/, "");
+    void rossyApi
+      .exchangeGithubOAuthCode(cleanUrl, ghCode)
+      .then((res) => {
+        if (cancelled) return;
+        const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
+        onAuthenticated(profile);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(trError(err instanceof Error ? err.message : String(err)));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setGithubBusy(false);
+          setBusy(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function handleGithubOAuth(inviteCode?: string) {
+    const cleanUrl = serverUrl.trim().replace(/\/$/, "");
+    setGithubBusy(true);
+    setError(null);
+    const oauthUrl = rossyApi.getGithubOAuthStartUrl(cleanUrl, {
+      ...(inviteCode ? { inviteCode } : {}),
+      locale,
+    });
+    window.location.assign(oauthUrl);
+  }
 
   // Auto-verify initial URL invite code once server is ready
   useEffect(() => {
@@ -362,10 +440,15 @@ export function AuthScreen({
         await new Promise((r) => setTimeout(r, 900));
         await probeServer(serverUrl);
       } else {
-        setError("没能自动启动。请在终端运行 npm run server:start，或 docker compose up -d。");
+        setError(
+          t(
+            "没能自动启动。请在终端运行 npm run server:start，或 docker compose up -d。",
+            "Could not auto-start local server. Run npm run server:start or docker compose up -d in your terminal.",
+          ),
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -376,7 +459,7 @@ export function AuthScreen({
     const targetEmail = (overrideEmail ?? email).trim();
     const targetPwd = overridePassword ?? password;
     if (!targetEmail || !targetPwd) {
-      setError("请输入邮箱和密码");
+      setError(t("请输入邮箱和密码", "Please enter your email and password."));
       return;
     }
     setBusy(true);
@@ -390,7 +473,7 @@ export function AuthScreen({
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -400,12 +483,22 @@ export function AuthScreen({
     const parsed = parseInviteInput(inviteRaw);
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
     if (!parsed.inviteCode) {
-      setError("请填写邀请码，或粘贴 rossy://join 开头的邀请链接");
+      setError(
+        t(
+          "请填写邀请码，或粘贴 rossy://join 开头的邀请链接",
+          "Please enter an invite code or paste an invite link.",
+        ),
+      );
       return;
     }
     if (parsed.serverUrl && parsed.serverUrl !== cleanUrl) {
       setInviteServerPrompt(parsed.serverUrl);
-      setError(`邀请链接指向另一台服务器（${parsed.serverUrl}），确认可信后请先点击上方切换到这台服务器`);
+      setError(
+        t(
+          `邀请链接指向另一台服务器（${parsed.serverUrl}），确认可信后请先点击上方切换到这台服务器`,
+          `This invite points to another server (${parsed.serverUrl}). Confirm above to switch first.`,
+        ),
+      );
       return;
     }
     const extraKeywords = joinKeywords
@@ -428,7 +521,7 @@ export function AuthScreen({
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -438,11 +531,11 @@ export function AuthScreen({
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
     const targetEmail = (purpose === "register" ? regEmail : resetEmail).trim();
     if (!targetEmail || !targetEmail.includes("@")) {
-      setError("请先填写有效的邮箱地址");
+      setError(t("请先填写有效的邮箱地址", "Please enter a valid email address first."));
       return;
     }
     if (status?.turnstileSiteKey && !turnstileToken) {
-      setError("请先完成安全人机验证");
+      setError(t("请先完成安全人机验证", "Please complete the human verification check first."));
       return;
     }
     const setSending = purpose === "register" ? setRegCodeSending : setResetCodeSending;
@@ -459,18 +552,24 @@ export function AuthScreen({
       const res = await rossyApi.sendEmailVerificationCode(cleanUrl, {
         email: targetEmail,
         purpose,
+        locale,
         ...(turnstileToken ? { turnstileToken } : {}),
         ...(challengeProof ? { challengeProof } : {}),
         ...(honeypot ? { honeypot } : {}),
       });
       setCooldown(res.cooldownSeconds || 60);
-      setNotice(res.message);
+      setNotice(
+        t(
+          res.message,
+          `Verification code sent to ${targetEmail}. Check your inbox (valid for ${res.expiresInMinutes || 10} min).`,
+        ),
+      );
       if (status?.turnstileSiteKey) {
         setTurnstileToken("");
         setTurnstileResetNonce((n) => n + 1);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
       if (status?.turnstileSiteKey) {
         setTurnstileToken("");
         setTurnstileResetNonce((n) => n + 1);
@@ -485,7 +584,12 @@ export function AuthScreen({
     const targetEmail = resetEmail.trim();
     const cleanCode = resetCode.trim();
     if (!targetEmail || !cleanCode || !resetNewPassword) {
-      setError("请完整填写邮箱、6 位验证码和新密码");
+      setError(
+        t(
+          "请完整填写邮箱、6 位验证码和新密码",
+          "Please fill in your email, 6-digit code, and new password.",
+        ),
+      );
       return;
     }
     setBusy(true);
@@ -503,9 +607,14 @@ export function AuthScreen({
       setResetNewPassword("");
       setTab("login");
       setShowPassword(false);
-      setNotice("密码已重置成功，原登录会话已失效，请使用新密码登录。");
+      setNotice(
+        t(
+          "密码已重置成功，原登录会话已失效，请使用新密码登录。",
+          "Password updated. Previous sessions were revoked — sign in with your new password.",
+        ),
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -514,15 +623,17 @@ export function AuthScreen({
   async function handleRegister() {
     const cleanUrl = serverUrl.trim().replace(/\/$/, "");
     if (!regEmail.trim() || !regPassword) {
-      setError("请填写邮箱和密码");
+      setError(t("请填写邮箱和密码", "Please enter your email and password."));
       return;
     }
     if (status?.emailVerificationRequired && !/^\d{6}$/.test(regCode.trim())) {
-      setError("请先获取并填写 6 位邮箱验证码");
+      setError(
+        t("请先获取并填写 6 位邮箱验证码", "Please request and enter the 6-digit email code."),
+      );
       return;
     }
     if (!status?.emailVerificationRequired && status?.turnstileSiteKey && !turnstileToken) {
-      setError("请先完成安全人机验证");
+      setError(t("请先完成安全人机验证", "Please complete the human verification check first."));
       return;
     }
     setBusy(true);
@@ -533,6 +644,7 @@ export function AuthScreen({
         email: regEmail.trim(),
         password: regPassword,
         seedStarterNodes: true,
+        locale,
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
         ...(status?.emailVerificationRequired ? { verificationCode: regCode.trim() } : {}),
         ...(!status?.emailVerificationRequired && turnstileToken ? { turnstileToken } : {}),
@@ -541,7 +653,7 @@ export function AuthScreen({
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
       if (!status?.emailVerificationRequired && status?.turnstileSiteKey) {
         setTurnstileToken("");
         setTurnstileResetNonce((n) => n + 1);
@@ -557,8 +669,8 @@ export function AuthScreen({
     setError(null);
     try {
       const res = await rossyApi.bootstrapWorkspace(cleanUrl, {
-        workspaceName: wsName.trim() || "我的团队",
-        initialProjectName: wsProject.trim() || "第一个项目",
+        workspaceName: wsName.trim() || t("我的团队", "My Team"),
+        initialProjectName: wsProject.trim() || t("第一个项目", "First Project"),
         displayName: bootName.trim(),
         email: bootEmail.trim(),
         password: bootPassword,
@@ -568,7 +680,7 @@ export function AuthScreen({
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
       onAuthenticated(profile);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -585,17 +697,44 @@ export function AuthScreen({
 
   // Option A: Primary underline tabs (Login + Register/Bootstrap); Join via Invite is a dedicated ticket flow.
   const primaryTabs: Array<{ id: AuthTab; label: string; testId?: string }> = [
-    { id: "login", label: "登录", testId: "auth-tab-login" },
+    { id: "login", label: t("登录", "Sign In"), testId: "auth-tab-login" },
     ...(status?.publicSignupEnabled
-      ? [{ id: "register" as const, label: "免费注册", testId: "auth-tab-register" }]
+      ? [{ id: "register" as const, label: t("免费注册", "Sign Up Free"), testId: "auth-tab-register" }]
       : []),
     ...(!status || (!status.initialized && !status.publicSignupEnabled)
-      ? [{ id: "bootstrap" as const, label: "创建空间" }]
+      ? [{ id: "bootstrap" as const, label: t("创建空间", "Initialize") }]
       : []),
   ];
 
   const isInviteVerified = Boolean(invitePreview?.valid && !editingInviteCode);
   const showJoinProfileStep = isInviteVerified || invitePreviewUnsupported;
+
+  const renderGithubOAuthBlock = (labelZh: string, labelEn: string, inviteCode?: string) => {
+    if (!status?.githubOAuthEnabled) return null;
+    return (
+      <div className="mb-3.5">
+        <button
+          type="button"
+          disabled={busy || githubBusy}
+          data-testid="auth-github-oauth-btn"
+          onClick={() => handleGithubOAuth(inviteCode)}
+          className="flex h-[42px] w-full items-center justify-center gap-2 rounded-btn border border-rule-strong bg-surface px-4 text-body font-semibold text-ink shadow-card transition-all hover:bg-sunken active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50"
+        >
+          {githubBusy ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <GitHubIcon className="h-4 w-4 shrink-0" />
+          )}
+          <span>{githubBusy ? t("正在连接 GitHub…", "Connecting GitHub…") : t(labelZh, labelEn)}</span>
+        </button>
+        <div className="mt-3 flex items-center gap-3 text-caption text-ink-3">
+          <span className="h-px flex-1 bg-rule" />
+          <span>{t("或使用邮箱", "or continue with email")}</span>
+          <span className="h-px flex-1 bg-rule" />
+        </div>
+      </div>
+    );
+  };
 
   const authFormPanel = (
     <div className="w-full">
@@ -608,19 +747,22 @@ export function AuthScreen({
             className="mb-3 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 -ml-1.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回登录 / 注册</span>
+            <span>{t("返回登录 / 注册", "Back to Sign In")}</span>
           </button>
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-tag bg-pill-doc px-2 py-0.5 text-caption font-medium text-pill-doc-ink">
               <Ticket className="h-3 w-3" />
-              受邀入队
+              {t("受邀入队", "Team Invite")}
             </span>
           </div>
           <h2 className="mt-2 text-display font-semibold tracking-tight text-ink">
-            凭邀请码加入团队
+            {t("凭邀请码加入团队", "Join a team workspace")}
           </h2>
           <p className="mt-1 text-body text-ink-2">
-            粘贴队友发来的邀请码或链接，核验团队后直接加入协作画布
+            {t(
+              "粘贴队友发来的邀请码或链接，核验团队后直接加入协作画布",
+              "Paste an invite code or link from your teammate to join their shared canvas",
+            )}
           </p>
         </div>
       ) : tab === "reset" ? (
@@ -632,13 +774,16 @@ export function AuthScreen({
             className="mb-3 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 -ml-1.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回登录</span>
+            <span>{t("返回登录", "Back to Sign In")}</span>
           </button>
           <h2 className="text-display font-semibold tracking-tight text-ink">
-            重置登录密码
+            {t("重置登录密码", "Reset your password")}
           </h2>
           <p className="mt-1 text-body text-ink-2">
-            通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效
+            {t(
+              "通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效",
+              "Verify your email with a 6-digit code. Existing sessions will be signed out automatically.",
+            )}
           </p>
         </div>
       ) : (
@@ -647,23 +792,35 @@ export function AuthScreen({
           <div className="mb-4">
             <h2 className="text-display font-semibold tracking-tight text-ink">
               {mode === "modal"
-                ? "添加或切换账号"
+                ? t("添加或切换账号", "Add or switch account")
                 : tab === "register"
-                  ? "免费创建独立空间"
+                  ? t("免费创建独立空间", "Create your workspace")
                   : tab === "bootstrap"
-                    ? "初始化私有工作空间"
-                    : "欢迎回到 Rossy"}
+                    ? t("初始化私有工作空间", "Initialize private workspace")
+                    : t("欢迎回到 Rossy", "Welcome back to Rossy")}
             </h2>
             <p className="mt-1 text-body text-ink-2">
               {mode === "modal"
-                ? "登录后保存在本机，可在左下角随时切换多个空间"
+                ? t(
+                    "登录后保存在本机，可在左下角随时切换多个空间",
+                    "Saved locally so you can switch workspaces anytime from the bottom-left menu",
+                  )
                 : tab === "register"
-                  ? "邮箱即可开启专属画布，昵称与空间名可在登录后随时设置"
+                  ? t(
+                      "邮箱即可开启专属画布，昵称与空间名可在登录后随时设置",
+                      "Start your isolated canvas in seconds — customize your name and workspace later",
+                    )
                   : tab === "bootstrap"
-                    ? "你将成为该私有部署工作空间的管理员"
+                    ? t(
+                        "你将成为该私有部署工作空间的管理员",
+                        "You will become the administrator of this self-hosted workspace",
+                      )
                     : status?.publicSignupEnabled
-                      ? "输入账号登录已有空间，或 30 秒免费创建新空间"
-                      : "输入团队账号密码登录协作工作台"}
+                      ? t(
+                          "输入账号登录已有空间，或 30 秒免费创建新空间",
+                          "Sign in to your workspace or start a free cloud canvas in 30 seconds",
+                        )
+                      : t("输入团队账号密码登录协作工作台", "Sign in with your team credentials")}
             </p>
           </div>
 
@@ -708,15 +865,18 @@ export function AuthScreen({
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 leading-relaxed">
-              <span className="font-medium">{expiredProfile.displayName}</span>
-              {" "}的登录状态已失效，请重新登录或注册新空间。
+              <span className="font-medium">{expiredProfile.displayName}</span>{" "}
+              {t(
+                "的登录状态已失效，请重新登录或注册新空间。",
+                "'s session has expired. Sign in again or create a new workspace.",
+              )}
             </div>
             {onDismissExpiredProfile && (
               <button
                 type="button"
                 onClick={() => onDismissExpiredProfile(expiredProfile.id)}
-                title="清除本地失效记录"
-                aria-label="清除本地失效记录"
+                title={t("清除本地失效记录", "Dismiss expired account")}
+                aria-label={t("清除本地失效记录", "Dismiss expired account")}
                 className="shrink-0 rounded p-0.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
               >
                 <X className="h-3.5 w-3.5" />
@@ -725,7 +885,7 @@ export function AuthScreen({
           </div>
           {otherValidProfiles && otherValidProfiles.length > 0 && onSwitchValidProfile && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-wait/20 pt-2">
-              <span className="text-ink-2">或切换到已登录账号：</span>
+              <span className="text-ink-2">{t("或切换到已登录账号：", "Or switch to signed-in account:")}</span>
               {otherValidProfiles.map((prof) => (
                 <button
                   key={prof.id}
@@ -769,11 +929,13 @@ export function AuthScreen({
             e.preventDefault();
             void handleLogin();
           }}
-          className="rossy-fade-up space-y-4 text-caption"
+          className="rossy-fade-up space-y-3.5 text-caption"
         >
+          {renderGithubOAuthBlock("使用 GitHub 一键登录", "Continue with GitHub")}
+
           <div>
             <label htmlFor="rossy-login-email" className="mb-1.5 block font-medium text-ink-2">
-              邮箱
+              {t("邮箱", "Email")}
             </label>
             <div className="group relative flex items-center">
               <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -794,7 +956,7 @@ export function AuthScreen({
           <div>
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <label htmlFor="rossy-login-password" className="font-medium text-ink-2">
-                密码
+                {t("密码", "Password")}
               </label>
               <button
                 type="button"
@@ -805,7 +967,7 @@ export function AuthScreen({
                 }}
                 className="text-caption font-medium text-ink-3 transition-colors hover:text-ink"
               >
-                忘记密码？
+                {t("忘记密码？", "Forgot password?")}
               </button>
             </div>
             <div className="group relative flex items-center">
@@ -817,14 +979,14 @@ export function AuthScreen({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="输入登录密码"
+                placeholder={t("输入登录密码", "Enter your password")}
                 className={passwordInputCls}
               />
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
                 className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -836,11 +998,11 @@ export function AuthScreen({
             {busy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>正在登录…</span>
+                <span>{t("正在登录…", "Signing in…")}</span>
               </>
             ) : (
               <>
-                <span>登录进入工作台</span>
+                <span>{t("登录进入工作台", "Sign In")}</span>
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </>
             )}
@@ -852,9 +1014,11 @@ export function AuthScreen({
             status.demoAccounts.length > 0 && (
               <div className="mt-5 border-t border-rule pt-4">
                 <div className="mb-2 flex items-center justify-between gap-3">
-                  <span className="text-caption font-medium text-ink-2">体验账号，点击快速登录</span>
+                  <span className="text-caption font-medium text-ink-2">
+                    {t("体验账号，点击快速登录", "Demo accounts — 1-click sign in")}
+                  </span>
                   <span className="text-caption text-ink-3">
-                    默认密码{" "}
+                    {t("默认密码", "Password")}{" "}
                     <span className="font-mono">{status.demoAccounts[0]?.defaultPassword}</span>
                   </span>
                 </div>
@@ -893,6 +1057,8 @@ export function AuthScreen({
           }}
           className="rossy-fade-up space-y-3 text-caption"
         >
+          {renderGithubOAuthBlock("使用 GitHub 一键免费注册", "Continue with GitHub (Instant)")}
+
           {/* Invisible honeypot trap against automated form-filling bots */}
           <input
             type="text"
@@ -906,7 +1072,7 @@ export function AuthScreen({
           />
           <div>
             <label htmlFor="rossy-reg-email" className="mb-1.5 block font-medium text-ink-2">
-              工作邮箱
+              {t("工作邮箱", "Work Email")}
             </label>
             <div className="group relative flex items-center">
               <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -938,7 +1104,7 @@ export function AuthScreen({
           {status.emailVerificationRequired && (
             <div>
               <label htmlFor="rossy-reg-code" className="mb-1.5 block font-medium text-ink-2">
-                邮箱验证码
+                {t("邮箱验证码", "Email Verification Code")}
               </label>
               <div className="flex items-center gap-2">
                 <div className="group relative flex flex-1 items-center">
@@ -952,7 +1118,7 @@ export function AuthScreen({
                     required
                     value={regCode}
                     onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    placeholder="输入 6 位数字验证码"
+                    placeholder={t("输入 6 位数字验证码", "6-digit code")}
                     data-testid="reg-verification-code"
                     className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                   />
@@ -965,10 +1131,10 @@ export function AuthScreen({
                   className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {regCodeSending
-                    ? "发送中…"
+                    ? t("发送中…", "Sending…")
                     : regCodeCooldown > 0
-                      ? `${regCodeCooldown}s 后重发`
-                      : "获取验证码"}
+                      ? t(`${regCodeCooldown}s 后重发`, `Resend (${regCodeCooldown}s)`)
+                      : t("获取验证码", "Send Code")}
                 </button>
               </div>
             </div>
@@ -977,7 +1143,7 @@ export function AuthScreen({
           <div>
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <label htmlFor="rossy-reg-password" className="font-medium text-ink-2">
-                设置密码
+                {t("设置密码", "Password")}
               </label>
               <span
                 className={`inline-flex items-center gap-1 text-caption transition-colors ${
@@ -985,7 +1151,9 @@ export function AuthScreen({
                 }`}
               >
                 {regPassword.length >= 6 && <Check className="h-3 w-3" />}
-                <span>{regPassword.length >= 6 ? "已满足 6 位" : "至少 6 位"}</span>
+                <span>
+                  {regPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                </span>
               </span>
             </div>
             <div className="group relative flex items-center">
@@ -998,7 +1166,7 @@ export function AuthScreen({
                 minLength={6}
                 value={regPassword}
                 onChange={(e) => setRegPassword(e.target.value)}
-                placeholder="输入至少 6 位密码"
+                placeholder={t("输入至少 6 位密码", "At least 6 characters")}
                 data-testid="reg-password"
                 className={passwordInputCls}
               />
@@ -1006,7 +1174,7 @@ export function AuthScreen({
                 type="button"
                 tabIndex={-1}
                 onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
                 className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -1023,11 +1191,11 @@ export function AuthScreen({
             {busy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>正在创建专属空间…</span>
+                <span>{t("正在创建专属空间…", "Creating workspace…")}</span>
               </>
             ) : (
               <>
-                <span>免费创建独立空间</span>
+                <span>{t("免费创建独立空间", "Create Free Workspace")}</span>
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </>
             )}
@@ -1057,7 +1225,7 @@ export function AuthScreen({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium text-done">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>有效团队邀请通行证</span>
+                  <span>{t("有效团队邀请通行证", "Valid team invite pass")}</span>
                 </span>
                 <button
                   type="button"
@@ -1067,7 +1235,7 @@ export function AuthScreen({
                   }}
                   className="text-caption font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
                 >
-                  更换邀请码
+                  {t("更换邀请码", "Change code")}
                 </button>
               </div>
               <div className="mt-2.5 rounded-btn border border-rule bg-surface px-3 py-2.5 shadow-card">
@@ -1079,15 +1247,18 @@ export function AuthScreen({
                     </span>
                   </div>
                   <span className="shrink-0 rounded-tag bg-pill-doc px-2 py-0.5 font-medium text-pill-doc-ink">
-                    {invitePreview.role === "admin" ? "管理员" : "团队成员"}
+                    {invitePreview.role === "admin" ? t("管理员", "Admin") : t("团队成员", "Member")}
                   </span>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2 text-caption text-ink-3">
                   <span className="inline-flex items-center gap-1">
                     <FolderKanban className="h-3.5 w-3.5" />
                     {invitePreview.projectCount && invitePreview.projectCount > 0
-                      ? `自动加入 ${invitePreview.projectCount} 个协作项目`
-                      : "加入后可访问授权项目"}
+                      ? t(
+                          `自动加入 ${invitePreview.projectCount} 个协作项目`,
+                          `Auto-joins ${invitePreview.projectCount} project(s)`,
+                        )
+                      : t("加入后可访问授权项目", "Access granted projects upon joining")}
                   </span>
                   <span className="font-mono text-ink-2">{invitePreview.code}</span>
                 </div>
@@ -1096,7 +1267,7 @@ export function AuthScreen({
           ) : (
             <div>
               <label htmlFor="rossy-invite-input" className="mb-1.5 block font-medium text-ink-2">
-                邀请码或邀请链接
+                {t("邀请码或邀请链接", "Invite Code or Link")}
               </label>
               <div className="group relative flex items-center">
                 <Ticket className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1106,7 +1277,7 @@ export function AuthScreen({
                   autoFocus={mode === "fullscreen"}
                   value={inviteRaw}
                   onChange={(e) => handleInviteChange(e.target.value)}
-                  placeholder="粘贴 INV-XXXX 或邀请链接"
+                  placeholder={t("粘贴 INV-XXXX 或邀请链接", "Paste INV-XXXX or invite link")}
                   data-testid="invite-code-input"
                   className={`${fieldInputCls} pr-10 font-mono`}
                 />
@@ -1117,7 +1288,7 @@ export function AuthScreen({
                     <button
                       type="button"
                       tabIndex={-1}
-                      aria-label="清空邀请码"
+                      aria-label={t("清空邀请码", "Clear invite code")}
                       onClick={() => {
                         setInviteRaw("");
                         setInvitePreview(null);
@@ -1135,17 +1306,26 @@ export function AuthScreen({
               {invitePreview && !invitePreview.valid && (
                 <div className="mt-2 flex items-center gap-1.5 text-caption text-collide">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  <span>{invitePreview.reason || "该邀请码无效，请核对后重试"}</span>
+                  <span>
+                    {trError(invitePreview.reason || "") ||
+                      t("该邀请码无效，请核对后重试", "Invalid invite code. Please check and retry.")}
+                  </span>
                 </div>
               )}
 
               {inviteServerPrompt && (
                 <div className="mt-2.5 rounded-btn border border-wait/40 bg-wait-soft/45 px-3 py-2.5 text-caption text-ink">
                   <div className="leading-relaxed">
-                    <span className="font-medium text-wait">这个邀请链接指向另一台服务器 </span>
+                    <span className="font-medium text-wait">
+                      {t("这个邀请链接指向另一台服务器 ", "This invite link points to another server ")}
+                    </span>
                     <span className="break-all font-mono">{inviteServerPrompt}</span>
-                    ，当前是 <span className="break-all font-mono">{serverUrl}</span>
-                    。切换后你的邮箱和密码会发到那台服务器，请确认它可信。
+                    {t("，当前是 ", " (current: ")}
+                    <span className="break-all font-mono">{serverUrl}</span>
+                    {t(
+                      "。切换后你的邮箱和密码会发到那台服务器，请确认它可信。",
+                      "). Confirm you trust that server before switching.",
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1153,7 +1333,7 @@ export function AuthScreen({
                     onClick={handleConfirmInviteServer}
                     className="mt-2 rounded-btn bg-ink px-3 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
-                    切换到这台服务器并核验
+                    {t("切换到这台服务器并核验", "Switch server & verify")}
                   </button>
                 </div>
               )}
@@ -1167,11 +1347,11 @@ export function AuthScreen({
                   {inviteChecking ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>正在核验邀请码…</span>
+                      <span>{t("正在核验邀请码…", "Verifying invite…")}</span>
                     </>
                   ) : (
                     <>
-                      <span>核验邀请码并继续</span>
+                      <span>{t("核验邀请码并继续", "Verify Invite & Continue")}</span>
                       <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                     </>
                   )}
@@ -1183,9 +1363,15 @@ export function AuthScreen({
           {/* Step 2: Member Profile Form (revealed cleanly after ticket verification or on legacy servers) */}
           {showJoinProfileStep && (
             <div className="rossy-fade-up space-y-3.5">
+              {renderGithubOAuthBlock(
+                "使用 GitHub 一键加入团队",
+                "Join workspace with GitHub",
+                parseInviteInput(inviteRaw).inviteCode || undefined,
+              )}
+
               <div>
                 <label htmlFor="rossy-join-name" className="mb-1.5 block font-medium text-ink-2">
-                  你的名字
+                  {t("你的名字", "Your Name")}
                 </label>
                 <div className="group relative flex items-center">
                   <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1195,7 +1381,7 @@ export function AuthScreen({
                     autoFocus
                     value={joinName}
                     onChange={(e) => setJoinName(e.target.value)}
-                    placeholder="例如：苏晴"
+                    placeholder={t("例如：苏晴", "e.g., Alex Chen")}
                     className={fieldInputCls}
                   />
                 </div>
@@ -1203,7 +1389,7 @@ export function AuthScreen({
 
               <div>
                 <label htmlFor="rossy-join-email" className="mb-1.5 block font-medium text-ink-2">
-                  工作邮箱
+                  {t("工作邮箱", "Work Email")}
                 </label>
                 <div className="group relative flex items-center">
                   <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1223,7 +1409,7 @@ export function AuthScreen({
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label htmlFor="rossy-join-password" className="font-medium text-ink-2">
-                    设置登录密码
+                    {t("设置登录密码", "Set Password")}
                   </label>
                   <span
                     className={`inline-flex items-center gap-1 text-caption transition-colors ${
@@ -1231,7 +1417,9 @@ export function AuthScreen({
                     }`}
                   >
                     {joinPassword.length >= 6 && <Check className="h-3 w-3" />}
-                    <span>{joinPassword.length >= 6 ? "已满足 6 位" : "至少 6 位"}</span>
+                    <span>
+                      {joinPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                    </span>
                   </span>
                 </div>
                 <div className="group relative flex items-center">
@@ -1244,14 +1432,14 @@ export function AuthScreen({
                     minLength={6}
                     value={joinPassword}
                     onChange={(e) => setJoinPassword(e.target.value)}
-                    placeholder="输入至少 6 位密码"
+                    placeholder={t("输入至少 6 位密码", "At least 6 characters")}
                     className={passwordInputCls}
                   />
                   <button
                     type="button"
                     tabIndex={-1}
                     onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                    aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
                     className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -1268,9 +1456,12 @@ export function AuthScreen({
                   className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-sunken/70"
                 >
                   <span className="truncate text-caption text-ink-2">
-                    <span className="font-medium text-ink">负责方向（可选）</span>
+                    <span className="font-medium text-ink">{t("负责方向（可选）", "Role / Focus (optional)")}</span>
                     {joinTags.length > 0 && (
-                      <span className="ml-1.5 text-ink-3">已选 {joinTags.join("、")}</span>
+                      <span className="ml-1.5 text-ink-3">
+                        {t("已选 ", "Selected: ")}
+                        {joinTags.join(t("、", ", "))}
+                      </span>
                     )}
                   </span>
                   <ChevronDown
@@ -1282,11 +1473,12 @@ export function AuthScreen({
                 {showJoinOptional && (
                   <div className="space-y-2.5 border-t border-rule px-3 py-2.5">
                     <div className="flex flex-wrap gap-1.5">
-                      {SPECIALTY_PRESETS.map((tag) => {
+                      {SPECIALTY_PRESETS.map((preset) => {
+                        const tag = t(preset.zh, preset.en);
                         const selected = joinTags.includes(tag);
                         return (
                           <button
-                            key={tag}
+                            key={preset.en}
                             type="button"
                             onClick={() => toggleJoinTag(tag)}
                             className={`rounded-tag border px-2.5 py-1 text-caption font-medium transition-colors ${
@@ -1303,7 +1495,7 @@ export function AuthScreen({
                     <input
                       value={joinKeywords}
                       onChange={(e) => setJoinKeywords(e.target.value)}
-                      placeholder="也可补充自定义关键词，空格分隔"
+                      placeholder={t("也可补充自定义关键词，空格分隔", "Optional custom keywords, space-separated")}
                       className={plainInputCls}
                     />
                   </div>
@@ -1314,14 +1506,14 @@ export function AuthScreen({
                 {busy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>正在加入团队…</span>
+                    <span>{t("正在加入团队…", "Joining team…")}</span>
                   </>
                 ) : (
                   <>
                     <span>
                       {invitePreview?.workspaceName
-                        ? `加入 ${invitePreview.workspaceName}`
-                        : "加入工作空间"}
+                        ? t(`加入 ${invitePreview.workspaceName}`, `Join ${invitePreview.workspaceName}`)
+                        : t("加入工作空间", "Join Workspace")}
                     </span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </>
@@ -1453,9 +1645,14 @@ export function AuthScreen({
         <div className="rossy-fade-up space-y-4 text-caption">
           {!status?.passwordResetEnabled ? (
             <div className="rounded-card border border-rule bg-paper/75 p-4 text-body leading-relaxed text-ink-2">
-              <p className="font-medium text-ink">当前服务器暂未开启邮箱自助找回密码</p>
+              <p className="font-medium text-ink">
+                {t("当前服务器暂未开启邮箱自助找回密码", "Self-service password reset is not enabled")}
+              </p>
               <p className="mt-1.5 text-caption text-ink-3">
-                私有部署请联系工作空间管理员协助重置；如需启用自助找回，部署者在环境变量配置 ROSSY_RESEND_API_KEY 后即可自动生效。
+                {t(
+                  "私有部署请联系工作空间管理员协助重置；如需启用自助找回，部署者在环境变量配置 ROSSY_RESEND_API_KEY 后即可自动生效。",
+                  "Contact your workspace admin for a reset, or configure ROSSY_RESEND_API_KEY on your server to enable email resets.",
+                )}
               </p>
             </div>
           ) : (
@@ -1468,7 +1665,7 @@ export function AuthScreen({
             >
               <div>
                 <label htmlFor="rossy-reset-email" className="mb-1.5 block font-medium text-ink-2">
-                  注册邮箱
+                  {t("注册邮箱", "Registered Email")}
                 </label>
                 <div className="group relative flex items-center">
                   <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1499,7 +1696,7 @@ export function AuthScreen({
 
               <div>
                 <label htmlFor="rossy-reset-code" className="mb-1.5 block font-medium text-ink-2">
-                  邮箱验证码
+                  {t("邮箱验证码", "Verification Code")}
                 </label>
                 <div className="flex items-center gap-2">
                   <div className="group relative flex flex-1 items-center">
@@ -1515,7 +1712,7 @@ export function AuthScreen({
                       onChange={(e) =>
                         setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))
                       }
-                      placeholder="输入 6 位数字验证码"
+                      placeholder={t("输入 6 位数字验证码", "6-digit code")}
                       data-testid="reset-code"
                       className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                     />
@@ -1528,10 +1725,10 @@ export function AuthScreen({
                     className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {resetCodeSending
-                      ? "发送中…"
+                      ? t("发送中…", "Sending…")
                       : resetCodeCooldown > 0
-                        ? `${resetCodeCooldown}s 后重发`
-                        : "获取验证码"}
+                        ? t(`${resetCodeCooldown}s 后重发`, `Resend (${resetCodeCooldown}s)`)
+                        : t("获取验证码", "Send Code")}
                   </button>
                 </div>
               </div>
@@ -1539,7 +1736,7 @@ export function AuthScreen({
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <label htmlFor="rossy-reset-password" className="font-medium text-ink-2">
-                    设置新密码
+                    {t("设置新密码", "New Password")}
                   </label>
                   <span
                     className={`inline-flex items-center gap-1 text-caption transition-colors ${
@@ -1547,7 +1744,9 @@ export function AuthScreen({
                     }`}
                   >
                     {resetNewPassword.length >= 6 && <Check className="h-3 w-3" />}
-                    <span>{resetNewPassword.length >= 6 ? "已满足 6 位" : "至少 6 位"}</span>
+                    <span>
+                      {resetNewPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                    </span>
                   </span>
                 </div>
                 <div className="group relative flex items-center">
@@ -1560,7 +1759,7 @@ export function AuthScreen({
                     minLength={6}
                     value={resetNewPassword}
                     onChange={(e) => setResetNewPassword(e.target.value)}
-                    placeholder="输入至少 6 位新密码"
+                    placeholder={t("输入至少 6 位新密码", "At least 6 characters")}
                     data-testid="reset-new-password"
                     className={passwordInputCls}
                   />
@@ -1568,7 +1767,7 @@ export function AuthScreen({
                     type="button"
                     tabIndex={-1}
                     onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                    aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
                     className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -1585,11 +1784,11 @@ export function AuthScreen({
                 {busy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>正在重置密码…</span>
+                    <span>{t("正在重置密码…", "Resetting password…")}</span>
                   </>
                 ) : (
                   <>
-                    <span>确认重置密码</span>
+                    <span>{t("确认重置密码", "Reset Password")}</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </>
                 )}
@@ -1605,15 +1804,15 @@ export function AuthScreen({
           type="button"
           data-testid="auth-tab-join"
           onClick={() => switchTab("join")}
-          className="group mt-5 flex w-full items-center gap-3 rounded-card border border-dashed border-rule-strong bg-paper/60 px-3.5 py-3 text-left transition-all hover:border-ink/45 hover:bg-paper"
+          className="group mt-4 flex w-full items-center gap-3 rounded-card border border-dashed border-rule-strong bg-paper/60 px-3.5 py-2.5 text-left transition-all hover:border-ink/45 hover:bg-paper"
         >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-btn bg-pill-doc text-pill-doc-ink transition-colors group-hover:bg-accent-soft group-hover:text-accent">
             <Ticket className="h-4 w-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-body font-medium text-ink">收到队友邀请码？</div>
+            <div className="text-body font-medium text-ink">{t("收到队友邀请码？", "Have a team invite code?")}</div>
             <div className="truncate text-caption text-ink-3">
-              凭邀请码或邀请链接直接加入已有团队空间
+              {t("凭邀请码或邀请链接直接加入已有团队空间", "Join an existing workspace with a code or link")}
             </div>
           </div>
           <ArrowRight className="h-4 w-4 shrink-0 text-ink-3 transition-all group-hover:translate-x-0.5 group-hover:text-ink" />
@@ -1621,7 +1820,7 @@ export function AuthScreen({
       )}
 
       {/* Quiet Collapsible Self-Hosted Server Switcher (hidden by default!) */}
-      <div className="mt-6 border-t border-rule pt-4 text-caption">
+      <div className="mt-5 border-t border-rule pt-3.5 text-caption">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-ink-3">
             <span
@@ -1630,14 +1829,14 @@ export function AuthScreen({
               }`}
             />
             {checking
-              ? "正在连接…"
+              ? t("正在连接…", "Connecting…")
               : status
                 ? status.workspace?.name
-                  ? `已连接 · ${status.workspace.name}`
+                  ? t(`已连接 · ${status.workspace.name}`, `Connected · ${status.workspace.name}`)
                   : isLocalServerUrl(serverUrl)
-                    ? "已连接本机服务"
-                    : "已连接云端"
-                : "连接异常"}
+                    ? t("已连接本机服务", "Connected to local server")
+                    : t("已连接云端", "Cloud connected")
+                : t("连接异常", "Disconnected")}
           </span>
           <button
             type="button"
@@ -1646,7 +1845,9 @@ export function AuthScreen({
             className="inline-flex items-center gap-1 text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
           >
             <Server className="h-3 w-3" />
-            {showServerEditor ? "收起服务器设置" : "使用自托管服务器？切换地址"}
+            {showServerEditor
+              ? t("收起服务器设置", "Hide server settings")
+              : t("使用自托管服务器？切换地址", "Self-hosting? Switch server")}
           </button>
         </div>
 
@@ -1654,12 +1855,12 @@ export function AuthScreen({
           <div className="mt-3 space-y-2 rounded-btn border border-rule bg-paper p-3">
             <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
               <label htmlFor="rossy-server-url" className="font-medium">
-                服务器地址
+                {t("服务器地址", "Server URL")}
               </label>
               {status && (
                 <span className="text-ink-3">
-                  {status.authMode === "strict" ? "团队模式" : "本地体验环境"}
-                  {status.publicSignupEnabled ? " · 开放注册" : ""}
+                  {status.authMode === "strict" ? t("团队模式", "Team mode") : t("本地体验环境", "Local demo")}
+                  {status.publicSignupEnabled ? t(" · 开放注册", " · Open signup") : ""}
                 </span>
               )}
             </div>
@@ -1681,7 +1882,7 @@ export function AuthScreen({
                 onClick={() => void probeServer(serverUrl)}
                 className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-hover"
               >
-                连接
+                {t("连接", "Connect")}
               </button>
             </div>
 
@@ -1695,7 +1896,7 @@ export function AuthScreen({
                     onClick={() => void handleStartLocalServer()}
                     className="mt-2 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                   >
-                    启动本机服务器
+                    {t("启动本机服务器", "Start local server")}
                   </button>
                 )}
               </div>
@@ -1806,21 +2007,23 @@ export function AuthScreen({
           <div className="absolute left-0 top-3 w-[244px] rounded-card border border-rule bg-surface p-3.5 shadow-card">
             <div className="mb-2 flex items-center justify-between gap-2 text-caption">
               <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-2 py-0.5 font-medium text-done">
-                已定稿
+                {t("已定稿", "Finalized")}
               </span>
               <div className="flex items-center gap-1">
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-blue text-caption font-semibold text-surface">
-                  刘
+                  {t("刘", "A")}
                 </span>
                 <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-blue bg-surface font-mono text-caption font-semibold text-id-blue">
                   W
                 </span>
               </div>
             </div>
-            <div className="text-body font-semibold text-ink">确认登录错误码与限流文案</div>
+            <div className="text-body font-semibold text-ink">
+              {t("确认登录错误码与限流文案", "Finalize Auth Error Codes & Rate Limits")}
+            </div>
             <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption text-ink-3">
               <span className="rounded-tag bg-pill-doc px-1.5 py-0.5 text-pill-doc-ink">
-                登录错误码规范.md · v1
+                {t("登录错误码规范.md · v1", "auth-errors.md · v1")}
               </span>
               <span className="inline-flex items-center gap-1 font-medium text-ink-2">
                 <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1832,18 +2035,18 @@ export function AuthScreen({
           {/* Clean Floating Pill positioned ABOVE the curve (zero card overlap) */}
           <div className="absolute left-[260px] top-[28px] z-20 inline-flex items-center gap-1.5 rounded-full border border-accent/50 bg-surface px-3 py-1 text-caption font-medium text-accent shadow-card">
             <Sparkles className="h-3 w-3 shrink-0" />
-            <span>同意直读 · 零复制自动注入</span>
+            <span>{t("同意直读 · 零复制自动注入", "Approve once · Zero-copy MCP read")}</span>
           </div>
 
           {/* Card 2: Engineering Downstream Active (Codex + Antigravity) */}
           <div className="absolute right-0 top-[96px] w-[274px] rounded-card border border-accent bg-surface p-3.5 shadow-pop ring-4 ring-accent-soft">
             <div className="mb-2 flex items-center justify-between gap-2 text-caption">
               <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 font-medium text-accent">
-                进行中 · P1
+                {t("进行中 · P1", "In Progress · P1")}
               </span>
               <div className="flex items-center gap-1">
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-teal text-caption font-semibold text-surface">
-                  陈
+                  {t("陈", "B")}
                 </span>
                 <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-teal bg-surface font-mono text-caption font-semibold text-id-teal">
                   C
@@ -1853,13 +2056,15 @@ export function AuthScreen({
                 </span>
               </div>
             </div>
-            <div className="text-body font-semibold text-ink">联调登录接口与错误码处理</div>
+            <div className="text-body font-semibold text-ink">
+              {t("联调登录接口与错误码处理", "Integrate Auth API & Error Handlers")}
+            </div>
             <div className="mt-2 flex items-center gap-1.5 rounded-tag bg-done-soft px-2.5 py-1.5 text-caption font-medium text-done">
               <CodexIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>已由 Codex 自动直读规范文档</span>
+              <span>{t("已由 Codex 自动直读规范文档", "Read directly by Codex via MCP")}</span>
             </div>
             <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 font-mono text-caption text-ink-2">
-              <span>feat/login-err · CI 通过</span>
+              <span>{t("feat/login-err · CI 通过", "feat/login-err · CI passing")}</span>
               <span>65%</span>
             </div>
           </div>
@@ -1869,17 +2074,19 @@ export function AuthScreen({
             <div className="mb-2 flex items-center justify-between gap-2 text-caption">
               <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-2 py-0.5 font-medium text-wait">
                 <Sparkles className="h-3 w-3" />
-                AI 建图提案 · 待确认
+                {t("AI 建图提案 · 待确认", "AI Draft Node · Pending")}
               </span>
               <span className="inline-flex items-center gap-1 font-medium text-ink-2">
                 <AntigravityIcon className="h-3.5 w-3.5 shrink-0" />
                 Antigravity
               </span>
             </div>
-            <div className="text-body font-semibold text-ink">补齐 429 频率限制回归验收节点</div>
+            <div className="text-body font-semibold text-ink">
+              {t("补齐 429 频率限制回归验收节点", "Add 429 Rate-Limit Regression Tests")}
+            </div>
             <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption">
-              <span className="font-medium text-accent">预览落图</span>
-              <span className="text-ink-3">不经审批不改图</span>
+              <span className="font-medium text-accent">{t("预览落图", "Preview on canvas")}</span>
+              <span className="text-ink-3">{t("不经审批不改图", "Human confirms before landing")}</span>
             </div>
           </div>
         </div>
@@ -1887,12 +2094,18 @@ export function AuthScreen({
         {/* Bottom Editorial Copy + Ecosystem Pills + Trust Footer */}
         <div className="relative z-10">
           <h1 className="text-display font-bold tracking-tight text-ink xl:text-[26px] xl:leading-[34px]">
-            用你自己的 AI，做整个团队的协作。
+            {t("用你自己的 AI，做整个团队的协作。", "Bring your own AI. Collaborate as one team.")}
           </h1>
           <p className="mt-2.5 max-w-[520px] text-body leading-relaxed text-ink-2">
-            专为多人与多 Agent 打造的工作流画布。
+            {t(
+              "专为多人与多 Agent 打造的工作流画布。",
+              "A shared workflow canvas built for multi-user, multi-agent teams.",
+            )}
             <br className="hidden sm:inline" />
-            跨人交接自动流转，关键决策与文档授权始终由本人把关。
+            {t(
+              "跨人交接自动流转，关键决策与文档授权始终由本人把关。",
+              "Zero-copy handoffs across every teammate's AI — with you always in control.",
+            )}
           </p>
 
           <div className="mt-4 space-y-2 text-caption">
@@ -1915,18 +2128,18 @@ export function AuthScreen({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 text-ink-3">群推送</span>
+              <span className="mr-0.5 text-ink-3">{t("群推送", "Alerts")}</span>
               <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
                 <FeishuIcon className="h-3.5 w-3.5 shrink-0" />
-                飞书
+                {t("飞书", "Feishu")}
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
                 <DingTalkIcon className="h-3.5 w-3.5 shrink-0" />
-                钉钉
+                {t("钉钉", "DingTalk")}
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
                 <WeComIcon className="h-3.5 w-3.5 shrink-0" />
-                企业微信
+                {t("企业微信", "WeCom")}
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
                 <SlackIcon className="h-3.5 w-3.5 shrink-0" />
@@ -1938,15 +2151,15 @@ export function AuthScreen({
           <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-rule pt-4 text-caption text-ink-3">
             <span className="inline-flex items-center gap-1">
               <Check className="h-3.5 w-3.5 text-done" />
-              本人同意才开放文档正文
+              {t("本人同意才开放文档正文", "Consent-first doc access")}
             </span>
             <span className="inline-flex items-center gap-1">
               <Check className="h-3.5 w-3.5 text-done" />
-              个人令牌与草稿严格隔离
+              {t("个人令牌与草稿严格隔离", "Isolated agent tokens & drafts")}
             </span>
             <span className="inline-flex items-center gap-1">
               <Check className="h-3.5 w-3.5 text-done" />
-              MIT 开源 · 支持 Docker 私有部署
+              {t("MIT 开源 · 支持 Docker 私有部署", "MIT Open Source · Docker Self-Host")}
             </span>
           </div>
         </div>
@@ -1954,7 +2167,7 @@ export function AuthScreen({
 
       {/* Right Column: Clean Breathing Auth Form */}
       <main className="flex flex-col justify-between bg-surface px-6 py-4 sm:px-10 sm:py-5">
-        {/* Top Utility Row (Mobile logo + Desktop Releases / GitHub / Theme Toggle) */}
+        {/* Top Utility Row (Mobile logo + Desktop Releases / GitHub / Language / Theme Toggle) */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 lg:invisible">
             <img
@@ -1974,7 +2187,7 @@ export function AuthScreen({
                 className="inline-flex items-center gap-1 rounded-btn px-2.5 py-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>下载桌面端</span>
+                <span>{t("下载桌面端", "Desktop App")}</span>
               </a>
             )}
             <a
@@ -1986,11 +2199,20 @@ export function AuthScreen({
               <Github className="h-3.5 w-3.5" />
               <span>GitHub</span>
             </a>
+            <LanguageToggle compact />
             <button
               type="button"
               onClick={handleToggleTheme}
-              title={resolvedTheme === "dark" ? "切换到暖纸浅色" : "切换到曜石深色"}
-              aria-label={resolvedTheme === "dark" ? "切换到暖纸浅色" : "切换到曜石深色"}
+              title={
+                resolvedTheme === "dark"
+                  ? t("切换到暖纸浅色", "Switch to Light Mode")
+                  : t("切换到曜石深色", "Switch to Dark Mode")
+              }
+              aria-label={
+                resolvedTheme === "dark"
+                  ? t("切换到暖纸浅色", "Switch to Light Mode")
+                  : t("切换到曜石深色", "Switch to Dark Mode")
+              }
               className="inline-flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-paper text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
             >
               {resolvedTheme === "dark" ? (
@@ -2007,7 +2229,10 @@ export function AuthScreen({
 
         {/* Subtle Bottom Hint */}
         <div className="text-center text-caption text-ink-3">
-          登录后可在 3 分钟内通过单人模拟队友交接体验完整闭环
+          {t(
+            "登录后可在 3 分钟内通过单人模拟队友交接体验完整闭环",
+            "Try the full multi-agent handoff loop solo in 3 minutes after signing in",
+          )}
         </div>
       </main>
     </div>

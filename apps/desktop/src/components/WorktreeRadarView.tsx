@@ -6,6 +6,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useI18n } from "../i18n";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import type { FileConflictAdvisory, GitHubCliStatus, ProjectSnapshot, ThreadItem } from "../types";
 import { IdentityDot } from "./Identity";
@@ -34,6 +35,7 @@ export function WorktreeRadarView({
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useI18n();
   // Single unified source of truth from DeviceSettingsV2 (no split localStorage keys).
   const [localRepoPath, setLocalRepoPath] = useState(repoPath);
   useEffect(() => {
@@ -258,10 +260,10 @@ export function WorktreeRadarView({
         {/* Conflicts first: this is what needs attention */}
         <section>
           <h3 className="mb-3 text-section font-semibold text-ink">
-            文件冲突（{snapshot.conflicts.length}）
+            {t(`文件冲突（${snapshot.conflicts.length}）`, `File Conflicts (${snapshot.conflicts.length})`)}
           </h3>
           {snapshot.conflicts.length === 0 ? (
-            <p className="text-body text-ink-2">无文件冲突</p>
+            <p className="text-body text-ink-2">{t("无文件冲突", "No file conflicts detected")}</p>
           ) : (
             <div className="space-y-3">
               {snapshot.conflicts.map((c) => {
@@ -355,10 +357,15 @@ export function WorktreeRadarView({
         {/* Active worktrees */}
         <section className="border-t border-rule pt-6">
           <h3 className="mb-3 text-section font-semibold text-ink">
-            正在进行的分支（{snapshot.worktrees.length}）
+            {t(
+              `正在进行的分支（${snapshot.worktrees.length}）`,
+              `Active Branches (${snapshot.worktrees.length})`,
+            )}
           </h3>
           {snapshot.worktrees.length === 0 && (
-            <p className="text-body text-ink-2">暂无活跃分支，可在下方绑定本机仓库</p>
+            <p className="text-body text-ink-2">
+              {t("暂无活跃分支，可在下方绑定本机仓库", "No active branches yet. Bind a local repo below to track git worktrees.")}
+            </p>
           )}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {snapshot.worktrees.map((wt) => {
@@ -391,19 +398,23 @@ export function WorktreeRadarView({
                         }`}
                       />
                       {wt.testStatus === "passing"
-                        ? "测试通过"
+                        ? t("测试通过", "Tests pass")
                         : wt.testStatus === "failing"
-                          ? "测试失败"
-                          : "未测试"}
+                          ? t("测试失败", "Tests fail")
+                          : t("未测试", "Untested")}
                     </span>
                   </div>
-                  <div className="mb-3 text-caption text-ink-3">仓库 {wt.repoName}</div>
+                  <div className="mb-3 text-caption text-ink-3">
+                    {t(`仓库 ${wt.repoName}`, `Repo ${wt.repoName}`)}
+                  </div>
 
                   <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-ink-2">
                     <IdentityDot memberId={wt.ownerMemberId} />
                     <span className="font-medium text-ink">{memberName(wt.ownerMemberId)}</span>
                     {ag && <AgentPill kind={ag.kind} name={ag.name} />}
-                    <span className="min-w-0 truncate">节点：{nodeTitle(wt.nodeId)}</span>
+                    <span className="min-w-0 truncate">
+                      {t(`节点：${nodeTitle(wt.nodeId)}`, `Node: ${nodeTitle(wt.nodeId)}`)}
+                    </span>
                   </div>
 
                   {wt.githubPr && (

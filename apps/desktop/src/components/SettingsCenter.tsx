@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { LanguageToggle, useI18n } from "../i18n";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { deleteSecretValue, saveSecretValue } from "../authStorage";
 import { GROUP_COLOR_TOKENS } from "../tokens";
@@ -73,58 +74,82 @@ export type SettingsSectionId =
 const SECTION_META: Array<{
   id: SettingsSectionId;
   group: "我" | "我的 Agent 与本机" | "工作空间与项目";
+  groupEn: string;
   label: string;
+  labelEn: string;
   scopeHint: string;
+  scopeHintEn: string;
   keywords: string;
 }> = [
   {
     id: "profile",
     group: "我",
+    groupEn: "Account",
     label: "个人资料",
+    labelEn: "Profile",
     scopeHint: "跟随你的账号同步",
-    keywords: "个人 名字 github 职责 关键词 自治 默认",
+    scopeHintEn: "Synced with your account",
+    keywords: "个人 名字 github 职责 关键词 自治 默认 profile name password",
   },
   {
     id: "notifications",
     group: "我",
+    groupEn: "Account",
     label: "通知与免打扰",
+    labelEn: "Notifications & DND",
     scopeHint: "仅这台设备生效",
-    keywords: "通知 桌面 免打扰 dnd 提醒",
+    scopeHintEn: "Local to this device",
+    keywords: "通知 桌面 免打扰 dnd 提醒 notifications",
   },
   {
     id: "my_agents",
     group: "我的 Agent 与本机",
+    groupEn: "My Agents & Device",
     label: "我的 Agent",
+    labelEn: "My Agents",
     scopeHint: "3 步快速接入你的个人 AI，管理权限与调用记录",
+    scopeHintEn: "Connect your personal AI in 30s and manage tokens, scopes & audit logs",
     keywords: "agent mcp hook plugin 插件 一行 安装 codex claude cursor antigravity workbuddy openclaw langgraph webhook token 令牌 权限 审计 模拟",
   },
   {
     id: "device",
     group: "我的 Agent 与本机",
+    groupEn: "My Agents & Device",
     label: "本机配置",
+    labelEn: "Device & Server",
     scopeHint: "仅这台电脑生效",
-    keywords: "服务器 地址 仓库 监听 git worktree 初筛 模型 api key 钥匙串 gh cli 执行器 触控板 鼠标 滚轮 快捷键 手势",
+    scopeHintEn: "Local to this computer",
+    keywords: "服务器 地址 仓库 监听 git worktree 初筛 模型 api key 钥匙串 gh cli 执行器 触控板 鼠标 滚轮 快捷键 手势 server repo theme",
   },
   {
     id: "members_invites",
     group: "工作空间与项目",
+    groupEn: "Workspace & Projects",
     label: "成员与邀请",
+    labelEn: "Members & Invites",
     scopeHint: "对整个工作空间生效",
-    keywords: "成员 管理员 角色 邀请 链接",
+    scopeHintEn: "Applies across this workspace",
+    keywords: "成员 管理员 角色 邀请 链接 members invite admin role",
   },
   {
     id: "groups",
     group: "工作空间与项目",
+    groupEn: "Workspace & Projects",
     label: "小组管理",
+    labelEn: "Groups",
     scopeHint: "对当前项目生效",
-    keywords: "小组 改名 成员 颜色 归档 恢复",
+    scopeHintEn: "Applies to the current project",
+    keywords: "小组 改名 成员 颜色 归档 恢复 groups archive",
   },
   {
     id: "project_governance",
     group: "工作空间与项目",
+    groupEn: "Workspace & Projects",
     label: "项目与通知治理",
+    labelEn: "Projects & Bots",
     scopeHint: "项目配置、飞书/钉钉/企业微信/Slack 群机器人推送与 Agent 治理",
-    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复 通知 群机器人 飞书 钉钉 企业微信 wecom slack webhook 推送",
+    scopeHintEn: "Project lifecycle, Slack/Feishu/DingTalk/WeCom bots & agent governance",
+    keywords: "项目 名称 默认轨道 研发 非研发 管理员 全员 agent 吊销 删除 回收站 恢复 通知 群机器人 飞书 钉钉 企业微信 wecom slack webhook 推送 projects bots",
   },
 ];
 
@@ -247,6 +272,7 @@ export function SettingsCenter({
   onProjectsChanged?: (removedProjectId?: string) => void;
   simBusy?: boolean;
 }) {
+  const { isEn, t } = useI18n();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmAction, setConfirmAction] = useState<{
@@ -956,38 +982,39 @@ export function SettingsCenter({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="设置中心"
+      aria-label={t("设置中心", "Settings")}
       data-allow-swipe-nav="true"
       className="fixed inset-0 z-50 flex flex-col bg-paper"
     >
       {/* Top bar */}
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-rule bg-surface px-6 py-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-title font-semibold text-ink">设置</h2>
+          <h2 className="text-title font-semibold text-ink">{t("设置", "Settings")}</h2>
           <span className="text-caption text-ink-3">
             {activeProfile.workspaceName} · {activeProfile.displayName}
           </span>
         </div>
 
         <div className="flex items-center gap-3">
+          <LanguageToggle compact />
           <div className="relative w-64">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索设置项…"
-              aria-label="搜索设置项"
+              placeholder={t("搜索设置项…", "Search settings…")}
+              aria-label={t("搜索设置项", "Search settings")}
               className="w-full rounded-tag border border-rule bg-paper py-1 pl-8 pr-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink focus:bg-surface"
             />
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭设置"
+            aria-label={t("关闭设置", "Close settings")}
             className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
-            关闭
+            {t("关闭", "Close")}
           </button>
         </div>
       </div>
@@ -1002,7 +1029,7 @@ export function SettingsCenter({
             return (
               <div key={grp} className="mb-5">
                 <div className="mb-1.5 flex items-center gap-1.5 px-2.5 text-caption font-medium text-ink-3">
-                  <span>{grp}</span>
+                  <span>{isEn ? items[0]!.groupEn : grp}</span>
                   {grp === "工作空间与项目" && !isWorkspaceAdmin && !isProjectAdmin && (
                     <Lock className="h-3 w-3" />
                   )}
@@ -1021,7 +1048,7 @@ export function SettingsCenter({
                             : "text-ink-2 hover:bg-hover hover:text-ink"
                         }`}
                       >
-                        <span className="truncate">{item.label}</span>
+                        <span className="truncate">{isEn ? item.labelEn : item.label}</span>
                       </button>
                     );
                   })}
@@ -1035,8 +1062,12 @@ export function SettingsCenter({
         <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
           <div className="mx-auto max-w-3xl space-y-6">
             <div className="border-b border-rule pb-3">
-              <h3 className="text-display font-semibold text-ink">{activeMeta.label}</h3>
-              <p className="mt-1 text-caption text-ink-3">{activeMeta.scopeHint}</p>
+              <h3 className="text-display font-semibold text-ink">
+                {isEn ? activeMeta.labelEn : activeMeta.label}
+              </h3>
+              <p className="mt-1 text-caption text-ink-3">
+                {isEn ? activeMeta.scopeHintEn : activeMeta.scopeHint}
+              </p>
             </div>
 
             {/* 1. Profile */}

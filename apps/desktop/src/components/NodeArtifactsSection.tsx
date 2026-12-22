@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { nativeBridge, rossyApi } from "../api";
 import type { ArtifactProvider, ArtifactRef, EnrichedWorkNode } from "../types";
 import { copyTextToClipboard } from "../utils/clipboard";
@@ -514,6 +515,7 @@ export function UpstreamHandoffsSection({
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t, trError } = useI18n();
   const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [dispatchingId, setDispatchingId] = useState<string | null>(null);
@@ -532,10 +534,15 @@ export function UpstreamHandoffsSection({
     setAckingId(entry.artifact.id);
     try {
       await rossyApi.acknowledgeNodeArtifact(entry.sourceNode.id, entry.artifact.id);
-      onToast(`已签收 ${entry.artifact.title}（v${entry.version}）`);
+      onToast(
+        t(
+          `已签收 ${entry.artifact.title}（v${entry.version}）`,
+          `Acknowledged ${entry.artifact.title} (v${entry.version})`,
+        ),
+      );
       onRefresh();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      onToast(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setAckingId(null);
     }
@@ -546,11 +553,14 @@ export function UpstreamHandoffsSection({
     try {
       await rossyApi.dispatchArtifactToAgent(entry.sourceNode.id, entry.artifact.id, node.id);
       onToast(
-        `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 插件将在下次对话自动直读 ${entry.artifact.title}）`,
+        t(
+          `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 插件将在下次对话自动直读 ${entry.artifact.title}）`,
+          `Approved & pushed to your agent (${entry.artifact.title} will load automatically on your next prompt)`,
+        ),
       );
       onRefresh();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      onToast(trError(err instanceof Error ? err.message : String(err)));
     } finally {
       setDispatchingId(null);
     }
@@ -563,7 +573,11 @@ export function UpstreamHandoffsSection({
       artifact: entry.artifact,
     });
     const ok = await copyTextToClipboard(prompt);
-    onToast(ok ? "已复制备用读取指令（给未装插件的 Agent 使用）" : "复制失败，请手动复制");
+    onToast(
+      ok
+        ? t("已复制备用读取指令（给未装插件的 Agent 使用）", "Copied fallback read prompt")
+        : t("复制失败，请手动复制", "Copy failed — please copy manually"),
+    );
   }
 
   return (
@@ -574,15 +588,17 @@ export function UpstreamHandoffsSection({
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-body font-semibold text-ink">
-            上游交接文档（{entries.length}）
+            {t(`上游交接文档（${entries.length}）`, `Upstream Handoff Docs (${entries.length})`)}
           </span>
           {unackedCount > 0 && (
             <span className="rounded-full bg-wait-soft px-2 py-0.5 text-caption font-medium text-wait">
-              {unackedCount} 份待签收
+              {t(`${unackedCount} 份待签收`, `${unackedCount} pending`)}
             </span>
           )}
         </div>
-        <span className="text-caption text-ink-3">自动来自前置节点</span>
+        <span className="text-caption text-ink-3">
+          {t("自动来自前置节点", "From upstream nodes")}
+        </span>
       </div>
 
       <div className="space-y-2">
@@ -640,7 +656,10 @@ export function UpstreamHandoffsSection({
                           className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done"
                         >
                           <Bot className="h-3 w-3" />
-                          已由 {consumedByAgentName || "个人 Agent"} 读取
+                          {t(
+                            `已由 ${consumedByAgentName || "个人 Agent"} 读取`,
+                            `Read by ${consumedByAgentName || "Agent"}`,
+                          )}
                         </span>
                       ) : isApprovedQueued ? (
                         <span
@@ -648,12 +667,12 @@ export function UpstreamHandoffsSection({
                           className="inline-flex items-center gap-0.5 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait"
                         >
                           <Bot className="h-3 w-3" />
-                          已同意 · 待 Agent 直读
+                          {t("已同意 · 待 Agent 直读", "Approved · Ready for Agent")}
                         </span>
                       ) : acknowledgedByMe ? (
                         <span className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
                           <Check className="h-3 w-3" />
-                          已签收
+                          {t("已签收", "Acknowledged")}
                         </span>
                       ) : null}
                     </div>
@@ -693,7 +712,7 @@ export function UpstreamHandoffsSection({
                     }`}
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    {isOpen ? "收起" : "预览"}
+                    {isOpen ? t("收起", "Hide") : t("预览", "Preview")}
                   </button>
                 )}
                 {downloadable && (
@@ -703,7 +722,7 @@ export function UpstreamHandoffsSection({
                     className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
                   >
                     <ArrowDownToLine className="h-3.5 w-3.5" />
-                    下载
+                    {t("下载", "Download")}
                   </button>
                 )}
                 {extLink && (
@@ -713,14 +732,14 @@ export function UpstreamHandoffsSection({
                     className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
-                    打开
+                    {t("打开", "Open")}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => void handleCopyFallbackPrompt(entry)}
-                  title="备用：复制读取指令给未安装插件的 Agent"
-                  aria-label="复制备用读取指令"
+                  title={t("备用：复制读取指令给未安装插件的 Agent", "Fallback: copy read prompt")}
+                  aria-label={t("复制备用读取指令", "Copy fallback prompt")}
                   className="inline-flex items-center rounded-btn border border-rule bg-surface p-1 text-ink-3 hover:bg-sunken hover:text-ink"
                 >
                   <Copy className="h-3.5 w-3.5" />
@@ -734,7 +753,7 @@ export function UpstreamHandoffsSection({
                       className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      {ackingId === artifact.id ? "签收中…" : "仅签收"}
+                      {ackingId === artifact.id ? t("签收中…", "Saving…") : t("仅签收", "Ack Only")}
                     </button>
                   )}
                   {!isReadByAgent && !isApprovedQueued && (
@@ -746,7 +765,9 @@ export function UpstreamHandoffsSection({
                       className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                     >
                       <Bot className="h-3.5 w-3.5" />
-                      {dispatchingId === artifact.id ? "推送中…" : "同意并推给 Agent"}
+                      {dispatchingId === artifact.id
+                        ? t("推送中…", "Pushing…")
+                        : t("同意并推给 Agent", "Approve & Push to Agent")}
                     </button>
                   )}
                 </div>
