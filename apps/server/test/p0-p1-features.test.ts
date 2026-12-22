@@ -86,9 +86,20 @@ test("F20: worktree.conflict_detected SSE event carries structured conflict deta
     const bobToken = await login(baseUrl, "bob@rossy.local");
     const aliceToken = await login(baseUrl, "alice@rossy.local");
 
+    const ticketRes = await fetch(`${baseUrl}/api/v1/events/ticket`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${bobToken}`,
+      },
+      body: JSON.stringify({ projectId: "proj_rossy_q1" }),
+    });
+    assert.equal(ticketRes.status, 200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+
     const controller = new AbortController();
     const sseRes = await fetch(
-      `${baseUrl}/api/v1/events?projectId=proj_rossy_q1&token=${encodeURIComponent(bobToken)}`,
+      `${baseUrl}/api/v1/events?projectId=proj_rossy_q1&ticket=${encodeURIComponent(ticket)}`,
       { signal: controller.signal },
     );
     assert.equal(sseRes.status, 200);

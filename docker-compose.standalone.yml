@@ -23,7 +23,7 @@ services:
       ROSSY_DB_PATH: "/data/rossy.sqlite"
       ROSSY_BOOTSTRAP_TOKEN: "${ROSSY_BOOTSTRAP_TOKEN:-}"
       ROSSY_GITHUB_WEBHOOK_SECRET: "${ROSSY_GITHUB_WEBHOOK_SECRET:-}"
-      ROSSY_CORS_ORIGINS: "${ROSSY_CORS_ORIGINS:-*}"
+      ROSSY_CORS_ORIGINS: "${ROSSY_CORS_ORIGINS:-}"
       # Behind host Nginx (default 127.0.0.1 bind): trust X-Forwarded-For for rate limiting.
       # Set ROSSY_TRUST_PROXY=0 when exposing 0.0.0.0:4310 directly (pure IP trial),
       # otherwise clients could spoof X-Forwarded-For to bypass login rate limits.

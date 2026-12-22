@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import {
   canViewProject,
   evaluateAgentAccess,
@@ -120,8 +121,50 @@ function resolveWebDistDir(): string | null {
   return null;
 }
 
+interface CachedStaticAsset {
+  mtimeMs: number;
+  size: number;
+  contentType: string;
+  etag: string;
+  raw: Buffer;
+  gzip?: Buffer;
+}
+
+const COMPRESSIBLE_EXTS = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg"]);
+const STATIC_ASSET_CACHE = new Map<string, CachedStaticAsset>();
+
+function loadCachedStaticAsset(target: string): CachedStaticAsset | null {
+  if (!existsSync(target)) return null;
+  const st = statSync(target);
+  if (!st.isFile()) return null;
+  const existing = STATIC_ASSET_CACHE.get(target);
+  if (existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+    return existing;
+  }
+  const ext = extname(target).toLowerCase();
+  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+  const raw = readFileSync(target);
+  const etag = `"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+  const gzip = COMPRESSIBLE_EXTS.has(ext) && raw.length >= 1024 ? gzipSync(raw, { level: 6 }) : undefined;
+  const entry: CachedStaticAsset = {
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    contentType,
+    etag,
+    raw,
+    ...(gzip ? { gzip } : {}),
+  };
+  if (STATIC_ASSET_CACHE.size >= 128) {
+    const oldest = STATIC_ASSET_CACHE.keys().next().value;
+    if (oldest) STATIC_ASSET_CACHE.delete(oldest);
+  }
+  STATIC_ASSET_CACHE.set(target, entry);
+  return entry;
+}
+
 function tryServeWebStatic(
   webRoot: string | null,
+  req: IncomingMessage,
   reqPath: string,
   res: ServerResponse,
 ): boolean {
@@ -129,40 +172,115 @@ function tryServeWebStatic(
   if (reqPath.startsWith("/api/") || reqPath === "/mcp" || reqPath === "/health") {
     return false;
   }
-  const safePath = decodeURIComponent(reqPath.split("?")[0] ?? "/");
+  let safePath: string;
+  try {
+    safePath = decodeURIComponent(reqPath.split("?")[0] ?? "/");
+  } catch {
+    return false;
+  }
   const relative = safePath === "/" ? "index.html" : safePath.replace(/^\/+/, "");
   let target = resolve(webRoot, relative);
   if (!target.startsWith(webRoot + sep) && target !== resolve(webRoot, "index.html")) {
     return false;
   }
-  if (!existsSync(target) || !statSync(target).isFile()) {
+  let asset = loadCachedStaticAsset(target);
+  if (!asset) {
     // SPA fallback for client routes (avoid falling back for missing asset files like .js/.css)
     if (extname(relative)) return false;
     target = resolve(webRoot, "index.html");
+    asset = loadCachedStaticAsset(target);
+    if (!asset) return false;
   }
-  const ext = extname(target).toLowerCase();
-  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
-  const body = readFileSync(target);
-  res.statusCode = 200;
-  res.setHeader("content-type", contentType);
+
+  res.setHeader("etag", asset.etag);
   if (relative.startsWith("assets/")) {
     res.setHeader("cache-control", "public, max-age=31536000, immutable");
   } else {
     res.setHeader("cache-control", "no-cache");
   }
-  res.end(body);
+  const inm = req.headers["if-none-match"];
+  if (typeof inm === "string" && inm.trim() === asset.etag) {
+    res.statusCode = 304;
+    res.end();
+    return true;
+  }
+
+  const acceptEnc = String(req.headers["accept-encoding"] ?? "");
+  const sendGzip = Boolean(asset.gzip && /\bgzip\b/i.test(acceptEnc));
+  res.statusCode = 200;
+  res.setHeader("content-type", asset.contentType);
+  if (sendGzip && asset.gzip) {
+    res.setHeader("content-encoding", "gzip");
+    res.setHeader("vary", "Accept-Encoding");
+    res.setHeader("content-length", String(asset.gzip.length));
+    res.end(asset.gzip);
+  } else {
+    res.setHeader("content-length", String(asset.raw.length));
+    res.end(asset.raw);
+  }
   return true;
 }
 
-function setCors(req: IncomingMessage, res: ServerResponse): void {
+const TAURI_ORIGINS = new Set([
+  "tauri://localhost",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+]);
+
+function isSafeDefaultStrictOrigin(origin: string, req: IncomingMessage): boolean {
+  if (TAURI_ORIGINS.has(origin)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  const hostHeader = (req.headers.host ?? "").trim().toLowerCase();
+  if (hostHeader && parsed.host.toLowerCase() === hostHeader) {
+    return true;
+  }
+  const pubUrl = (process.env.ROSSY_PUBLIC_URL ?? "").trim();
+  if (pubUrl) {
+    try {
+      if (new URL(pubUrl).origin === parsed.origin) return true;
+    } catch {
+      // ignore invalid env
+    }
+  }
+  const domain = (process.env.ROSSY_DOMAIN ?? "").trim().toLowerCase();
+  if (domain && parsed.hostname.toLowerCase() === domain) {
+    return true;
+  }
+  const isLoopbackReq =
+    hostHeader.startsWith("127.0.0.1") ||
+    hostHeader.startsWith("localhost") ||
+    hostHeader.startsWith("[::1]");
+  const isLoopbackOrigin =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]");
+  return isLoopbackReq && isLoopbackOrigin;
+}
+
+function setCors(
+  req: IncomingMessage,
+  res: ServerResponse,
+  authMode: "strict" | "demo" = "demo",
+): void {
   const configured = process.env.ROSSY_CORS_ORIGINS?.trim();
   const origin = req.headers.origin;
-  if (configured && configured !== "*") {
+  if (configured === "*") {
+    res.setHeader("access-control-allow-origin", "*");
+  } else if (configured) {
     const allowed = configured
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
     if (origin && allowed.includes(origin)) {
+      res.setHeader("access-control-allow-origin", origin);
+      res.setHeader("vary", "Origin");
+    }
+  } else if (authMode === "strict") {
+    if (origin && isSafeDefaultStrictOrigin(origin, req)) {
       res.setHeader("access-control-allow-origin", origin);
       res.setHeader("vary", "Origin");
     }
@@ -172,9 +290,9 @@ function setCors(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader(
     "access-control-allow-headers",
-    "content-type,authorization,x-rossy-member-id,x-rossy-agent-id,mcp-session-id,last-event-id",
+    "content-type,authorization,if-none-match,x-rossy-member-id,x-rossy-agent-id,mcp-session-id,last-event-id",
   );
-  res.setHeader("access-control-expose-headers", "mcp-session-id");
+  res.setHeader("access-control-expose-headers", "mcp-session-id,etag,x-rossy-revision");
 }
 
 function sendJson(
@@ -182,8 +300,9 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   data: unknown,
+  authMode: "strict" | "demo" = "demo",
 ): void {
-  setCors(req, res);
+  setCors(req, res, authMode);
   res.statusCode = statusCode;
   if (statusCode === 413) {
     res.setHeader("connection", "close");
@@ -445,7 +564,7 @@ export function createRossyHttpServer(
   });
 
   return createServer(async (req, res) => {
-    setCors(req, res);
+    setCors(req, res, service.authMode);
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
       res.end();
@@ -457,7 +576,8 @@ export function createRossyHttpServer(
     const method = req.method ?? "GET";
     const remoteIp = extractClientIp(req, trustProxy);
 
-    const reply = (statusCode: number, data: unknown) => sendJson(req, res, statusCode, data);
+    const reply = (statusCode: number, data: unknown) =>
+      sendJson(req, res, statusCode, data, service.authMode);
     const inferRequestOrigin = (): string | undefined => {
       const originHdr = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
       if (originHdr && /^https?:\/\//i.test(originHdr)) return originHdr;
@@ -998,7 +1118,19 @@ export function createRossyHttpServer(
           auth = consumed;
         } else {
           const queryToken = url.searchParams.get("token");
-          auth = resolveAuth(req, service, { queryToken });
+          const allowLegacyQueryToken = /^(1|true|yes)$/i.test(
+            process.env.ROSSY_ALLOW_SSE_QUERY_TOKEN ?? "",
+          );
+          if (queryToken && service.authMode === "strict" && !allowLegacyQueryToken) {
+            reply(401, {
+              error:
+                "Unauthorized: 严格模式下禁止在 SSE URL 中传递明文 ?token=，请先调用 POST /api/v1/events/ticket 获取一次性票据或使用 Authorization Header",
+            });
+            return;
+          }
+          auth = resolveAuth(req, service, {
+            ...(service.authMode === "strict" && !allowLegacyQueryToken ? {} : { queryToken }),
+          });
         }
         const memberId =
           service.authMode === "strict" || auth.principalKind === "user_session"
@@ -1227,10 +1359,10 @@ export function createRossyHttpServer(
         const secret = process.env.ROSSY_GITHUB_WEBHOOK_SECRET || undefined;
         const result = service.handleGitHubWebhook({
           eventName,
-          signature256,
+          ...(signature256 ? { signature256 } : {}),
           rawBody,
           payload,
-          secret,
+          ...(secret ? { secret } : {}),
         });
         reply(200, result);
         return;
@@ -1331,8 +1463,47 @@ export function createRossyHttpServer(
           service.authMode === "strict" || auth.principalKind === "user_session"
             ? auth.memberId
             : (url.searchParams.get("viewerMemberId") ?? auth.memberId);
-        const snapshot = service.getProjectSnapshot(projectId, viewerMemberId);
-        reply(200, snapshot);
+        const meta = service.getProjectSnapshotMeta(projectId, viewerMemberId);
+        res.setHeader("etag", meta.etag);
+        res.setHeader("x-rossy-revision", String(meta.revision));
+        res.setHeader("cache-control", "private, no-cache");
+        const inm = req.headers["if-none-match"];
+        if (typeof inm === "string" && inm.trim() === meta.etag) {
+          res.statusCode = 304;
+          res.end();
+          return;
+        }
+        const { raw } = service.getProjectSnapshotSerialized(projectId, viewerMemberId);
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        const acceptEnc = String(req.headers["accept-encoding"] ?? "");
+        if (raw.length >= 4096 && /\bgzip\b/i.test(acceptEnc)) {
+          const gz = gzipSync(raw, { level: 4 });
+          res.setHeader("content-encoding", "gzip");
+          res.setHeader("vary", "Accept-Encoding");
+          res.setHeader("content-length", String(gz.length));
+          res.end(gz);
+        } else {
+          res.setHeader("content-length", String(raw.length));
+          res.end(raw);
+        }
+        return;
+      }
+
+      const changesMatch = /^\/api\/v1\/projects\/([^/]+)\/changes$/.exec(path);
+      if (method === "GET" && changesMatch) {
+        const projectId = decodeURIComponent(changesMatch[1]!);
+        const auth = resolveAuth(req, service);
+        service.assertCanAccessProject(auth, projectId);
+        const viewerMemberId =
+          service.authMode === "strict" || auth.principalKind === "user_session"
+            ? auth.memberId
+            : (url.searchParams.get("viewerMemberId") ?? auth.memberId);
+        const sinceRev = Number(url.searchParams.get("sinceRevision") ?? "0");
+        const delta = service.getProjectChanges(projectId, sinceRev, viewerMemberId);
+        res.setHeader("etag", delta.etag);
+        res.setHeader("x-rossy-revision", String(delta.revision));
+        reply(200, delta);
         return;
       }
 
@@ -1345,9 +1516,11 @@ export function createRossyHttpServer(
           service.authMode === "strict" || auth.principalKind === "user_session"
             ? auth.memberId
             : (url.searchParams.get("viewerMemberId") ?? auth.memberId);
+        const rawQ = url.searchParams.get("q");
+        const rawMemberId = url.searchParams.get("memberId");
         const nodes = service.searchProject(projectId, {
-          q: url.searchParams.get("q") ?? undefined,
-          memberId: url.searchParams.get("memberId") ?? undefined,
+          ...(rawQ ? { q: rawQ } : {}),
+          ...(rawMemberId ? { memberId: rawMemberId } : {}),
           priority: (url.searchParams.get("priority") as PriorityLevel | "P0_P1" | "all") ?? "all",
           timeRange:
             (url.searchParams.get("timeRange") as "all" | "today" | "7d" | "stale_48h") ?? "all",
@@ -2583,11 +2756,17 @@ export function createRossyHttpServer(
             : {}),
         });
         if (existingAgent) {
-          const { token: _token, webhookSecret: _secret, ...publicAgent } = agent;
+          const {
+            token: _token,
+            tokenHash: _hash,
+            webhookSecret: _secret,
+            ...publicAgent
+          } = agent;
           reply(200, { agent: publicAgent });
           return;
         }
-        reply(201, { agent });
+        const { tokenHash: _hash, webhookSecret: _secret, ...createdAgent } = agent;
+        reply(201, { agent: createdAgent });
         return;
       }
 
@@ -2717,7 +2896,7 @@ export function createRossyHttpServer(
       }
 
       // ---- Built-In Web Companion Static Assets & SPA Fallback ----
-      if (method === "GET" && tryServeWebStatic(webRoot, path, res)) {
+      if (method === "GET" && tryServeWebStatic(webRoot, req, path, res)) {
         return;
       }
 

@@ -22,6 +22,8 @@
     "tauri:dev": "npm --workspace @rossy/desktop run tauri -- dev",
     "tauri:build": "npm --workspace @rossy/desktop run tauri -- build",
     "lint:ui": "node scripts/check-ui-tokens.mjs",
+    "typecheck": "tsc -p packages/protocol/tsconfig.json --noEmit && tsc -p packages/mcp-server/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && npm --workspace @rossy/desktop exec -- tsc -b",
+    "bench": "node scripts/benchmark-rossy.mjs",
     "agent:smoke": "node scripts/verify-multi-agent-mcp.mjs",
     "agent:status": "node scripts/setup-local-multi-agent-test.mjs status",
     "agent:setup": "node scripts/setup-local-multi-agent-test.mjs apply",
@@ -29,5 +31,8 @@
   },
   "engines": {
     "node": ">=24.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
   }
 }

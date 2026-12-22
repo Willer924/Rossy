@@ -28,6 +28,7 @@ export interface RealtimeMessage {
 
 export class RealtimeHub {
   private readonly clients = new Map<string, SseClient>();
+  private readonly broadcastListeners = new Set<(message: RealtimeMessage) => void>();
   private heartbeatTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -61,7 +62,21 @@ export class RealtimeHub {
     return count;
   }
 
+  onBroadcast(listener: (message: RealtimeMessage) => void): () => void {
+    this.broadcastListeners.add(listener);
+    return () => {
+      this.broadcastListeners.delete(listener);
+    };
+  }
+
   broadcast(message: RealtimeMessage): void {
+    for (const listener of this.broadcastListeners) {
+      try {
+        listener(message);
+      } catch {
+        // never let a listener break SSE delivery
+      }
+    }
     const rossyPayload = `event: ${message.event}\ndata: ${JSON.stringify(message.data)}\n\n`;
     const nodeId = typeof message.data.nodeId === "string" ? message.data.nodeId : undefined;
     const mcpResourceUri =

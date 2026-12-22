@@ -26,7 +26,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   isTauriRuntime,
   nativeBridge,
@@ -47,26 +56,59 @@ import {
   upsertSavedProfile,
 } from "./authStorage";
 import { LanguageToggle, isStarterProjectName, useI18n } from "./i18n";
-import { AdminMetricsView } from "./components/AdminMetricsView";
-import { AuthScreen } from "./components/AuthScreen";
-import { GraphChangeSetReviewPanel } from "./components/GraphChangeSetReviewPanel";
 import { Avatar, GroupSwatch } from "./components/Identity";
-import { InboxView } from "./components/InboxView";
-import { MultiFacetSearchView } from "./components/MultiFacetSearchView";
-import { NodeCreateDialog, type NodeCreatePreset } from "./components/NodeCreateDialog";
+import type { NodeCreatePreset } from "./components/NodeCreateDialog";
 import { OnboardingBar } from "./components/OnboardingBar";
-import {
-  OnboardingSpotlightModal,
-  SimulationMissionCard,
-  type OnboardingStage,
-} from "./components/OnboardingSpotlightModal";
-import { RightInspector } from "./components/RightInspector";
-import { SettingsCenter, type SettingsSectionId } from "./components/SettingsCenter";
-import { WeeklyReportModal } from "./components/WeeklyReportModal";
-import { WorkflowGraph } from "./components/WorkflowGraph";
-import { WorktreeRadarView } from "./components/WorktreeRadarView";
+import type { OnboardingStage } from "./components/OnboardingSpotlightModal";
+import type { SettingsSectionId } from "./components/SettingsCenter";
 import { ConfirmDialog, Dialog } from "./components/ui/Dialog";
 import { ToastStack, type ToastNotice } from "./components/ui/ToastStack";
+
+const AdminMetricsView = lazy(() =>
+  import("./components/AdminMetricsView").then((m) => ({ default: m.AdminMetricsView })),
+);
+const AuthScreen = lazy(() =>
+  import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const GraphChangeSetReviewPanel = lazy(() =>
+  import("./components/GraphChangeSetReviewPanel").then((m) => ({
+    default: m.GraphChangeSetReviewPanel,
+  })),
+);
+const InboxView = lazy(() =>
+  import("./components/InboxView").then((m) => ({ default: m.InboxView })),
+);
+const MultiFacetSearchView = lazy(() =>
+  import("./components/MultiFacetSearchView").then((m) => ({ default: m.MultiFacetSearchView })),
+);
+const NodeCreateDialog = lazy(() =>
+  import("./components/NodeCreateDialog").then((m) => ({ default: m.NodeCreateDialog })),
+);
+const OnboardingSpotlightModal = lazy(() =>
+  import("./components/OnboardingSpotlightModal").then((m) => ({
+    default: m.OnboardingSpotlightModal,
+  })),
+);
+const SimulationMissionCard = lazy(() =>
+  import("./components/OnboardingSpotlightModal").then((m) => ({
+    default: m.SimulationMissionCard,
+  })),
+);
+const RightInspector = lazy(() =>
+  import("./components/RightInspector").then((m) => ({ default: m.RightInspector })),
+);
+const SettingsCenter = lazy(() =>
+  import("./components/SettingsCenter").then((m) => ({ default: m.SettingsCenter })),
+);
+const WeeklyReportModal = lazy(() =>
+  import("./components/WeeklyReportModal").then((m) => ({ default: m.WeeklyReportModal })),
+);
+const WorkflowGraph = lazy(() =>
+  import("./components/WorkflowGraph").then((m) => ({ default: m.WorkflowGraph })),
+);
+const WorktreeRadarView = lazy(() =>
+  import("./components/WorktreeRadarView").then((m) => ({ default: m.WorktreeRadarView })),
+);
 import { useTrackpadSwipeNav } from "./hooks/useTrackpadSwipeNav";
 import { setIdentityOrder } from "./tokens";
 import type {
@@ -530,6 +572,7 @@ export function App() {
   );
 
   const resetWorkspaceState = useCallback(() => {
+    rossyApi.clearSnapshotCache();
     reqSeqRef.current += 1;
     activeProjectIdRef.current = "";
     setProjects([]);
@@ -1841,19 +1884,21 @@ export function App() {
 
   if (showAdminMetrics) {
     return (
-      <AdminMetricsView
-        onExit={() => {
-          setShowAdminMetrics(false);
-          try {
-            const url = new URL(window.location.href);
-            url.searchParams.delete("admin");
-            if (url.hash.toLowerCase() === "#admin-metrics") url.hash = "";
-            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
-          } catch {
-            // ignore history errors
-          }
-        }}
-      />
+      <Suspense fallback={<div className="flex h-screen items-center justify-center bg-paper text-body text-ink-2">Loading...</div>}>
+        <AdminMetricsView
+          onExit={() => {
+            setShowAdminMetrics(false);
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("admin");
+              if (url.hash.toLowerCase() === "#admin-metrics") url.hash = "";
+              window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+            } catch {
+              // ignore history errors
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1861,24 +1906,26 @@ export function App() {
   if (!activeProfile || !isProfileSessionValid(activeProfile)) {
     const otherValidProfiles = savedProfiles.filter((p) => isProfileSessionValid(p));
     return (
-      <AuthScreen
-        key={activeProfile?.id ?? "fresh"}
-        initialServerUrl={activeProfile?.serverUrl}
-        expiredProfile={activeProfile ?? undefined}
-        otherValidProfiles={otherValidProfiles}
-        onSwitchValidProfile={(profile) => handleSwitchAccountProfile(profile)}
-        onDismissExpiredProfile={(profileId) => {
-          const next = removeSavedProfile(profileId);
-          setSavedProfiles(listSavedProfiles());
-          setActiveProfile(next);
-        }}
-        onAuthenticated={(profile) => {
-          resetWorkspaceState();
-          setSavedProfiles(listSavedProfiles());
-          setActiveProfile(profile);
-          showToast(t(`欢迎回来，${profile.displayName}`, `Welcome back, ${profile.displayName}`));
-        }}
-      />
+      <Suspense fallback={<div className="flex h-screen items-center justify-center bg-paper text-body text-ink-2">Loading...</div>}>
+        <AuthScreen
+          key={activeProfile?.id ?? "fresh"}
+          initialServerUrl={activeProfile?.serverUrl}
+          expiredProfile={activeProfile ?? undefined}
+          otherValidProfiles={otherValidProfiles}
+          onSwitchValidProfile={(profile) => handleSwitchAccountProfile(profile)}
+          onDismissExpiredProfile={(profileId) => {
+            const next = removeSavedProfile(profileId);
+            setSavedProfiles(listSavedProfiles());
+            setActiveProfile(next);
+          }}
+          onAuthenticated={(profile) => {
+            resetWorkspaceState();
+            setSavedProfiles(listSavedProfiles());
+            setActiveProfile(profile);
+            showToast(t(`欢迎回来，${profile.displayName}`, `Welcome back, ${profile.displayName}`));
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -3140,126 +3187,130 @@ export function App() {
 
             {/* Keep-Alive main viewport */}
             <div className="relative flex-1 overflow-hidden">
-              <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
-                {workflowViewMode === "map" ? (
-                  <WorkflowGraph
-                    snapshot={snapshot}
-                    currentMemberId={currentMemberId}
-                    selectedNodeId={selectedNodeId}
-                    activeGroupId={activeGroupId}
-                    filteredNodeIds={filteredNodeIds}
-                    hasActiveFilter={hasActiveFilter}
-                    unmatchedDisplay={filter.unmatchedDisplay ?? "dim"}
-                    onToggleUnmatchedDisplay={() =>
-                      setFilter((f) => ({
-                        ...f,
-                        unmatchedDisplay: f.unmatchedDisplay === "hide" ? "dim" : "hide",
-                      }))
-                    }
-                    expandAllSubNodes={expandAllSubNodes}
-                    onToggleExpandAllSubNodes={handleToggleExpandAllSubNodes}
-                    onSelectNode={handleSelectNode}
-                    onSelectGroup={handleSelectGroup}
-                    onRefresh={refreshWorkspace}
-                    onToast={showToast}
-                    canvasInputMode={deviceSettings.canvasInputMode ?? "auto"}
-                    onOpenFollowUpModal={handleOpenFollowUpModal}
-                    onRequestDeleteNode={setPendingDeleteNode}
-                    onFocusNodeComposer={handleFocusNodeComposer}
-                    isVisible={activeTab === "workflow" && workflowViewMode === "map"}
-                    hasOpenModal={hasOpenModal}
-                    reviewingChangeSet={activeReviewChangeSet}
-                    reviewOverrides={reviewOverrides}
-                    onOpenChangeSetReview={handleOpenChangeSetReview}
-                    onFlagWrongEdge={handleFlagWrongEdge}
-                  />
-                ) : (
-                  <MultiFacetSearchView
-                    snapshot={snapshot}
-                    filteredNodes={filteredNodes}
-                    currentMemberId={currentMemberId}
-                    onLocateOnMap={(nid) => handleSelectNode(nid)}
-                    onRequestDeleteNode={setPendingDeleteNode}
-                    onRefresh={refreshWorkspace}
-                    onToast={showToast}
-                  />
-                )}
-
-                {simulationGuideActive &&
-                  hasSimulatedDrill &&
-                  onboardingModalStage === null &&
-                  workflowViewMode === "map" && (
-                    <SimulationMissionCard
+              <Suspense fallback={<div className="flex h-full items-center justify-center bg-paper text-body text-ink-3">Loading...</div>}>
+                <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
+                  {workflowViewMode === "map" ? (
+                    <WorkflowGraph
                       snapshot={snapshot}
                       currentMemberId={currentMemberId}
-                      approvingDispatchId={approvingBannerId}
-                      onFocusNode={(nid) => {
-                        handleSelectNode(nid);
-                        setInspectorCollapsed(false);
-                      }}
-                      onApproveDispatch={async (dispatchId) => {
-                        setApprovingBannerId(dispatchId);
-                        try {
-                          await rossyApi.approveAgentDispatch(dispatchId);
-                          showToast(
-                            "已同意并推给个人 Agent，回到你的 AI 对话框发一句话即可体验零复制直读",
-                          );
-                          await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : String(err));
-                        } finally {
-                          setApprovingBannerId(null);
-                        }
-                      }}
-                      onContinueToInvite={() => {
-                        setSimulationGuideActive(false);
-                        setOnboardingWelcomeMode(false);
-                        setOnboardingModalStage("invite");
-                      }}
-                      onDismiss={() => setSimulationGuideActive(false)}
+                      selectedNodeId={selectedNodeId}
+                      activeGroupId={activeGroupId}
+                      filteredNodeIds={filteredNodeIds}
+                      hasActiveFilter={hasActiveFilter}
+                      unmatchedDisplay={filter.unmatchedDisplay ?? "dim"}
+                      onToggleUnmatchedDisplay={() =>
+                        setFilter((f) => ({
+                          ...f,
+                          unmatchedDisplay: f.unmatchedDisplay === "hide" ? "dim" : "hide",
+                        }))
+                      }
+                      expandAllSubNodes={expandAllSubNodes}
+                      onToggleExpandAllSubNodes={handleToggleExpandAllSubNodes}
+                      onSelectNode={handleSelectNode}
+                      onSelectGroup={handleSelectGroup}
+                      onRefresh={refreshWorkspace}
+                      onToast={showToast}
+                      canvasInputMode={deviceSettings.canvasInputMode ?? "auto"}
+                      onOpenFollowUpModal={handleOpenFollowUpModal}
+                      onRequestDeleteNode={setPendingDeleteNode}
+                      onFocusNodeComposer={handleFocusNodeComposer}
+                      isVisible={activeTab === "workflow" && workflowViewMode === "map"}
+                      hasOpenModal={hasOpenModal}
+                      reviewingChangeSet={activeReviewChangeSet}
+                      reviewOverrides={reviewOverrides}
+                      onOpenChangeSetReview={handleOpenChangeSetReview}
+                      onFlagWrongEdge={handleFlagWrongEdge}
+                    />
+                  ) : (
+                    <MultiFacetSearchView
+                      snapshot={snapshot}
+                      filteredNodes={filteredNodes}
+                      currentMemberId={currentMemberId}
+                      onLocateOnMap={(nid) => handleSelectNode(nid)}
+                      onRequestDeleteNode={setPendingDeleteNode}
+                      onRefresh={refreshWorkspace}
+                      onToast={showToast}
                     />
                   )}
-              </div>
 
-              {activeTab === "inbox" && (
-                <div className="h-full">
-                  <InboxView
-                    snapshot={snapshot}
-                    currentMemberId={currentMemberId}
-                    selectedNodeId={selectedNodeId}
-                    isVisible={activeTab === "inbox"}
-                    hasOpenModal={hasOpenModal}
-                    isItemRead={isItemRead}
-                    onMarkItemRead={handleMarkItemRead}
-                    onToggleItemRead={handleToggleItemRead}
-                    onSelectNode={handleSelectNode}
-                    onOpenChangeSetReview={handleOpenChangeSetReview}
-                    onRefresh={refreshWorkspace}
-                    onToast={showToast}
-                  />
+                  {simulationGuideActive &&
+                    hasSimulatedDrill &&
+                    onboardingModalStage === null &&
+                    workflowViewMode === "map" && (
+                      <SimulationMissionCard
+                        snapshot={snapshot}
+                        currentMemberId={currentMemberId}
+                        approvingDispatchId={approvingBannerId}
+                        onFocusNode={(nid) => {
+                          handleSelectNode(nid);
+                          setInspectorCollapsed(false);
+                        }}
+                        onApproveDispatch={async (dispatchId) => {
+                          setApprovingBannerId(dispatchId);
+                          try {
+                            await rossyApi.approveAgentDispatch(dispatchId);
+                            showToast(
+                              "已同意并推给个人 Agent，回到你的 AI 对话框发一句话即可体验零复制直读",
+                            );
+                            await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setApprovingBannerId(null);
+                          }
+                        }}
+                        onContinueToInvite={() => {
+                          setSimulationGuideActive(false);
+                          setOnboardingWelcomeMode(false);
+                          setOnboardingModalStage("invite");
+                        }}
+                        onDismiss={() => setSimulationGuideActive(false)}
+                      />
+                    )}
                 </div>
-              )}
 
-              <div className={activeTab === "worktrees" ? "h-full" : "hidden"}>
-                <WorktreeRadarView
-                  snapshot={snapshot}
-                  currentMemberId={currentMemberId}
-                  repoPath={deviceSettings.repoPath}
-                  autoWatchEnabled={deviceSettings.autoWatchEnabled}
-                  onConfigureAutoWatch={(cfg) =>
-                    handleUpdateDeviceSettings({
-                      ...deviceSettings,
-                      autoWatchEnabled: cfg.enabled,
-                      repoPath: cfg.repoPath,
-                      autoWatchTargetNodeId: cfg.targetNodeId,
-                    })
-                  }
-                  onOpenSettingsDevice={() => setSettingsSection("device")}
-                  onOpenNode={(nodeId) => handleSelectNode(nodeId)}
-                  onRefresh={refreshWorkspace}
-                  onToast={showToast}
-                />
-              </div>
+                {activeTab === "inbox" && (
+                  <div className="h-full">
+                    <InboxView
+                      snapshot={snapshot}
+                      currentMemberId={currentMemberId}
+                      selectedNodeId={selectedNodeId}
+                      isVisible={activeTab === "inbox"}
+                      hasOpenModal={hasOpenModal}
+                      isItemRead={isItemRead}
+                      onMarkItemRead={handleMarkItemRead}
+                      onToggleItemRead={handleToggleItemRead}
+                      onSelectNode={handleSelectNode}
+                      onOpenChangeSetReview={handleOpenChangeSetReview}
+                      onRefresh={refreshWorkspace}
+                      onToast={showToast}
+                    />
+                  </div>
+                )}
+
+                {activeTab === "worktrees" && (
+                  <div className="h-full">
+                    <WorktreeRadarView
+                      snapshot={snapshot}
+                      currentMemberId={currentMemberId}
+                      repoPath={deviceSettings.repoPath}
+                      autoWatchEnabled={deviceSettings.autoWatchEnabled}
+                      onConfigureAutoWatch={(cfg) =>
+                        handleUpdateDeviceSettings({
+                          ...deviceSettings,
+                          autoWatchEnabled: cfg.enabled,
+                          repoPath: cfg.repoPath,
+                          autoWatchTargetNodeId: cfg.targetNodeId,
+                        })
+                      }
+                      onOpenSettingsDevice={() => setSettingsSection("device")}
+                      onOpenNode={(nodeId) => handleSelectNode(nodeId)}
+                      onRefresh={refreshWorkspace}
+                      onToast={showToast}
+                    />
+                  </div>
+                )}
+              </Suspense>
             </div>
           </div>
 
@@ -3281,6 +3332,7 @@ export function App() {
                       : "w-[392px] shrink-0 overflow-hidden"
                 }
               >
+                <Suspense fallback={<div className="flex h-full items-center justify-center bg-surface text-body text-ink-3">Loading...</div>}>
                 {activeReviewChangeSet ? (
                   <GraphChangeSetReviewPanel
                     changeSet={activeReviewChangeSet}
@@ -3356,6 +3408,7 @@ export function App() {
                     onToast={showToast}
                   />
                 )}
+                </Suspense>
               </div>
             </>
           )}
@@ -3401,106 +3454,118 @@ export function App() {
       )}
 
       {/* 1-Click Team & AI Progress Weekly Report Modal */}
-      {snapshot && (
-        <WeeklyReportModal
-          open={showWeeklyReportModal}
-          onClose={() => setShowWeeklyReportModal(false)}
-          snapshot={snapshot}
-          filteredNodeIds={filteredNodeIds}
-          hasActiveFilter={hasActiveFilter}
-          onToast={(msg) => showToast(msg)}
-        />
+      {snapshot && showWeeklyReportModal && (
+        <Suspense fallback={null}>
+          <WeeklyReportModal
+            open={showWeeklyReportModal}
+            onClose={() => setShowWeeklyReportModal(false)}
+            snapshot={snapshot}
+            filteredNodeIds={filteredNodeIds}
+            hasActiveFilter={hasActiveFilter}
+            onToast={(msg) => showToast(msg)}
+          />
+        </Suspense>
       )}
 
       {/* Unified Hoisted Node Create Dialog (works from Canvas, List, Inbox, and shortcut N) */}
-      {snapshot && (
-        <NodeCreateDialog
-          open={showNewNodeModal}
-          preset={newNodePreset}
-          snapshot={snapshot}
-          currentMemberId={currentMemberId}
-          activeGroupId={activeGroupId}
-          deviceSettings={deviceSettings}
-          onClose={handleCloseNewNodeModal}
-          onCreated={(nid) => {
-            refreshWorkspace();
-            if (nid) handleSelectNode(nid);
-          }}
-          onGraphChangeSetProposed={(csId) => {
-            refreshWorkspace();
-            handleOpenChangeSetReview(csId);
-          }}
-          onToast={showToast}
-        />
+      {snapshot && showNewNodeModal && (
+        <Suspense fallback={null}>
+          <NodeCreateDialog
+            open={showNewNodeModal}
+            preset={newNodePreset}
+            snapshot={snapshot}
+            currentMemberId={currentMemberId}
+            activeGroupId={activeGroupId}
+            deviceSettings={deviceSettings}
+            onClose={handleCloseNewNodeModal}
+            onCreated={(nid) => {
+              refreshWorkspace();
+              if (nid) handleSelectNode(nid);
+            }}
+            onGraphChangeSetProposed={(csId) => {
+              refreshWorkspace();
+              handleOpenChangeSetReview(csId);
+            }}
+            onToast={showToast}
+          />
+        </Suspense>
       )}
 
       {/* Unified 4-Stage Frosted Spotlight Onboarding Modal */}
-      <OnboardingSpotlightModal
-        open={onboardingModalStage !== null}
-        stage={onboardingModalStage ?? "connect"}
-        welcomeMode={onboardingWelcomeMode}
-        showFullJourney={isCurrentUserWorkspaceAdmin}
-        snapshot={snapshot}
-        projects={projects}
-        activeProfile={activeProfile}
-        simBusy={simBusy}
-        onChangeStage={(nextStage) => {
-          if (onboardingWelcomeMode) markWelcomeSeen();
-          setOnboardingModalStage(nextStage);
-        }}
-        onClose={() => {
-          if (onboardingWelcomeMode) markWelcomeSeen();
-          setOnboardingModalStage(null);
-          setOnboardingWelcomeMode(false);
-        }}
-        onFinishOnboarding={() => {
-          markWelcomeSeen();
-          handleDismissOnboarding();
-          setOnboardingModalStage(null);
-          setOnboardingWelcomeMode(false);
-          setSimulationGuideActive(false);
-        }}
-        onDisplayNameUpdated={(nextName) => {
-          updateProfileMemberMetadata(activeProfile.id, { displayName: nextName });
-          setSavedProfiles(listSavedProfiles());
-          setActiveProfile((prev) => (prev ? { ...prev, displayName: nextName } : prev));
-          refreshWorkspace();
-        }}
-        onRefresh={refreshWorkspace}
-        onToast={showToast}
-        onStartSimulation={handleRunSimulation}
-        onOpenFullSettings={() => setSettingsSection("my_agents")}
-        onGraduateCreateProject={handleGraduateCreateProject}
-      />
+      {onboardingModalStage !== null && (
+        <Suspense fallback={null}>
+          <OnboardingSpotlightModal
+            open={onboardingModalStage !== null}
+            stage={onboardingModalStage ?? "connect"}
+            welcomeMode={onboardingWelcomeMode}
+            showFullJourney={isCurrentUserWorkspaceAdmin}
+            snapshot={snapshot}
+            projects={projects}
+            activeProfile={activeProfile}
+            simBusy={simBusy}
+            onChangeStage={(nextStage) => {
+              if (onboardingWelcomeMode) markWelcomeSeen();
+              setOnboardingModalStage(nextStage);
+            }}
+            onClose={() => {
+              if (onboardingWelcomeMode) markWelcomeSeen();
+              setOnboardingModalStage(null);
+              setOnboardingWelcomeMode(false);
+            }}
+            onFinishOnboarding={() => {
+              markWelcomeSeen();
+              handleDismissOnboarding();
+              setOnboardingModalStage(null);
+              setOnboardingWelcomeMode(false);
+              setSimulationGuideActive(false);
+            }}
+            onDisplayNameUpdated={(nextName) => {
+              updateProfileMemberMetadata(activeProfile.id, { displayName: nextName });
+              setSavedProfiles(listSavedProfiles());
+              setActiveProfile((prev) => (prev ? { ...prev, displayName: nextName } : prev));
+              refreshWorkspace();
+            }}
+            onRefresh={refreshWorkspace}
+            onToast={showToast}
+            onStartSimulation={handleRunSimulation}
+            onOpenFullSettings={() => setSettingsSection("my_agents")}
+            onGraduateCreateProject={handleGraduateCreateProject}
+          />
+        </Suspense>
+      )}
 
       {/* Full-Screen Settings Center (works even when offline so Server URL is always reachable!) */}
-      <SettingsCenter
-        open={settingsSection !== null}
-        initialSection={settingsSection ?? "my_agents"}
-        snapshot={snapshot}
-        activeProfile={activeProfile}
-        serverOnline={serverOnline}
-        deviceSettings={deviceSettings}
-        onUpdateDeviceSettings={handleUpdateDeviceSettings}
-        onSwitchServerLogin={() => setShowAddAccountModal(true)}
-        onClose={() => setSettingsSection(null)}
-        onRefresh={refreshWorkspace}
-        onToast={showToast}
-        onRunSimulation={() => void handleRunSimulation()}
-        onClearSimulation={() => void handleClearSimulation()}
-        onProjectsChanged={(removedProjectId) => {
-          const nextTarget =
-            removedProjectId && removedProjectId === activeProjectId
-              ? undefined
-              : activeProjectId;
-          if (removedProjectId && removedProjectId === activeProjectId) {
-            setSelectedNodeId(null);
-            setReviewingChangeSetId(null);
-          }
-          void loadProjectsAndSnapshot(nextTarget, currentMemberId);
-        }}
-        simBusy={simBusy}
-      />
+      {settingsSection !== null && (
+        <Suspense fallback={null}>
+          <SettingsCenter
+            open={settingsSection !== null}
+            initialSection={settingsSection ?? "my_agents"}
+            snapshot={snapshot}
+            activeProfile={activeProfile}
+            serverOnline={serverOnline}
+            deviceSettings={deviceSettings}
+            onUpdateDeviceSettings={handleUpdateDeviceSettings}
+            onSwitchServerLogin={() => setShowAddAccountModal(true)}
+            onClose={() => setSettingsSection(null)}
+            onRefresh={refreshWorkspace}
+            onToast={showToast}
+            onRunSimulation={() => void handleRunSimulation()}
+            onClearSimulation={() => void handleClearSimulation()}
+            onProjectsChanged={(removedProjectId) => {
+              const nextTarget =
+                removedProjectId && removedProjectId === activeProjectId
+                  ? undefined
+                  : activeProjectId;
+              if (removedProjectId && removedProjectId === activeProjectId) {
+                setSelectedNodeId(null);
+                setReviewingChangeSetId(null);
+              }
+              void loadProjectsAndSnapshot(nextTarget, currentMemberId);
+            }}
+            simBusy={simBusy}
+          />
+        </Suspense>
+      )}
 
       {/* New Project Dialog */}
       <Dialog
@@ -3673,20 +3738,22 @@ export function App() {
 
       {/* Add Account / Re-authenticate Expired Account Modal */}
       {showAddAccountModal && (
-        <AuthScreen
-          mode="modal"
-          initialServerUrl={reauthTarget?.serverUrl ?? activeProfile.serverUrl}
-          initialEmail={reauthTarget?.email}
-          onClose={() => {
-            setShowAddAccountModal(false);
-            setReauthTarget(null);
-          }}
-          onAuthenticated={(profile) => {
-            setShowAddAccountModal(false);
-            setReauthTarget(null);
-            handleSwitchAccountProfile(profile);
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthScreen
+            mode="modal"
+            initialServerUrl={reauthTarget?.serverUrl ?? activeProfile.serverUrl}
+            initialEmail={reauthTarget?.email}
+            onClose={() => {
+              setShowAddAccountModal(false);
+              setReauthTarget(null);
+            }}
+            onAuthenticated={(profile) => {
+              setShowAddAccountModal(false);
+              setReauthTarget(null);
+              handleSwitchAccountProfile(profile);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Floating Realtime Consent Card for incoming Requests / Handoff Docs */}

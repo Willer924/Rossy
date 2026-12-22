@@ -174,9 +174,10 @@ async function collectSse(
   url: string,
   during: () => Promise<void>,
   settleMs = 150,
+  headers?: Record<string, string>,
 ): Promise<string> {
   const ac = new AbortController();
-  const res = await fetch(url, { signal: ac.signal });
+  const res = await fetch(url, { signal: ac.signal, ...(headers ? { headers } : {}) });
   assert.equal(res.status, 200);
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
@@ -266,7 +267,9 @@ test("S2: re-registering an existing agent id cannot hijack it or leak its token
     assert.equal(hijack.status, 403);
     assert.equal(hijack.json.agent, undefined);
     assert.equal(srv.store.getAgent(bobAgent.id)?.ownerMemberId, t.bobId);
-    assert.equal(srv.store.getAgent(bobAgent.id)?.token, bobAgent.token);
+    // Security: plaintext agent token must NOT be persisted in SQLite; lookup still works via tokenHash.
+    assert.equal(srv.store.getAgent(bobAgent.id)?.token, undefined);
+    assert.equal(srv.store.getAgentByToken(bobAgent.token)?.id, bobAgent.id);
 
     // Owner re-registration works but never echoes the existing token.
     const reReg = await srv.api(t.bobToken, "POST", "/api/v1/agents", {
@@ -336,7 +339,13 @@ test("S3: agent tokens — scopes enforced on REST, human-only routes, revocatio
       });
       assert.equal(r.status, 401, `${method} ${path} must reject a revoked token`);
     }
-    const sse = await fetch(`${srv.baseUrl}/api/v1/events?token=${agent.token}`);
+    // Strict mode blocks plaintext ?token= in SSE URLs; revoked agent Bearer header is also 401 + audited.
+    const sseQueryBlocked = await fetch(`${srv.baseUrl}/api/v1/events?token=${agent.token}`);
+    assert.equal(sseQueryBlocked.status, 401);
+    await sseQueryBlocked.body?.cancel();
+    const sse = await fetch(`${srv.baseUrl}/api/v1/events`, {
+      headers: { authorization: `Bearer ${agent.token}` },
+    });
     assert.equal(sse.status, 401);
     await sse.body?.cancel();
     assert.ok(
@@ -364,27 +373,33 @@ test("S4: SSE only delivers events the subscriber may see", async () => {
       title: "机密并购谈判节点",
     });
 
-    // Subscribing to a project you cannot see is forbidden.
+    // Subscribing to a project you cannot see is forbidden (using safe Authorization header).
     const forbidden = await fetch(
-      `${srv.baseUrl}/api/v1/events?token=${t.linToken}&projectId=${t.privateProjectId}`,
+      `${srv.baseUrl}/api/v1/events?projectId=${t.privateProjectId}`,
+      { headers: { authorization: `Bearer ${t.linToken}` } },
     );
     assert.equal(forbidden.status, 403);
     await forbidden.body?.cancel();
 
     let sharedNodeId = "";
-    const linStream = await collectSse(`${srv.baseUrl}/api/v1/events?token=${t.linToken}`, async () => {
-      const req = await srv.api(t.aliceToken, "POST", `/api/v1/nodes/${privNode.id}/requests`, {
-        body: "机密：收购报价上限 3 亿",
-        targetMemberIds: [t.aliceId],
-      });
-      assert.equal(req.status, 201);
-      sharedNodeId = (
-        await createNode(srv, t.bobToken, {
-          projectId: t.sharedProjectId,
-          title: "共享看板公开节点",
-        })
-      ).id;
-    });
+    const linStream = await collectSse(
+      `${srv.baseUrl}/api/v1/events`,
+      async () => {
+        const req = await srv.api(t.aliceToken, "POST", `/api/v1/nodes/${privNode.id}/requests`, {
+          body: "机密：收购报价上限 3 亿",
+          targetMemberIds: [t.aliceId],
+        });
+        assert.equal(req.status, 201);
+        sharedNodeId = (
+          await createNode(srv, t.bobToken, {
+            projectId: t.sharedProjectId,
+            title: "共享看板公开节点",
+          })
+        ).id;
+      },
+      150,
+      { authorization: `Bearer ${t.linToken}` },
+    );
     assert.ok(linStream.includes(sharedNodeId), "positive control: shared-project event delivered");
     assert.ok(!linStream.includes(privNode.id), "private-project event must NOT reach Lin");
     assert.ok(!linStream.includes("收购报价"), "private request body must NOT reach Lin");
