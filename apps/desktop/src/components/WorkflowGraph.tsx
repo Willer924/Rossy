@@ -32,7 +32,9 @@ import {
   Loader2,
   Lock,
   Minus,
+  MousePointer2,
   Plus,
+  Radio,
   Save,
   Sparkles,
   UserPlus,
@@ -50,17 +52,20 @@ import {
 import { rossyApi } from "../api";
 import type {
   AgentInfo,
+  AgentSession,
   CanvasInputMode,
   CanvasLayoutMode,
   EdgeOriginRecord,
   EnrichedWorkNode,
   FileConflictAdvisory,
+  FileLease,
   GraphChangeSet,
   GraphOp,
   GraphOpOverride,
   Member,
   PriorityLevel,
   ProjectGroup,
+  ProjectPresenceMember,
   ProjectSnapshot,
   ProjectTrack,
   WorktreeSnapshot,
@@ -121,6 +126,10 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   reusedInPreview?: boolean;
   worktree?: WorktreeSnapshot;
   conflictFile?: string;
+  activeLeases?: FileLease[];
+  activeSession?: AgentSession;
+  pendingSteeringCount?: number;
+  presentMembers?: ProjectPresenceMember[];
   microChildren: EnrichedWorkNode[];
   assigneePickerOpen: boolean;
   onSelectSubNode: (id: string) => void;
@@ -550,6 +559,10 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     reusedInPreview,
     worktree,
     conflictFile,
+    activeLeases = [],
+    activeSession,
+    pendingSteeringCount = 0,
+    presentMembers = [],
     microChildren,
     assigneePickerOpen,
     onSelectSubNode,
@@ -644,6 +657,59 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             {(derivedState.reasons[0] || workNode.description) && (
               <div className="mt-1 line-clamp-2 text-caption text-ink-2">
                 {derivedState.reasons[0] ? trReason(derivedState.reasons[0]) : workNode.description}
+              </div>
+            )}
+
+            {/* Live Agent Session, Advisory File Leases & Online Teammate Presence */}
+            {(activeSession || activeLeases.length > 0 || pendingSteeringCount > 0 || presentMembers.length > 0) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
+                {activeSession && activeSession.state !== "complete" && (
+                  <span
+                    title={`${activeSession.agentName ?? activeSession.agentId}: ${activeSession.currentStep || activeSession.state}`}
+                    className={`inline-flex max-w-[238px] items-center gap-1 rounded-tag px-1.5 py-0.5 font-medium ${
+                      activeSession.state === "error"
+                        ? "bg-danger-soft text-danger"
+                        : activeSession.state === "awaiting_input" || activeSession.state === "stale"
+                          ? "bg-warn-soft text-warn"
+                          : "bg-ok-soft text-ok"
+                    }`}
+                  >
+                    <Radio className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
+                      {activeSession.agentName ?? activeSession.agentId}
+                      {activeSession.currentStep ? ` · ${activeSession.currentStep}` : ""}
+                    </span>
+                  </span>
+                )}
+                {activeLeases.length > 0 && (
+                  <span
+                    title={activeLeases
+                      .map((l) => `${l.patterns.join(", ")}${l.reason ? ` (${l.reason})` : ""}`)
+                      .join(" | ")}
+                    className="inline-flex items-center gap-1 rounded-tag bg-warn-soft px-1.5 py-0.5 font-mono font-medium text-warn"
+                  >
+                    <Lock className="h-3 w-3 shrink-0" />
+                    {activeLeases.reduce((acc, l) => acc + l.patterns.length, 0)}
+                  </span>
+                )}
+                {pendingSteeringCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
+                    {t(`纠偏 ${pendingSteeringCount}`, `Steer ${pendingSteeringCount}`)}
+                  </span>
+                )}
+                {presentMembers.slice(0, 3).map((pm) => (
+                  <span
+                    key={pm.memberId}
+                    title={t(`${pm.displayName} 正在查看此节点`, `${pm.displayName} is viewing this node`)}
+                    className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-medium text-ink-2"
+                  >
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: identityColor(pm.memberId) }}
+                    />
+                    <span className="max-w-[68px] truncate">{pm.displayName}</span>
+                  </span>
+                ))}
               </div>
             )}
 
@@ -1063,6 +1129,8 @@ function SpatialWorkflowCanvas({
   reviewOverrides = {},
   onOpenChangeSetReview,
   onFlagWrongEdge,
+  livePresence,
+  onCursorMove,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -1091,6 +1159,8 @@ function SpatialWorkflowCanvas({
   reviewOverrides?: Record<number, GraphOpOverride>;
   onOpenChangeSetReview?: (changeSetId: string) => void;
   onFlagWrongEdge?: (nodeId: string, depNodeId: string) => void | Promise<void>;
+  livePresence?: ProjectPresenceMember[];
+  onCursorMove?: (flowX: number, flowY: number) => void;
 }) {
   const { isEn, t } = useI18n();
   const reactFlow = useReactFlow();
@@ -1114,6 +1184,11 @@ function SpatialWorkflowCanvas({
   const [contextMenuAnchor, setContextMenuAnchor] = useState<NodeContextMenuAnchor | null>(null);
   const [autoDetectedMouse, setAutoDetectedMouse] = useState(false);
   const [busyGhostKey, setBusyGhostKey] = useState<string | null>(null);
+  const lastCursorEmitRef = useRef(0);
+  const effectivePresence = useMemo(
+    () => livePresence ?? snapshot.presence ?? [],
+    [livePresence, snapshot.presence],
+  );
 
   const visiblePendingChangeSets = useMemo(() => {
     const list = [...(snapshot.pendingGraphChangeSets ?? [])];
@@ -1734,6 +1809,16 @@ function SpatialWorkflowCanvas({
       const conflict = snapshot.conflicts.find((c: FileConflictAdvisory) =>
         c.participants.some((p) => p.nodeId === wn.id),
       );
+      const activeLeases = (snapshot.fileLeases ?? []).filter((l) => l.nodeId === wn.id);
+      const activeSession = (snapshot.agentSessions ?? []).find(
+        (s) => s.nodeId === wn.id && s.state !== "complete",
+      );
+      const pendingSteeringCount = (snapshot.steeringDirectives ?? []).filter(
+        (d) => d.nodeId === wn.id && (d.status === "pending" || d.status === "delivered"),
+      ).length;
+      const presentMembers = effectivePresence.filter(
+        (p) => p.focusedNodeId === wn.id && p.memberId !== currentMemberId,
+      );
       const childSub = isSubNode(wn);
       const parentIds = getAllParentIds(wn);
       const vis = visibilityMap.get(wn.id);
@@ -1813,6 +1898,10 @@ function SpatialWorkflowCanvas({
           reusedInPreview: reusedExistingIds.has(wn.id),
           worktree,
           ...(conflict ? { conflictFile: conflict.filePath } : {}),
+          activeLeases,
+          ...(activeSession ? { activeSession } : {}),
+          pendingSteeringCount,
+          presentMembers,
           microChildren,
           assigneePickerOpen: assigneeAnchor?.nodeId === wn.id,
           onSelectSubNode: (id: string) => onSelectNode(id),
@@ -2143,6 +2232,7 @@ function SpatialWorkflowCanvas({
     visibilityMap,
     contextIds,
     lodMode,
+    effectivePresence,
     myAssignedCount,
     assigneeAnchor?.nodeId,
     selectedEdgeId,
@@ -2476,6 +2566,18 @@ function SpatialWorkflowCanvas({
       ref={containerRef}
       data-rossy-canvas="true"
       className="relative h-full w-full bg-paper"
+      onPointerMove={(e) => {
+        if (!onCursorMove) return;
+        const now = Date.now();
+        if (now - lastCursorEmitRef.current < 1200) return;
+        lastCursorEmitRef.current = now;
+        try {
+          const pt = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          onCursorMove(pt.x, pt.y);
+        } catch {
+          // ignore before viewport init
+        }
+      }}
     >
       <ReactFlow
         nodes={nodes}
@@ -2650,6 +2752,43 @@ function SpatialWorkflowCanvas({
           />
         )}
       </ReactFlow>
+
+      {/* Multiplayer Remote Cursors Overlay */}
+      {effectivePresence
+        .filter(
+          (p) =>
+            p.memberId !== currentMemberId &&
+            typeof p.cursorX === "number" &&
+            typeof p.cursorY === "number",
+        )
+        .map((p) => {
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (!rect) return null;
+          let screenPt: { x: number; y: number };
+          try {
+            screenPt = reactFlow.flowToScreenPosition({ x: p.cursorX!, y: p.cursorY! });
+          } catch {
+            return null;
+          }
+          const left = screenPt.x - rect.left;
+          const top = screenPt.y - rect.top;
+          if (left < 0 || top < 0 || left > rect.width || top > rect.height) return null;
+          const color = identityColor(p.memberId);
+          return (
+            <div
+              key={p.memberId}
+              className="pointer-events-none absolute z-30 flex items-start gap-1 transition-all duration-300"
+              style={{ transform: `translate(${Math.round(left)}px, ${Math.round(top)}px)` }}
+            >
+              <MousePointer2 className="h-4 w-4" style={{ color }} />
+              <span
+                className="rounded-tag border border-rule bg-surface/95 px-1.5 py-0.5 text-caption font-medium text-ink shadow-card"
+              >
+                {p.displayName}
+              </span>
+            </div>
+          );
+        })}
 
       {/* Top-center floating bar: quick locate + 1-click confirm all for live on-canvas AI draft nodes */}
       {!selectedDepEdge &&

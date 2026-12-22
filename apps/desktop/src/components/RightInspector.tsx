@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -58,6 +59,7 @@ import {
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
 import { NodeArtifactsSection, UpstreamHandoffsSection } from "./NodeArtifactsSection";
+import { NodeCollabIntelSection } from "./NodeCollabIntelSection";
 import { NodeExecutionSection } from "./NodeExecutionSection";
 import { PredecessorPicker } from "./PredecessorPicker";
 import { InferredStatusBadge, PriorityBadge, TrackBadge } from "./StatusBadge";
@@ -1913,6 +1915,33 @@ export function RightInspector({
                             ))}
                           </ul>
                         )}
+
+                        <div className="mt-1 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await rossyApi.createProjectLore(snapshot.project.id, {
+                                  title: `${node.title} · 讨论共识`.slice(0, 100),
+                                  body: item.body.slice(0, 1500),
+                                  category: "decision",
+                                  sourceNodeId: node.id,
+                                  sourceThreadItemId: item.id,
+                                  pinned: false,
+                                });
+                                onToast("已将该条讨论沉淀为项目团队约定（Team Lore）");
+                                onRefresh();
+                              } catch (err) {
+                                onToast(err instanceof Error ? err.message : String(err));
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-btn px-1.5 py-0.5 text-caption text-ink-3 hover:bg-sunken hover:text-ink"
+                            title="将这条讨论沉淀为项目持久团队记忆，供所有异构 Agent 自动读取"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            沉淀约定
+                          </button>
+                        </div>
                       </div>
                     </li>
                   );
@@ -1929,6 +1958,7 @@ export function RightInspector({
               <div className="pb-4">
                 <UpstreamHandoffsSection
                   node={node}
+                  currentMemberId={currentMemberId}
                   entries={upstreamHandoffs}
                   memberName={memberName}
                   agentName={agentName}
@@ -2408,6 +2438,17 @@ export function RightInspector({
                 )}
               </section>
             )}
+
+            {/* Live Agent Session, Mid-Flight Steering & Advisory File Leases */}
+            <section className="py-4">
+              <NodeCollabIntelSection
+                snapshot={snapshot}
+                node={node}
+                currentMemberId={currentMemberId}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            </section>
 
             {/* Local Agent Execution Loop */}
             <section className="py-4">

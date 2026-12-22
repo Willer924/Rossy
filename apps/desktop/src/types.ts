@@ -782,6 +782,11 @@ export interface ProjectSnapshot {
   chatBotChannels?: ProjectChatBotChannel[];
   pendingGraphChangeSets?: GraphChangeSet[];
   edgeOrigins?: EdgeOriginRecord[];
+  fileLeases?: FileLease[];
+  projectLore?: ProjectLoreEntry[];
+  agentSessions?: AgentSession[];
+  steeringDirectives?: SteeringDirective[];
+  presence?: ProjectPresenceMember[];
 }
 
 export interface DetectedLocalAgent {
@@ -981,4 +986,173 @@ export interface DeviceSettingsV2 {
   themeMode?: ThemeMode;
   sidebarPinned?: boolean;
   notifications: NotificationPrefs;
+}
+
+export interface FileLease {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  nodeId: string;
+  holderMemberId: string;
+  holderAgentId?: string;
+  patterns: string[];
+  reason: string;
+  exclusive: boolean;
+  createdAt: string;
+  expiresAt: string;
+  releasedAt?: string;
+}
+
+export interface FileLeaseConflict {
+  requestedPattern: string;
+  existingLeaseId: string;
+  existingPattern: string;
+  holderMemberId: string;
+  holderAgentId?: string;
+  nodeId: string;
+  reason: string;
+  expiresAt: string;
+}
+
+export type ProjectLoreCategory = "architecture" | "convention" | "decision" | "pitfall";
+
+export interface ProjectLoreEntry {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  title: string;
+  body: string;
+  category: ProjectLoreCategory;
+  scopeGlobs: string[];
+  sourceNodeId?: string;
+  sourceThreadItemId?: string;
+  sourceDraftId?: string;
+  createdByMemberId: string;
+  createdByAgentId?: string;
+  pinned: boolean;
+  status: "active" | "archived";
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AgentSessionState =
+  | "pending"
+  | "active"
+  | "awaiting_input"
+  | "error"
+  | "complete"
+  | "stale";
+
+export type AgentPlanReviewStatus = "none" | "proposed" | "approved" | "changes_requested";
+
+export interface AgentSession {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  nodeId: string;
+  memberId: string;
+  agentId: string;
+  agentName?: string;
+  agentKind?: AgentKind;
+  state: AgentSessionState;
+  rawState?: AgentSessionState;
+  currentStep: string;
+  planSummary?: string;
+  plannedFiles: string[];
+  planStatus: AgentPlanReviewStatus;
+  planReviewNote?: string;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  updatedAt: string;
+}
+
+export type SteeringDirectiveStatus = "pending" | "delivered" | "acknowledged" | "dismissed";
+
+export interface SteeringDirective {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  nodeId: string;
+  targetMemberId: string;
+  targetAgentId?: string;
+  authorMemberId: string;
+  priority: "normal" | "urgent";
+  body: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  quote?: string;
+  status: SteeringDirectiveStatus;
+  createdAt: string;
+  deliveredAt?: string;
+  acknowledgedAt?: string;
+}
+
+export type PresenceActivityMode = "viewing" | "editing" | "reviewing";
+
+export interface ProjectPresenceMember {
+  memberId: string;
+  displayName: string;
+  projectId: string;
+  focusedNodeId?: string;
+  cursorX?: number;
+  cursorY?: number;
+  mode: PresenceActivityMode;
+  activeAgentId?: string;
+  updatedAt: string;
+}
+
+export interface AgentEfficiencyBreakdown {
+  agentId: string;
+  agentName: string;
+  agentKind: AgentKind;
+  ownerMemberId: string;
+  ownerName: string;
+  totalDrafts: number;
+  approvedDrafts: number;
+  editedDrafts: number;
+  dismissedDrafts: number;
+  firstPassApprovalRate: number | null;
+  reworkRate: number | null;
+  autoPublishedReplies: number;
+  mcpCalls: number;
+  steeringReceived: number;
+  activeLeases: number;
+}
+
+export interface NodeReworkBottleneck {
+  nodeId: string;
+  title: string;
+  track: ProjectTrack;
+  draftsTotal: number;
+  reworkCount: number;
+  steeringCount: number;
+  blockedRequests: number;
+}
+
+export interface ProjectEfficiencyMetrics {
+  projectId: string;
+  generatedAt: string;
+  windowDays: number;
+  summary: {
+    totalDrafts: number;
+    approvedUnedited: number;
+    editedAndSent: number;
+    dismissedOrStale: number;
+    firstPassApprovalRate: number | null;
+    reworkRate: number | null;
+    l3AutoPublishedCount: number;
+    l2PreflightCount: number;
+    l3AutonomousRatio: number | null;
+    medianHandoffConsentMinutes: number | null;
+    medianHandoffAgentReadMinutes: number | null;
+    totalMcpCalls: number;
+    steeringTotal: number;
+    steeringAcknowledged: number;
+    activeLeasesCount: number;
+    leaseConflictsPrevented: number;
+    activeLoreCount: number;
+  };
+  byAgent: AgentEfficiencyBreakdown[];
+  bottleneckNodes: NodeReworkBottleneck[];
 }
