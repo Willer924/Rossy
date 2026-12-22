@@ -18,6 +18,7 @@ import { McpService } from "./services/mcp.service.ts";
 import { AuthWorkspaceService } from "./services/auth-workspace.service.ts";
 import { GraphChangeSetService } from "./services/graph-changeset.service.ts";
 import { ChatBotService } from "./services/chatbot.service.ts";
+import { CollaborationIntelService } from "./services/collaboration-intel.service.ts";
 import type {
   AgentAuthContext,
   EnrichedWorkNode,
@@ -92,6 +93,7 @@ export class RossyService {
   readonly auth: AuthWorkspaceService;
   readonly graph: GraphChangeSetService;
   readonly chatBots: ChatBotService;
+  readonly intel: CollaborationIntelService;
 
   constructor(store: RossyStore, realtime: RealtimeHub, options: RossyServiceOptions = {}) {
     this.store = store;
@@ -191,6 +193,7 @@ export class RossyService {
     this.auth = new AuthWorkspaceService(this);
     this.graph = new GraphChangeSetService(this);
     this.chatBots = new ChatBotService(this);
+    this.intel = new CollaborationIntelService(this);
 
     // Initialize runtime lifecycle hooks
     this.snapshot.initBroadcastTracking();
@@ -202,6 +205,7 @@ export class RossyService {
     this.snapshot.dispose();
     this.collab.dispose();
     this.graph.dispose();
+    this.intel.dispose();
   }
 
   // ---- AccessControlService Facade ----
@@ -1327,5 +1331,73 @@ export class RossyService {
     results: Array<{ botId: string; name: string; platform: ChatBotPlatform; ok: boolean; error?: string }>;
   }> {
     return await this.chatBots.pushWeeklyReportToChatBots(auth, projectId, input, baseUrlOverride);
+  }
+
+  // ---- CollaborationIntelService Facade (Leases, Lore, Sessions, Steering, Presence, Efficiency) ----
+
+  reserveFiles(...args: Parameters<CollaborationIntelService["reserveFiles"]>) {
+    return this.intel.reserveFiles(...args);
+  }
+
+  releaseFileLease(...args: Parameters<CollaborationIntelService["releaseFileLease"]>) {
+    return this.intel.releaseFileLease(...args);
+  }
+
+  listActiveFileLeases(...args: Parameters<CollaborationIntelService["listActiveFileLeases"]>) {
+    return this.intel.listActiveFileLeases(...args);
+  }
+
+  listProjectLore(...args: Parameters<CollaborationIntelService["listProjectLore"]>) {
+    return this.intel.listProjectLore(...args);
+  }
+
+  createProjectLore(...args: Parameters<CollaborationIntelService["createProjectLore"]>) {
+    return this.intel.createProjectLore(...args);
+  }
+
+  updateProjectLore(...args: Parameters<CollaborationIntelService["updateProjectLore"]>) {
+    return this.intel.updateProjectLore(...args);
+  }
+
+  deleteProjectLore(...args: Parameters<CollaborationIntelService["deleteProjectLore"]>) {
+    return this.intel.deleteProjectLore(...args);
+  }
+
+  upsertAgentSession(...args: Parameters<CollaborationIntelService["upsertAgentSession"]>) {
+    return this.intel.upsertAgentSession(...args);
+  }
+
+  reviewAgentSessionPlan(...args: Parameters<CollaborationIntelService["reviewAgentSessionPlan"]>) {
+    return this.intel.reviewAgentSessionPlan(...args);
+  }
+
+  createSteeringDirective(...args: Parameters<CollaborationIntelService["createSteeringDirective"]>) {
+    return this.intel.createSteeringDirective(...args);
+  }
+
+  acknowledgeSteeringDirective(
+    ...args: Parameters<CollaborationIntelService["acknowledgeSteeringDirective"]>
+  ) {
+    return this.intel.acknowledgeSteeringDirective(...args);
+  }
+
+  dismissSteeringDirective(
+    ...args: Parameters<CollaborationIntelService["dismissSteeringDirective"]>
+  ) {
+    return this.intel.dismissSteeringDirective(...args);
+  }
+
+  heartbeatPresence(...args: Parameters<CollaborationIntelService["heartbeatPresence"]>) {
+    return this.intel.heartbeatPresence(...args);
+  }
+
+  listProjectPresence(...args: Parameters<CollaborationIntelService["listProjectPresence"]>) {
+    return this.intel.listProjectPresence(...args);
+  }
+
+  getProjectEfficiencyMetrics(
+    ...args: Parameters<CollaborationIntelService["getProjectEfficiencyMetrics"]>
+  ) {
+    return this.intel.getProjectEfficiencyMetrics(...args);
   }
 }

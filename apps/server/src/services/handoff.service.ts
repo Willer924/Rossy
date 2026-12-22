@@ -990,12 +990,66 @@ export class HandoffService {
       }
     }
 
+    const steeringDirectives = this.host.intel
+      .popPendingSteeringForAgent(auth, {
+        ...(opts.projectId ? { projectId: opts.projectId } : {}),
+        markDelivered: true,
+      })
+      .map((d) => ({
+        directiveId: d.id,
+        projectId: d.projectId,
+        nodeId: d.nodeId,
+        nodeTitle: this.store.getNode(d.nodeId)?.title ?? d.nodeId,
+        authorName: memberName(d.authorMemberId),
+        priority: d.priority,
+        body: d.body,
+        ...(d.artifactId ? { artifactId: d.artifactId } : {}),
+        ...(typeof d.artifactVersion === "number" ? { artifactVersion: d.artifactVersion } : {}),
+        ...(d.quote ? { quote: d.quote } : {}),
+        createdAt: d.createdAt,
+      }));
+
+    // Include concise active Team Lore for projects involved in approved dispatches or active steering.
+    const loreProjectIds = new Set<string>();
+    if (opts.projectId) loreProjectIds.add(opts.projectId);
+    for (const item of approvedItems) {
+      if (typeof item.projectId === "string") loreProjectIds.add(item.projectId);
+    }
+    for (const s of steeringDirectives) {
+      loreProjectIds.add(s.projectId);
+    }
+    const matchedLore: Array<{
+      id: string;
+      projectId: string;
+      title: string;
+      body: string;
+      category: string;
+      scopeGlobs: string[];
+      pinned: boolean;
+    }> = [];
+    for (const pid of loreProjectIds) {
+      const entries = this.host.intel.getMatchedLoreForContext(pid, [], 4);
+      for (const e of entries) {
+        matchedLore.push({
+          id: e.id,
+          projectId: e.projectId,
+          title: e.title,
+          body: e.body,
+          category: e.category,
+          scopeGlobs: e.scopeGlobs,
+          pinned: e.pinned,
+        });
+      }
+    }
+
     return {
       memberId: auth.memberId,
       agentId: agent?.id ?? auth.agentId ?? null,
       agentName: agent?.name ?? null,
       approvedItems,
       awaitingConsentItems,
+      steeringDirectives,
+      matchedLore: matchedLore.slice(0, 6),
     };
   }
 

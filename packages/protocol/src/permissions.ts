@@ -32,6 +32,8 @@ export function requiredScopeForMcpTool(
     case "rossy_check_file_conflicts":
     case "rossy_get_graph_context":
     case "rossy_read_artifact":
+    case "rossy_list_file_leases":
+    case "rossy_list_project_lore":
       return "read";
     case "rossy_get_owner_drafts":
       return "owner_private";
@@ -41,6 +43,10 @@ export function requiredScopeForMcpTool(
       return args.mode === "recommend" ? "read" : "write_collab";
     case "rossy_report_progress":
     case "rossy_publish_artifact":
+    case "rossy_reserve_files":
+    case "rossy_release_file_leases":
+    case "rossy_update_agent_session":
+    case "rossy_ack_steering":
       return "write_progress";
     case "rossy_propose_graph_changes":
       return "write_graph";
@@ -48,6 +54,7 @@ export function requiredScopeForMcpTool(
     case "rossy_submit_reply":
     case "rossy_submit_request":
     case "rossy_answer_elicitation":
+    case "rossy_record_project_lore":
       return "write_collab";
     default:
       return "write_collab";
@@ -139,6 +146,10 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/archive$/.test(path)) ||
     (m === "DELETE" && /^\/api\/v1\/projects\/[^/]+$/.test(path)) ||
     (m === "GET" && /^\/api\/v1\/projects\/[^/]+\/graph-metrics$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/agent-session\/plan-review$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/steering$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/steering\/[^/]+\/dismiss$/.test(path)) ||
+    (m === "DELETE" && /^\/api\/v1\/projects\/[^/]+\/lore\/[^/]+$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {
     return "human_only";
@@ -146,6 +157,7 @@ export function requiredScopeForRestRoute(
 
   if (m === "GET" || m === "HEAD") return "read";
   if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/check-duplicate$/.test(path)) return "read";
+  if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/presence$/.test(path)) return "read";
   if (m === "POST" && path === "/api/v1/auth/logout") return "read";
   if (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/graph-changesets$/.test(path)) {
     return "write_graph";
@@ -153,7 +165,14 @@ export function requiredScopeForRestRoute(
 
   if (/^\/api\/v1\/requests\/[^/]+\/(votes|finalize-triage)$/.test(path)) return "triage";
   if (/^\/api\/v1\/demo\/requests\/[^/]+\/simulate-triage$/.test(path)) return "triage";
-  if (path === "/api/v1/worktrees" || path === "/api/v1/integrations/github/sync-pr") {
+  if (
+    path === "/api/v1/worktrees" ||
+    path === "/api/v1/integrations/github/sync-pr" ||
+    /^\/api\/v1\/nodes\/[^/]+\/file-leases$/.test(path) ||
+    /^\/api\/v1\/file-leases\/[^/]+\/release$/.test(path) ||
+    /^\/api\/v1\/nodes\/[^/]+\/agent-session$/.test(path) ||
+    /^\/api\/v1\/steering\/[^/]+\/ack$/.test(path)
+  ) {
     return "write_progress";
   }
   return "write_collab";

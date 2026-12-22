@@ -10,6 +10,8 @@ import type {
   AgentExecutionStatus,
   AgentKind,
   AgentScope,
+  AgentSession,
+  AgentSessionState,
   ArtifactRef,
   AuthChallenge,
   AuthChallengeProof,
@@ -22,6 +24,8 @@ import type {
   ExecutionFinishEvent,
   ExecutionRunnerInfo,
   ExecutionStartResponse,
+  FileLease,
+  FileLeaseConflict,
   GitHubCliStatus,
   GitHubPrInfo,
   GraphChangeSet,
@@ -40,14 +44,20 @@ import type {
   Member,
   MemberAssignRecommendation,
   NodeGroupVisibility,
+  PresenceActivityMode,
   PriorityLevel,
   Project,
   ProjectChatBotChannel,
+  ProjectEfficiencyMetrics,
   ProjectGroup,
+  ProjectLoreCategory,
+  ProjectLoreEntry,
+  ProjectPresenceMember,
   ProjectSnapshot,
   ProjectTrack,
   ProposedDownstreamRequest,
   SimilarItemMatch,
+  SteeringDirective,
   SimulateHandoffResult,
   WeeklyReportPushResult,
   Workspace,
@@ -1359,6 +1369,158 @@ export const rossyApi = {
     }
     return parsed as AdminQuotaTestAlertResult;
   },
+
+  // ---- Advisory File Leases ----
+
+  listFileLeases: (projectId: string, nodeId?: string) => {
+    const qs = nodeId ? `?nodeId=${encodeURIComponent(nodeId)}` : "";
+    return apiJson<{ leases: FileLease[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/file-leases${qs}`,
+    );
+  },
+
+  reserveFiles: (
+    nodeId: string,
+    input: { patterns: string[]; reason?: string; ttlMinutes?: number; exclusive?: boolean },
+  ) =>
+    apiJson<{ lease: FileLease; conflicts: FileLeaseConflict[]; advisory: string }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/file-leases`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  releaseFileLease: (leaseId: string) =>
+    apiJson<{ releasedCount: number }>(
+      `/api/v1/file-leases/${encodeURIComponent(leaseId)}/release`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  // ---- Project Team Lore (Decision Memory) ----
+
+  listProjectLore: (projectId: string, includeArchived = true) =>
+    apiJson<{ entries: ProjectLoreEntry[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/lore?includeArchived=${includeArchived ? "true" : "false"}`,
+    ),
+
+  createProjectLore: (
+    projectId: string,
+    input: {
+      title: string;
+      body: string;
+      category?: ProjectLoreCategory;
+      scopeGlobs?: string[];
+      sourceNodeId?: string;
+      sourceThreadItemId?: string;
+      sourceDraftId?: string;
+      pinned?: boolean;
+    },
+  ) =>
+    apiJson<{ entry: ProjectLoreEntry }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/lore`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  updateProjectLore: (
+    projectId: string,
+    loreId: string,
+    patch: {
+      title?: string;
+      body?: string;
+      category?: ProjectLoreCategory;
+      scopeGlobs?: string[];
+      pinned?: boolean;
+      status?: "active" | "archived";
+    },
+  ) =>
+    apiJson<{ entry: ProjectLoreEntry }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/lore/${encodeURIComponent(loreId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+
+  deleteProjectLore: (projectId: string, loreId: string) =>
+    apiJson<{ ok: true }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/lore/${encodeURIComponent(loreId)}`,
+      { method: "DELETE" },
+    ),
+
+  // ---- Live Agent Sessions & Mid-Flight Steering ----
+
+  updateAgentSession: (
+    nodeId: string,
+    input: {
+      state: AgentSessionState;
+      currentStep?: string;
+      planSummary?: string;
+      plannedFiles?: string[];
+      agentId?: string;
+    },
+  ) =>
+    apiJson<{ session: AgentSession; pendingSteeringDirectives: SteeringDirective[] }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/agent-session`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  reviewAgentSessionPlan: (
+    nodeId: string,
+    input: { sessionId: string; decision: "approved" | "changes_requested"; note?: string },
+  ) =>
+    apiJson<{ session: AgentSession; steeringDirective?: SteeringDirective }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/agent-session/plan-review`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  createSteeringDirective: (
+    nodeId: string,
+    input: {
+      body: string;
+      targetMemberId?: string;
+      targetAgentId?: string;
+      priority?: "normal" | "urgent";
+      artifactId?: string;
+      artifactVersion?: number;
+      quote?: string;
+    },
+  ) =>
+    apiJson<{ directive: SteeringDirective }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/steering`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  ackSteeringDirective: (directiveId: string) =>
+    apiJson<{ directive: SteeringDirective }>(
+      `/api/v1/steering/${encodeURIComponent(directiveId)}/ack`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  dismissSteeringDirective: (directiveId: string) =>
+    apiJson<{ directive: SteeringDirective }>(
+      `/api/v1/steering/${encodeURIComponent(directiveId)}/dismiss`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  // ---- Multiplayer Presence ----
+
+  heartbeatPresence: (
+    projectId: string,
+    input: {
+      focusedNodeId?: string | null;
+      cursorX?: number | null;
+      cursorY?: number | null;
+      mode?: PresenceActivityMode;
+      activeAgentId?: string | null;
+      leaving?: boolean;
+    },
+  ) =>
+    apiJson<{ presence: ProjectPresenceMember[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/presence`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  // ---- Collaboration Efficiency & Rework Metrics ----
+
+  getProjectEfficiencyMetrics: (projectId: string, days = 30) =>
+    apiJson<{ metrics: ProjectEfficiencyMetrics }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/efficiency-metrics?days=${encodeURIComponent(String(days))}`,
+    ),
 };
 
 export function subscribeRossyEvents(
@@ -1390,6 +1552,12 @@ export function subscribeRossyEvents(
     "graph_changeset.rejected",
     "graph_changeset.reverted",
     "graph.edge_downgraded",
+    "file_lease.updated",
+    "project_lore.updated",
+    "agent_session.updated",
+    "steering.created",
+    "steering.updated",
+    "presence.updated",
   ];
 
   const connect = async () => {

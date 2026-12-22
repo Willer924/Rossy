@@ -1,4 +1,4 @@
-import { ArrowRight, Clock, Lock } from "lucide-react";
+import { ArrowRight, BookOpen, Clock, Lock } from "lucide-react";
 import { useState } from "react";
 import { rossyApi } from "../../api";
 import type { PrivateDraft, ProjectSnapshot } from "../../types";
@@ -79,6 +79,31 @@ export function DraftCard({
       });
       onMarkRead?.();
       onToast("已丢弃草稿");
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePromoteToLore() {
+    const content = (answerNote.trim() || replyBody.trim()).slice(0, 1200);
+    if (!content) {
+      onToast("请先填写可沉淀的约定内容");
+      return;
+    }
+    setBusy(true);
+    try {
+      await rossyApi.createProjectLore(snapshot.project.id, {
+        title: `${nodeTitle(draft.nodeId)} · 审批约定`.slice(0, 100),
+        body: content,
+        category: "convention",
+        sourceNodeId: draft.nodeId,
+        sourceDraftId: draft.id,
+        pinned: true,
+      });
+      onToast("已沉淀为项目团队约定（Team Lore），所有异构 Agent 将自动对齐");
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -226,6 +251,16 @@ export function DraftCard({
           className="rounded-btn border border-rule bg-surface px-3 py-1 text-body font-medium text-ink hover:bg-sunken disabled:opacity-50"
         >
           丢弃
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handlePromoteToLore()}
+          title="将本条审批修正意见沉淀为项目持久团队约定（Team Lore）"
+          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2.5 py-1 text-caption font-medium text-ink-2 hover:border-rule-strong hover:text-ink disabled:opacity-50"
+        >
+          <BookOpen className="h-3.5 w-3.5 text-accent" />
+          沉淀为团队约定
         </button>
         {missingRequiredAnswer && (
           <span className="text-caption text-wait">请先填写上方问题的答复</span>

@@ -68,3 +68,7 @@ description: Collaborate on shared team projects through Rossy across heterogene
 - **本人同意优先的零复制直读机制（Plugin Hook + `pendingHandoffs`）**：
   - 当你收到 Rossy 插件 Hook 注入的 `[Rossy 自动交接内容 · 本人已同意读取]` 段落时，正文已经送达上下文，请直接基于正文分析、响应或推进任务，**切勿要求用户再次复制粘贴**。
   - 当你收到 `[Rossy 待本人同意的新交接提醒]` 或在 `rossy://me/inbox` / `rossy_get_my_inbox` 的 `pendingHandoffs.awaitingConsent` 中看到待同意项时，**先向本人简洁汇报发送人、标题与摘要，征得本人同意后再调用 `rossy_read_artifact(artifactId)` 或 `rossy_read_feed(nodeId)` 读取正文**；读取完成后 Rossy 会自动点亮「已由 <Agent> 读取」回执。
+- **事前文件租约、团队约定与中途纠偏（防撞与对齐）**：
+  - 准备修改共享核心代码前，优先调用 `rossy_reserve_files(nodeId, patterns, reason, ttlMinutes)` 提前登记文件/路径租约；若返回 `conflicts` 说明队友的 Agent 正在改重叠路径，先协调接口或错开编辑；完工后调用 `rossy_release_file_leases` 释放租约。
+  - 开始执行复杂节点时，先调用 `rossy_list_project_lore(projectId, contextPaths)` 对齐项目团队约定，并通过 `rossy_update_agent_session(nodeId, state="active", currentStep, planSummary?, plannedFiles?)` 汇报实时状态与简要方案。
+  - 若工具返回值出现 `pendingSteeringDirectives` 或 Hook 注入 `[Rossy 中途纠偏指令]`，立即按新指令调整方向并调用 `rossy_ack_steering(directiveId)` 回执。

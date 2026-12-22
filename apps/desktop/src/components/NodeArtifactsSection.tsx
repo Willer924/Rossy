@@ -5,12 +5,15 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  FileDiff,
   FilePlus2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Link2,
+  MessageSquarePlus,
   Paperclip,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -19,6 +22,7 @@ import { useI18n } from "../i18n";
 import { nativeBridge, rossyApi } from "../api";
 import type { ArtifactProvider, ArtifactRef, EnrichedWorkNode } from "../types";
 import { copyTextToClipboard } from "../utils/clipboard";
+import { computeLineDiff } from "../utils/textDiff";
 import {
   buildAgentReadArtifactPrompt,
   selectLatestActiveArtifacts,
@@ -445,32 +449,200 @@ function useArtifactPreviewLoader(activePreview: ArtifactRef | null) {
 
 function InlineArtifactPreviewCard({
   artifact,
+  allSiblingArtifacts = [],
+  targetNodeId,
+  currentMemberId,
+  onRefresh,
+  onToast,
   onClose,
 }: {
   artifact: ArtifactRef;
+  allSiblingArtifacts?: ArtifactRef[];
+  targetNodeId?: string;
+  currentMemberId?: string;
+  onRefresh?: () => void;
+  onToast?: (msg: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const { previewLoading, previewError, previewText, previewBlobUrl } =
     useArtifactPreviewLoader(artifact);
 
+  const olderVersions = useMemo(() => {
+    const key = (artifact.logicalKey ?? artifact.title).trim().toLowerCase();
+    return allSiblingArtifacts
+      .filter((candidate) => {
+        if (candidate.id === artifact.id) return false;
+        if (!isTextArtifact(candidate)) return false;
+        const cKey = (candidate.logicalKey ?? candidate.title).trim().toLowerCase();
+        return cKey === key;
+      })
+      .sort((a, b) => (b.version ?? 1) - (a.version ?? 1));
+  }, [allSiblingArtifacts, artifact]);
+
+  const [viewMode, setViewMode] = useState<"preview" | "diff">("preview");
+  const [baseVersionId, setBaseVersionId] = useState<string | null>(null);
+  const [selectedQuote, setSelectedQuote] = useState<string>("");
+  const [selectedLineLabel, setSelectedLineLabel] = useState<string>("");
+  const [annotationNote, setAnnotationNote] = useState<string>("");
+  const [sendingAnnotation, setSendingAnnotation] = useState(false);
+
+  useEffect(() => {
+    setViewMode("preview");
+    setBaseVersionId(olderVersions[0]?.id ?? null);
+    setSelectedQuote("");
+    setSelectedLineLabel("");
+    setAnnotationNote("");
+  }, [artifact.id, olderVersions]);
+
+  const baseArtifact = useMemo(
+    () =>
+      viewMode === "diff"
+        ? olderVersions.find((v) => v.id === baseVersionId) ?? olderVersions[0] ?? null
+        : null,
+    [viewMode, olderVersions, baseVersionId],
+  );
+
+  const { previewLoading: baseLoading, previewText: baseText } =
+    useArtifactPreviewLoader(baseArtifact);
+
+  const diffResult = useMemo(() => {
+    if (viewMode !== "diff" || baseText === null || previewText === null) return null;
+    return computeLineDiff(baseText, previewText);
+  }, [viewMode, baseText, previewText]);
+
+  function handleCaptureSelection() {
+    if (typeof window === "undefined") return;
+    const sel = window.getSelection()?.toString().trim() ?? "";
+    if (sel.length >= 2) {
+      setSelectedQuote(sel.slice(0, 420));
+      setSelectedLineLabel(t("划词片段", "Selection"));
+    }
+  }
+
+  async function handlePushAnnotationToAgent() {
+    if (!targetNodeId || !annotationNote.trim()) return;
+    setSendingAnnotation(true);
+    try {
+      const quoteLabel = selectedLineLabel
+        ? `${selectedLineLabel}: ${selectedQuote}`
+        : selectedQuote;
+      await rossyApi.createSteeringDirective(targetNodeId, {
+        body: `[文档 ${artifact.title} v${artifact.version ?? 1}] ${annotationNote.trim()}`,
+        priority: "urgent",
+        artifactId: artifact.id,
+        artifactVersion: artifact.version ?? 1,
+        ...(quoteLabel ? { quote: quoteLabel.slice(0, 560) } : {}),
+      });
+      setAnnotationNote("");
+      setSelectedQuote("");
+      setSelectedLineLabel("");
+      onToast?.(
+        t(
+          "已将文档批注作为高优先级中途纠偏直推 Agent",
+          "Pushed artifact annotation directly to Agent as urgent steering",
+        ),
+      );
+      onRefresh?.();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingAnnotation(false);
+    }
+  }
+
+  async function handleCreateAnnotationRequest() {
+    if (!targetNodeId || !currentMemberId || !annotationNote.trim()) return;
+    setSendingAnnotation(true);
+    try {
+      const header = `针对文档 ${artifact.title} (v${artifact.version ?? 1}${selectedLineLabel ? ` · ${selectedLineLabel}` : ""})`;
+      const quoted = selectedQuote ? `\n> ${selectedQuote.replace(/\n/g, "\n> ")}` : "";
+      await rossyApi.createRequest({
+        nodeId: targetNodeId,
+        authorMemberId: currentMemberId,
+        body: `${header}${quoted}\n\n${annotationNote.trim()}`,
+        targetMemberIds: [],
+        priority: "P2",
+        blocking: false,
+        acceptanceCriteria: [],
+      });
+      setAnnotationNote("");
+      setSelectedQuote("");
+      setSelectedLineLabel("");
+      onToast?.(t("已基于文档批注发起协作请求", "Created collaboration request from annotation"));
+      onRefresh?.();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSendingAnnotation(false);
+    }
+  }
+
   return (
     <div className="mt-2.5 rounded-card border border-rule bg-surface p-3.5">
-      <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-rule pb-2">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-2">
         <span className="truncate text-body font-semibold text-ink">
-          预览：{artifact.title}
+          {viewMode === "diff" ? t("版本对比：", "Diff: ") : t("预览：", "Preview: ")}
+          {artifact.title}
           {artifact.version ? ` (v${artifact.version})` : ""}
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭预览"
-          className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {olderVersions.length > 0 && isTextArtifact(artifact) && (
+            <>
+              <div className="inline-flex rounded-btn border border-rule bg-paper p-0.5 text-caption">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("preview")}
+                  className={`rounded-tag px-2 py-0.5 font-medium ${
+                    viewMode === "preview"
+                      ? "bg-ink text-ink-fg"
+                      : "text-ink-2 hover:text-ink"
+                  }`}
+                >
+                  {t("预览", "Preview")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("diff")}
+                  className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 font-medium ${
+                    viewMode === "diff"
+                      ? "bg-ink text-ink-fg"
+                      : "text-ink-2 hover:text-ink"
+                  }`}
+                >
+                  <FileDiff className="h-3 w-3" />
+                  {t("版本对比", "Diff")}
+                </button>
+              </div>
+              {viewMode === "diff" && (
+                <select
+                  value={baseArtifact?.id ?? ""}
+                  onChange={(e) => setBaseVersionId(e.target.value)}
+                  className="h-7 rounded-input border border-rule bg-paper px-1.5 font-mono text-caption text-ink"
+                >
+                  {olderVersions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      v{v.version ?? 1} → v{artifact.version ?? 1}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("关闭预览", "Close preview")}
+            className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
-      {previewLoading && <p className="text-caption text-ink-3">正在加载预览…</p>}
+
+      {previewLoading && <p className="text-caption text-ink-3">{t("正在加载预览…", "Loading preview...")}</p>}
       {previewError && <p className="text-caption text-collide">{previewError}</p>}
+
       {!previewLoading && !previewError && previewBlobUrl && isImageArtifact(artifact) && (
         <img
           src={previewBlobUrl}
@@ -485,14 +657,161 @@ function InlineArtifactPreviewCard({
           className="h-80 w-full rounded-tag border border-rule"
         />
       )}
-      {!previewLoading && !previewError && previewText !== null && (
-        isCsvArtifact(artifact) ? (
-          <CsvTablePreview text={previewText} />
-        ) : (
-          <div className="max-h-72 overflow-y-auto pr-1">
-            <MarkdownPreview text={previewText} />
+
+      {!previewLoading && !previewError && previewText !== null && viewMode === "preview" && (
+        <div onMouseUp={handleCaptureSelection}>
+          {isCsvArtifact(artifact) ? (
+            <CsvTablePreview text={previewText} />
+          ) : (
+            <div className="max-h-72 overflow-y-auto pr-1">
+              <MarkdownPreview text={previewText} />
+            </div>
+          )}
+          {targetNodeId && !selectedQuote && (
+            <div className="mt-2 flex items-center justify-between border-t border-rule pt-1.5 text-caption text-ink-3">
+              <span>
+                {t(
+                  "提示：在上方划选任意文本即可行内批注并直推 Agent",
+                  "Tip: highlight any text above to annotate & push directly to Agent",
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedQuote(previewText.slice(0, 180).trim());
+                  setSelectedLineLabel(t("全文摘要", "Document"));
+                }}
+                className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink-2 hover:text-ink"
+              >
+                <MessageSquarePlus className="h-3 w-3" />
+                {t("批注并推给 Agent", "Annotate")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!previewLoading && !previewError && viewMode === "diff" && (
+        <div className="space-y-2">
+          {baseLoading && (
+            <p className="text-caption text-ink-3">{t("正在加载历史版本进行对比…", "Loading base version...")}</p>
+          )}
+          {!baseLoading && diffResult && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                <div className="flex items-center gap-2 font-mono">
+                  <span className="rounded-tag bg-ok-soft px-1.5 py-0.5 text-ok">
+                    +{diffResult.added}
+                  </span>
+                  <span className="rounded-tag bg-danger-soft px-1.5 py-0.5 text-danger">
+                    -{diffResult.removed}
+                  </span>
+                  <span className="text-ink-3">
+                    {t("点击任意差异行即可批注并直推 Agent", "Click any line to annotate & steer Agent")}
+                  </span>
+                </div>
+              </div>
+              <div className="max-h-72 overflow-auto rounded-tag border border-rule bg-paper font-mono text-caption">
+                {diffResult.lines.map((line, idx) => {
+                  const prefix = line.kind === "add" ? "+" : line.kind === "remove" ? "-" : " ";
+                  const lineNo = line.newLine ?? line.oldLine ?? idx + 1;
+                  const rowCls =
+                    line.kind === "add"
+                      ? "bg-ok-soft/60 text-ok hover:bg-ok-soft"
+                      : line.kind === "remove"
+                        ? "bg-danger-soft/60 text-danger hover:bg-danger-soft"
+                        : "text-ink-2 hover:bg-sunken";
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedQuote(line.text || "(空行)");
+                        setSelectedLineLabel(`L${lineNo} (${prefix.trim() || "="})`);
+                      }}
+                      className={`flex w-full items-start gap-2 px-2 py-0.5 text-left transition-colors ${rowCls}`}
+                    >
+                      <span className="w-8 shrink-0 select-none text-right text-ink-3">
+                        {line.oldLine ?? ""}
+                      </span>
+                      <span className="w-8 shrink-0 select-none text-right text-ink-3">
+                        {line.newLine ?? ""}
+                      </span>
+                      <span className="w-3 shrink-0 select-none font-bold">{prefix}</span>
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                        {line.text || " "}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {targetNodeId && selectedQuote && (
+        <div className="mt-2.5 space-y-2 rounded-btn border border-rule-strong bg-paper p-2.5 text-caption">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-ink">
+                {t("行内批注引用", "Inline Annotation")} · {selectedLineLabel}
+              </div>
+              <div className="mt-0.5 line-clamp-2 rounded border border-rule bg-surface px-2 py-1 font-mono text-ink-2">
+                {selectedQuote}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedQuote("");
+                setSelectedLineLabel("");
+              }}
+              className="text-ink-3 hover:text-ink"
+              aria-label={t("取消批注", "Cancel annotation")}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
-        )
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              value={annotationNote}
+              onChange={(e) => setAnnotationNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void handlePushAnnotationToAgent();
+                }
+              }}
+              placeholder={t(
+                "输入修改要求或补充说明，直推给当前节点 Agent...",
+                "Write revision instruction to push directly to Agent...",
+              )}
+              className="h-8 flex-1 min-w-[200px] rounded-input border border-rule bg-surface px-2.5 text-caption text-ink focus:border-ink focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={sendingAnnotation || !annotationNote.trim()}
+              onClick={() => void handlePushAnnotationToAgent()}
+              className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-2.5 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+            >
+              <Send className="h-3 w-3" />
+              {t("直推 Agent", "Push to Agent")}
+            </button>
+            {currentMemberId && (
+              <button
+                type="button"
+                disabled={sendingAnnotation || !annotationNote.trim()}
+                onClick={() => void handleCreateAnnotationRequest()}
+                className="inline-flex h-8 items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 font-medium text-ink-2 hover:text-ink disabled:opacity-50"
+              >
+                <MessageSquarePlus className="h-3 w-3" />
+                {t("发为请求", "As Request")}
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -500,6 +819,7 @@ function InlineArtifactPreviewCard({
 
 export function UpstreamHandoffsSection({
   node,
+  currentMemberId,
   entries,
   memberName,
   agentName,
@@ -508,6 +828,7 @@ export function UpstreamHandoffsSection({
   onToast,
 }: {
   node: EnrichedWorkNode;
+  currentMemberId?: string;
   entries: UpstreamHandoffEntry[];
   memberName: (id: string) => string;
   agentName?: (id: string) => string;
@@ -780,6 +1101,13 @@ export function UpstreamHandoffsSection({
       {activePreview && (
         <InlineArtifactPreviewCard
           artifact={activePreview}
+          allSiblingArtifacts={
+            entries.find((e) => e.artifact.id === activePreview.id)?.sourceNode.artifactRefs ?? []
+          }
+          targetNodeId={node.id}
+          {...(currentMemberId ? { currentMemberId } : {})}
+          onRefresh={onRefresh}
+          onToast={onToast}
           onClose={() => setPreviewArtifactId(null)}
         />
       )}
@@ -1212,6 +1540,11 @@ export function NodeArtifactsSection({
       {activePreview && (
         <InlineArtifactPreviewCard
           artifact={activePreview}
+          allSiblingArtifacts={node.artifactRefs}
+          targetNodeId={node.id}
+          currentMemberId={currentMemberId}
+          onRefresh={onRefresh}
+          onToast={onToast}
           onClose={() => setPreviewArtifactId(null)}
         />
       )}

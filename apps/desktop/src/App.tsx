@@ -1,9 +1,12 @@
 import {
+  BarChart3,
+  BookOpen,
   Bot,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Eye,
   FileText,
   GitBranch,
   Inbox,
@@ -103,6 +106,12 @@ const SettingsCenter = lazy(() =>
 const WeeklyReportModal = lazy(() =>
   import("./components/WeeklyReportModal").then((m) => ({ default: m.WeeklyReportModal })),
 );
+const TeamLoreModal = lazy(() =>
+  import("./components/TeamLoreModal").then((m) => ({ default: m.TeamLoreModal })),
+);
+const EfficiencyMetricsView = lazy(() =>
+  import("./components/EfficiencyMetricsView").then((m) => ({ default: m.EfficiencyMetricsView })),
+);
 const WorkflowGraph = lazy(() =>
   import("./components/WorkflowGraph").then((m) => ({ default: m.WorkflowGraph })),
 );
@@ -118,6 +127,7 @@ import type {
   GraphOpOverride,
   GroupColor,
   PriorityLevel,
+  ProjectPresenceMember,
   Project,
   ProjectSnapshot,
   ProjectTrack,
@@ -300,6 +310,12 @@ export function App() {
   // Modals
   const [showNewNodeModal, setShowNewNodeModal] = useState(false);
   const [showWeeklyReportModal, setShowWeeklyReportModal] = useState(false);
+  const [showTeamLoreModal, setShowTeamLoreModal] = useState(false);
+  const [showEfficiencyModal, setShowEfficiencyModal] = useState(false);
+  const [livePresence, setLivePresence] = useState<ProjectPresenceMember[]>([]);
+  const [followingMemberId, setFollowingMemberId] = useState<string | null>(null);
+  const followingMemberIdRef = useRef<string | null>(null);
+  followingMemberIdRef.current = followingMemberId;
   const [newNodePreset, setNewNodePreset] = useState<NodeCreatePreset | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -820,6 +836,8 @@ export function App() {
   const hasBlockingDialog = Boolean(
     showNewNodeModal ||
       showWeeklyReportModal ||
+      showTeamLoreModal ||
+      showEfficiencyModal ||
       showNewProject ||
       showNewGroupModal ||
       showAddAccountModal ||
@@ -954,6 +972,62 @@ export function App() {
     handleNavForward,
   ]);
 
+  // Multiplayer Canvas Presence (live focus + remote cursors + follow mode)
+  const selectedNodeIdRef = useRef<string | null>(null);
+  selectedNodeIdRef.current = selectedNodeId;
+
+  useEffect(() => {
+    if (snapshot?.presence) {
+      setLivePresence(snapshot.presence);
+    }
+  }, [snapshot?.project.id, snapshot?.presence]);
+
+  useEffect(() => {
+    if (!activeProfile || !isProfileSessionValid(activeProfile) || !activeProjectId || !serverOnline) {
+      setLivePresence([]);
+      setFollowingMemberId(null);
+      return;
+    }
+    const projectId = activeProjectId;
+    const sendBeat = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void rossyApi
+        .heartbeatPresence(projectId, {
+          focusedNodeId: selectedNodeIdRef.current,
+          mode: selectedNodeIdRef.current ? "reviewing" : "viewing",
+        })
+        .then((res) => {
+          if (Array.isArray(res.presence)) setLivePresence(res.presence);
+        })
+        .catch(() => {
+          // ephemeral presence errors are non-fatal
+        });
+    };
+    sendBeat();
+    const timer = setInterval(sendBeat, 15_000);
+    return () => {
+      clearInterval(timer);
+      void rossyApi.heartbeatPresence(projectId, { leaving: true }).catch(() => {});
+    };
+  }, [activeProfile, activeProjectId, serverOnline, selectedNodeId]);
+
+  const handleCanvasCursorMove = useCallback(
+    (flowX: number, flowY: number) => {
+      if (!activeProfile || !isProfileSessionValid(activeProfile) || !activeProjectId || !serverOnline) {
+        return;
+      }
+      void rossyApi
+        .heartbeatPresence(activeProjectId, {
+          focusedNodeId: selectedNodeIdRef.current,
+          cursorX: flowX,
+          cursorY: flowY,
+          mode: selectedNodeIdRef.current ? "reviewing" : "viewing",
+        })
+        .catch(() => {});
+    },
+    [activeProfile, activeProjectId, serverOnline],
+  );
+
   // Realtime SSE + Zero-Touch Silent Tier-1 Triage Daemon + Notification Preferences
   const [sseEpoch, setSseEpoch] = useState(0);
   const sseRetryRef = useRef(0);
@@ -1026,6 +1100,20 @@ export function App() {
       projectId,
       memberId,
       (eventType, data) => {
+        if (eventType === "presence.updated") {
+          const nextPresence = Array.isArray(data.presence)
+            ? (data.presence as ProjectPresenceMember[])
+            : [];
+          setLivePresence(nextPresence);
+          const followId = followingMemberIdRef.current;
+          if (followId) {
+            const target = nextPresence.find((p) => p.memberId === followId);
+            if (target?.focusedNodeId && target.focusedNodeId !== selectedNodeIdRef.current) {
+              handleSelectNode(target.focusedNodeId);
+            }
+          }
+          return;
+        }
         scheduleReload();
         const ds = deviceSettingsRef.current;
 
@@ -3094,6 +3182,85 @@ export function App() {
                         </button>
                       </div>
 
+      <button
+                        type="button"
+                        onClick={() => setShowTeamLoreModal(true)}
+                        data-testid="header-team-lore-btn"
+                        title={t(
+                          "团队共享记忆与决策账本（Team Lore），自动同步给所有异构 Agent",
+                          "Project Team Lore & auditable decision memory synced to all Agents",
+                        )}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 text-caption font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span>{t("记忆", "Lore")}</span>
+                        {(snapshot.projectLore ?? []).filter((e) => e.status === "active").length > 0 && (
+                          <span className="rounded-tag bg-sunken px-1 font-mono text-ink">
+                            {(snapshot.projectLore ?? []).filter((e) => e.status === "active").length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowEfficiencyModal(true)}
+                        data-testid="header-efficiency-btn"
+                        title={t(
+                          "查看 Agent 一次通过率、返工率、L3 占比与交接耗时看板",
+                          "Agent collaboration efficiency, rework rate & handoff latency metrics",
+                        )}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 text-caption font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        <span>{t("效能", "Metrics")}</span>
+                      </button>
+
+                      {livePresence.filter((p) => p.memberId !== currentMemberId).length > 0 && (
+                        <div className="flex items-center gap-1 rounded-btn border border-rule bg-surface px-1.5 py-0.5">
+                          {livePresence
+                            .filter((p) => p.memberId !== currentMemberId)
+                            .slice(0, 4)
+                            .map((pm) => {
+                              const isFollowing = followingMemberId === pm.memberId;
+                              return (
+                                <button
+                                  key={pm.memberId}
+                                  type="button"
+                                  onClick={() => {
+                                    if (isFollowing) {
+                                      setFollowingMemberId(null);
+                                      showToast(t("已取消视角跟随", "Stopped following teammate"));
+                                    } else {
+                                      setFollowingMemberId(pm.memberId);
+                                      if (pm.focusedNodeId) handleSelectNode(pm.focusedNodeId);
+                                      showToast(
+                                        t(
+                                          `正在跟随 ${pm.displayName} 的画布视角`,
+                                          `Following ${pm.displayName}'s view`,
+                                        ),
+                                      );
+                                    }
+                                  }}
+                                  title={
+                                    isFollowing
+                                      ? t(`正在跟随 ${pm.displayName}（点击取消）`, `Following ${pm.displayName} (click to stop)`)
+                                      : t(`${pm.displayName} 在线 · 点击跟随视角`, `${pm.displayName} online · click to follow`)
+                                  }
+                                  className={`inline-flex h-6 items-center gap-1 rounded-tag px-1.5 text-caption font-medium transition-colors ${
+                                    isFollowing
+                                      ? "bg-accent-soft text-accent ring-1 ring-accent/40"
+                                      : "text-ink-2 hover:bg-sunken hover:text-ink"
+                                  }`}
+                                >
+                                  <span className="h-1.5 w-1.5 rounded-full bg-ok" />
+                                  <span className="max-w-[56px] truncate">{pm.displayName}</span>
+                                  {isFollowing && <Eye className="h-3 w-3" />}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => setShowWeeklyReportModal(true)}
@@ -3220,6 +3387,8 @@ export function App() {
                       reviewOverrides={reviewOverrides}
                       onOpenChangeSetReview={handleOpenChangeSetReview}
                       onFlagWrongEdge={handleFlagWrongEdge}
+                      livePresence={livePresence}
+                      onCursorMove={handleCanvasCursorMove}
                     />
                   ) : (
                     <MultiFacetSearchView
@@ -3463,6 +3632,37 @@ export function App() {
             filteredNodeIds={filteredNodeIds}
             hasActiveFilter={hasActiveFilter}
             onToast={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
+
+      {/* Project Team Lore / Decision Memory Modal */}
+      {snapshot && showTeamLoreModal && (
+        <Suspense fallback={null}>
+          <TeamLoreModal
+            open={showTeamLoreModal}
+            snapshot={snapshot}
+            currentMemberId={currentMemberId}
+            onClose={() => setShowTeamLoreModal(false)}
+            onRefresh={refreshWorkspace}
+            onToast={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
+
+      {/* Agent Collaboration Efficiency & Rework Metrics Modal */}
+      {snapshot && showEfficiencyModal && (
+        <Suspense fallback={null}>
+          <EfficiencyMetricsView
+            open={showEfficiencyModal}
+            projectId={snapshot.project.id}
+            projectName={snapshot.project.name}
+            onClose={() => setShowEfficiencyModal(false)}
+            onJumpToNode={(nid) => {
+              setActiveTab("workflow");
+              setWorkflowViewMode("map");
+              handleSelectNode(nid);
+            }}
           />
         </Suspense>
       )}
