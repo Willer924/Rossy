@@ -9,7 +9,7 @@ import {
   ROSSY_MCP_TOOLS,
 } from "../src/tools.ts";
 
-test("MCP v0.4 server exposes 17 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
+test("MCP server exposes 24 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
   const initRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
     id: 1,
@@ -24,7 +24,7 @@ test("MCP v0.4 server exposes 17 annotated tools, 3 resources + 1 template, and 
     method: "tools/list",
   });
   const toolsResult = toolsRes?.result as { tools: typeof ROSSY_MCP_TOOLS };
-  assert.equal(toolsResult.tools.length, 17);
+  assert.equal(toolsResult.tools.length, 24);
   assert.equal(
     toolsResult.tools.find((t) => t.name === "rossy_search_workspace")?.annotations?.readOnlyHint,
     true,
@@ -39,6 +39,10 @@ test("MCP v0.4 server exposes 17 annotated tools, 3 resources + 1 template, and 
   );
   assert.ok(toolsResult.tools.find((t) => t.name === "rossy_publish_artifact"));
   assert.ok(toolsResult.tools.find((t) => t.name === "rossy_propose_graph_changes"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_reserve_files"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_list_project_lore"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_update_agent_session"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_ack_steering"));
 
   const resourcesRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
