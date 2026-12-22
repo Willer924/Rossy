@@ -646,6 +646,194 @@ var ROSSY_MCP_TOOLS = [
       required: ["artifactId"],
       additionalProperties: false
     }
+  },
+  {
+    name: "rossy_reserve_files",
+    description: "Reserve advisory file or glob leases BEFORE editing shared source files (e.g. ['apps/server/src/store.ts', 'packages/protocol/**']) so teammates' Agents are warned before colliding. Returns the created lease plus any overlapping active leases held by other members/Agents.",
+    annotations: {
+      title: "Reserve Advisory File Leases",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string", description: "WorkNode ID you are executing." },
+        patterns: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          description: "File paths or glob patterns (e.g. 'apps/server/src/store.ts', 'apps/desktop/src/api.ts')."
+        },
+        reason: { type: "string", description: "Short summary of planned edits." },
+        ttlMinutes: {
+          type: "integer",
+          minimum: 1,
+          maximum: 240,
+          default: 30,
+          description: "Lease duration in minutes (default 30, max 240)."
+        },
+        exclusive: { type: "boolean", default: true }
+      },
+      required: ["nodeId", "patterns"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_release_file_leases",
+    description: "Release a specific advisory file lease by leaseId, or release all active leases held by you on a node once edits are finished or handed off.",
+    annotations: {
+      title: "Release Advisory File Leases",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        leaseId: { type: "string" },
+        nodeId: { type: "string" }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_list_file_leases",
+    description: "List currently active (unexpired, unreleased) advisory file leases across a Rossy project or node.",
+    annotations: {
+      title: "List Active File Leases",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        nodeId: { type: "string" }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_list_project_lore",
+    description: "Read active Team Lore / auditable project conventions, architectural decisions, and pitfalls. Optionally pass contextPaths to rank path-scoped rules first.",
+    annotations: {
+      title: "List Project Team Lore & Decisions",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        category: {
+          type: "string",
+          enum: ["architecture", "convention", "decision", "pitfall"]
+        },
+        contextPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional file paths you are touching to prioritize matching scoped rules."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_record_project_lore",
+    description: "Record a concise, reusable architectural decision, coding convention, or pitfall into Project Team Lore so all teammates' heterogeneous Agents stay aligned.",
+    annotations: {
+      title: "Record Project Team Lore",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string", description: "Short rule title (<= 120 chars)." },
+        body: { type: "string", description: "Clear, actionable rule or architectural decision." },
+        category: {
+          type: "string",
+          enum: ["architecture", "convention", "decision", "pitfall"],
+          default: "convention"
+        },
+        scopeGlobs: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional file glob scopes (empty = project-wide)."
+        },
+        sourceNodeId: { type: "string" },
+        pinned: { type: "boolean", default: false }
+      },
+      required: ["title", "body"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_update_agent_session",
+    description: "Report live execution session state (pending/active/awaiting_input/error/complete), current step summary, and optional pre-edit plan (planSummary + plannedFiles) for human visibility. Automatically returns any pending mid-flight steering directives.",
+    annotations: {
+      title: "Update Live Agent Session & Fetch Steering",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        state: {
+          type: "string",
+          enum: ["pending", "active", "awaiting_input", "error", "complete"],
+          default: "active"
+        },
+        currentStep: {
+          type: "string",
+          description: "Short real-time status visible on the canvas (e.g. '\u6B63\u5728\u4FEE\u6539 store.ts \u7D22\u5F15')."
+        },
+        planSummary: {
+          type: "string",
+          description: "Optional concise execution plan proposed before editing."
+        },
+        plannedFiles: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of files the agent plans to modify."
+        }
+      },
+      required: ["nodeId", "state"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_ack_steering",
+    description: "Acknowledge a mid-flight steering directive after adjusting your execution trajectory.",
+    annotations: {
+      title: "Acknowledge Mid-Flight Steering Directive",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        directiveId: { type: "string" }
+      },
+      required: ["directiveId"],
+      additionalProperties: false
+    }
   }
 ];
 var ROSSY_MCP_RESOURCES = [

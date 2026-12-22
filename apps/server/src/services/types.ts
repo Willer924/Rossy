@@ -1,9 +1,11 @@
 import type {
   AgentDispatchItem,
   AgentExecutionRun,
+  AgentSession,
   DerivedNodeState,
   EdgeOriginRecord,
   FileConflictAdvisory,
+  FileLease,
   GraphChangeSet,
   McpAuditLogEntry,
   Member,
@@ -11,6 +13,9 @@ import type {
   Project,
   ProjectChatBotChannel,
   ProjectGroup,
+  ProjectLoreEntry,
+  ProjectPresenceMember,
+  SteeringDirective,
   ThreadItem,
   UnifiedElicitation,
   Workspace,
@@ -45,6 +50,11 @@ export interface ProjectSnapshot {
   chatBotChannels: ProjectChatBotChannel[];
   pendingGraphChangeSets: GraphChangeSet[];
   edgeOrigins: EdgeOriginRecord[];
+  fileLeases: FileLease[];
+  projectLore: ProjectLoreEntry[];
+  agentSessions: AgentSession[];
+  steeringDirectives: SteeringDirective[];
+  presence: ProjectPresenceMember[];
 }
 
 export interface ProjectChangeEvent {

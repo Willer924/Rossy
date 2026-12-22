@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type ArtifactRole, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
+import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, findFileLeaseConflicts, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type AgentSessionState, type ArtifactRole, type FileConflictAdvisory, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectLoreCategory, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
 import { ROSSY_MCP_PROMPTS, ROSSY_MCP_RESOURCES, ROSSY_MCP_RESOURCE_TEMPLATES, ROSSY_MCP_TOOLS } from "../../../../packages/mcp-server/src/tools.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredAgentIdentity } from "../store.ts";
@@ -430,7 +430,27 @@ export class McpService {
       if (ctx.allNodeIds?.length) {
         for (const nodeId of ctx.allNodeIds) this.host.access.assertCanAccessNode(auth, nodeId);
       } else if (ctx.projectId) this.host.access.assertCanAccessProject(auth, ctx.projectId);
-      const result = this.executeMcpToolInner(toolName, args, auth, agent, ctx);
+      let result = this.executeMcpToolInner(toolName, args, auth, agent, ctx);
+      // Universal Mid-Flight Steering Piggyback: attach any pending human course-corrections
+      // onto object tool responses so every heterogeneous Agent receives them immediately.
+      if (
+        toolName !== "rossy_update_agent_session" &&
+        toolName !== "rossy_ack_steering" &&
+        result &&
+        typeof result === "object" &&
+        !Array.isArray(result)
+      ) {
+        const pendingSteering = this.host.intel.popPendingSteeringForAgent(auth, {
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+          ...(ctx.nodeId ? { nodeId: ctx.nodeId } : {}),
+        });
+        if (pendingSteering.length > 0) {
+          result = {
+            ...(result as Record<string, unknown>),
+            pendingSteeringDirectives: pendingSteering,
+          };
+        }
+      }
       this.recordMcpAudit({
         agentId: agent?.id ?? auth.agentId ?? `member_${auth.memberId}`,
         agentName: agent?.name ?? auth.memberId,
@@ -698,6 +718,8 @@ export class McpService {
           return isMine || (includeUnassigned && isUnassigned);
         });
         const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, { projectId });
+        const relevantProjectLore = this.host.intel.getMatchedLoreForContext(projectId, [], 5);
+        const activeFileLeases = this.host.intel.listActiveFileLeases(projectId, auth.memberId);
         return {
           memberId: auth.memberId,
           openRequests,
@@ -710,6 +732,8 @@ export class McpService {
             approvedForAgent: pendingDispatches.approvedItems,
             awaitingConsent: pendingDispatches.awaitingConsentItems,
           },
+          ...(relevantProjectLore.length > 0 ? { relevantProjectLore } : {}),
+          ...(activeFileLeases.length > 0 ? { activeFileLeases } : {}),
         };
       }
 
@@ -848,9 +872,31 @@ export class McpService {
           updatedAt: new Date().toISOString(),
         };
         // Only report advisories that involve the previewed change set.
-        return detectWorktreeConflicts([...existing, hypothetical]).filter((c) =>
+        const worktreeConflicts = detectWorktreeConflicts([...existing, hypothetical]).filter((c) =>
           c.participants.some((p) => p.nodeId === previewNodeId),
         );
+        // Also surface overlapping active advisory file leases held by OTHER members/Agents.
+        const activeLeases = this.host.intel.listActiveFileLeases(projectId, auth.memberId);
+        const leaseHits = findFileLeaseConflicts(
+          changedFiles,
+          activeLeases,
+          auth.memberId,
+          auth.agentId,
+        );
+        const leaseAdvisories: FileConflictAdvisory[] = leaseHits.map((hit) => ({
+          repoName,
+          filePath: hit.requestedPattern,
+          participants: [
+            {
+              memberId: hit.holderMemberId,
+              agentId: hit.holderAgentId ?? `member_${hit.holderMemberId}`,
+              nodeId: hit.nodeId,
+              branch: `lease:${hit.existingPattern} (至 ${hit.expiresAt})`,
+            },
+          ],
+          severity: "high",
+        }));
+        return [...worktreeConflicts, ...leaseAdvisories];
       }
 
       case "rossy_get_owner_drafts": {
@@ -957,6 +1003,97 @@ export class McpService {
           ...(typeof args.offsetChars === "number" ? { offsetChars: args.offsetChars } : {}),
           ...(typeof args.maxChars === "number" ? { maxChars: args.maxChars } : {}),
         });
+      }
+
+      case "rossy_reserve_files": {
+        const nodeId = String(args.nodeId ?? "").trim();
+        if (!nodeId) throw this.host.access.httpError("缺少 nodeId", 400);
+        const patterns = Array.isArray(args.patterns) ? args.patterns.map(String) : [];
+        return this.host.intel.reserveFiles({
+          auth,
+          nodeId,
+          patterns,
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.ttlMinutes === "number" ? { ttlMinutes: args.ttlMinutes } : {}),
+          ...(typeof args.exclusive === "boolean" ? { exclusive: args.exclusive } : {}),
+        });
+      }
+
+      case "rossy_release_file_leases": {
+        return this.host.intel.releaseFileLease({
+          auth,
+          ...(typeof args.leaseId === "string" && args.leaseId.trim()
+            ? { leaseId: args.leaseId.trim() }
+            : {}),
+          ...(typeof args.nodeId === "string" && args.nodeId.trim()
+            ? { nodeId: args.nodeId.trim() }
+            : {}),
+        });
+      }
+
+      case "rossy_list_file_leases": {
+        const projectId = requireProjectId();
+        const nodeId = typeof args.nodeId === "string" && args.nodeId.trim() ? args.nodeId.trim() : undefined;
+        return {
+          projectId,
+          leases: this.host.intel.listActiveFileLeases(projectId, auth.memberId, nodeId),
+        };
+      }
+
+      case "rossy_list_project_lore": {
+        const projectId = requireProjectId();
+        const category =
+          typeof args.category === "string" ? (args.category as ProjectLoreCategory) : undefined;
+        const contextPaths = Array.isArray(args.contextPaths)
+          ? args.contextPaths.map(String)
+          : undefined;
+        return {
+          projectId,
+          entries: this.host.intel.listProjectLore(projectId, auth.memberId, {
+            includeArchived: false,
+            ...(category ? { category } : {}),
+            ...(contextPaths ? { contextPaths } : {}),
+          }),
+        };
+      }
+
+      case "rossy_record_project_lore": {
+        const projectId = requireProjectId();
+        return this.host.intel.createProjectLore({
+          auth,
+          projectId,
+          title: String(args.title ?? ""),
+          body: String(args.body ?? ""),
+          ...(typeof args.category === "string"
+            ? { category: args.category as ProjectLoreCategory }
+            : {}),
+          ...(Array.isArray(args.scopeGlobs) ? { scopeGlobs: args.scopeGlobs.map(String) } : {}),
+          ...(typeof args.sourceNodeId === "string" && args.sourceNodeId.trim()
+            ? { sourceNodeId: args.sourceNodeId.trim() }
+            : {}),
+          ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}),
+        });
+      }
+
+      case "rossy_update_agent_session": {
+        const nodeId = String(args.nodeId ?? "").trim();
+        if (!nodeId) throw this.host.access.httpError("缺少 nodeId", 400);
+        return this.host.intel.upsertAgentSession({
+          auth,
+          nodeId,
+          state: String(args.state ?? "active") as AgentSessionState,
+          ...(typeof args.currentStep === "string" ? { currentStep: args.currentStep } : {}),
+          ...(typeof args.planSummary === "string" ? { planSummary: args.planSummary } : {}),
+          ...(Array.isArray(args.plannedFiles)
+            ? { plannedFiles: args.plannedFiles.map(String) }
+            : {}),
+        });
+      }
+
+      case "rossy_ack_steering": {
+        const directiveId = String(args.directiveId ?? "").trim();
+        if (!directiveId) throw this.host.access.httpError("缺少 directiveId", 400);
+        return this.host.intel.acknowledgeSteeringDirective(directiveId, auth);
       }
 
       default:

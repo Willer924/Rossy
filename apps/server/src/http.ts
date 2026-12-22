@@ -14,6 +14,7 @@ import {
   type AgentIdentity,
   type AgentKind,
   type AgentScope,
+  type AgentSessionState,
   type AutonomyLevel,
   type ChatBotEventType,
   type ChatBotPlatform,
@@ -24,7 +25,9 @@ import {
   type Member,
   type NodeGroupVisibility,
   type OwnershipVerdict,
+  type PresenceActivityMode,
   type PriorityLevel,
+  type ProjectLoreCategory,
   type ProjectTrack,
   type ProposedDownstreamRequest,
   type RiskFlag,
@@ -2892,6 +2895,259 @@ export function createRossyHttpServer(
         );
         const latest = service.store.listRecentWebhookDeliveries(1, { agentIds: [agent.id] })[0];
         reply(200, { delivery: latest });
+        return;
+      }
+
+      // ---- Advisory File & Glob Leases ----
+      const projectLeasesMatch = /^\/api\/v1\/projects\/([^/]+)\/file-leases$/.exec(path);
+      if (method === "GET" && projectLeasesMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(projectLeasesMatch[1]!);
+        service.assertCanAccessProject(auth, projectId);
+        const nodeId = url.searchParams.get("nodeId") ?? undefined;
+        const leases = service.listActiveFileLeases(projectId, auth.memberId, nodeId);
+        reply(200, { leases });
+        return;
+      }
+
+      const nodeLeasesMatch = /^\/api\/v1\/nodes\/([^/]+)\/file-leases$/.exec(path);
+      if (method === "POST" && nodeLeasesMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(nodeLeasesMatch[1]!);
+        const body = await readJsonBody(req);
+        const patterns = Array.isArray(body.patterns)
+          ? body.patterns.map((p) => String(p))
+          : typeof body.pattern === "string"
+            ? [body.pattern]
+            : [];
+        const result = service.reserveFiles({
+          auth,
+          nodeId,
+          patterns,
+          ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+          ...(typeof body.ttlMinutes === "number" ? { ttlMinutes: body.ttlMinutes } : {}),
+          ...(typeof body.exclusive === "boolean" ? { exclusive: body.exclusive } : {}),
+        });
+        reply(201, result);
+        return;
+      }
+
+      const releaseLeaseMatch = /^\/api\/v1\/file-leases\/([^/]+)\/release$/.exec(path);
+      if (method === "POST" && releaseLeaseMatch) {
+        const auth = resolveAuth(req, service);
+        const leaseId = decodeURIComponent(releaseLeaseMatch[1]!);
+        const result = service.releaseFileLease({ auth, leaseId });
+        reply(200, result);
+        return;
+      }
+
+      // ---- Project Team Lore (Decision Memory) ----
+      const projectLoreMatch = /^\/api\/v1\/projects\/([^/]+)\/lore$/.exec(path);
+      if (projectLoreMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(projectLoreMatch[1]!);
+        if (method === "GET") {
+          service.assertCanAccessProject(auth, projectId);
+          const includeArchived = url.searchParams.get("includeArchived") !== "false";
+          const category = (url.searchParams.get("category") as ProjectLoreCategory | null) ?? undefined;
+          const entries = service.listProjectLore(projectId, auth.memberId, {
+            includeArchived,
+            ...(category ? { category } : {}),
+          });
+          reply(200, { entries });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const entry = service.createProjectLore({
+            auth,
+            projectId,
+            title: String(body.title ?? ""),
+            body: String(body.body ?? ""),
+            ...(typeof body.category === "string"
+              ? { category: body.category as ProjectLoreCategory }
+              : {}),
+            ...(Array.isArray(body.scopeGlobs)
+              ? { scopeGlobs: body.scopeGlobs.map((g) => String(g)) }
+              : {}),
+            ...(typeof body.sourceNodeId === "string" && body.sourceNodeId
+              ? { sourceNodeId: body.sourceNodeId }
+              : {}),
+            ...(typeof body.sourceThreadItemId === "string" && body.sourceThreadItemId
+              ? { sourceThreadItemId: body.sourceThreadItemId }
+              : {}),
+            ...(typeof body.sourceDraftId === "string" && body.sourceDraftId
+              ? { sourceDraftId: body.sourceDraftId }
+              : {}),
+            ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+          });
+          reply(201, { entry });
+          return;
+        }
+      }
+
+      const loreItemMatch = /^\/api\/v1\/projects\/([^/]+)\/lore\/([^/]+)$/.exec(path);
+      if (loreItemMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(loreItemMatch[1]!);
+        const loreId = decodeURIComponent(loreItemMatch[2]!);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const entry = service.updateProjectLore({
+            auth,
+            projectId,
+            loreId,
+            patch: {
+              ...(typeof body.title === "string" ? { title: body.title } : {}),
+              ...(typeof body.body === "string" ? { body: body.body } : {}),
+              ...(typeof body.category === "string"
+                ? { category: body.category as ProjectLoreCategory }
+                : {}),
+              ...(Array.isArray(body.scopeGlobs)
+                ? { scopeGlobs: body.scopeGlobs.map((g) => String(g)) }
+                : {}),
+              ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+              ...(body.status === "active" || body.status === "archived"
+                ? { status: body.status }
+                : {}),
+            },
+          });
+          reply(200, { entry });
+          return;
+        }
+        if (method === "DELETE") {
+          service.deleteProjectLore(auth, projectId, loreId);
+          reply(200, { ok: true });
+          return;
+        }
+      }
+
+      // ---- Live Agent Sessions & Mid-Flight Steering ----
+      const agentSessionMatch = /^\/api\/v1\/nodes\/([^/]+)\/agent-session$/.exec(path);
+      if (method === "POST" && agentSessionMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(agentSessionMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = service.upsertAgentSession({
+          auth,
+          nodeId,
+          state: String(body.state ?? "active") as AgentSessionState,
+          ...(typeof body.currentStep === "string" ? { currentStep: body.currentStep } : {}),
+          ...(typeof body.planSummary === "string" ? { planSummary: body.planSummary } : {}),
+          ...(Array.isArray(body.plannedFiles)
+            ? { plannedFiles: body.plannedFiles.map((p) => String(p)) }
+            : {}),
+          ...(typeof body.agentId === "string" && body.agentId ? { agentId: body.agentId } : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const planReviewMatch = /^\/api\/v1\/nodes\/([^/]+)\/agent-session\/plan-review$/.exec(path);
+      if (method === "POST" && planReviewMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(planReviewMatch[1]!);
+        const body = await readJsonBody(req);
+        const decision =
+          body.decision === "changes_requested" ? "changes_requested" : "approved";
+        const result = service.reviewAgentSessionPlan({
+          auth,
+          nodeId,
+          sessionId: String(body.sessionId ?? ""),
+          decision,
+          ...(typeof body.note === "string" ? { note: body.note } : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const steeringCreateMatch = /^\/api\/v1\/nodes\/([^/]+)\/steering$/.exec(path);
+      if (method === "POST" && steeringCreateMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(steeringCreateMatch[1]!);
+        const body = await readJsonBody(req);
+        const directive = service.createSteeringDirective({
+          auth,
+          nodeId,
+          body: String(body.body ?? ""),
+          ...(typeof body.targetMemberId === "string" && body.targetMemberId
+            ? { targetMemberId: body.targetMemberId }
+            : {}),
+          ...(typeof body.targetAgentId === "string" && body.targetAgentId
+            ? { targetAgentId: body.targetAgentId }
+            : {}),
+          ...(body.priority === "urgent" ? { priority: "urgent" } : { priority: "normal" }),
+          ...(typeof body.artifactId === "string" && body.artifactId
+            ? { artifactId: body.artifactId }
+            : {}),
+          ...(typeof body.artifactVersion === "number"
+            ? { artifactVersion: body.artifactVersion }
+            : {}),
+          ...(typeof body.quote === "string" && body.quote ? { quote: body.quote } : {}),
+        });
+        reply(201, { directive });
+        return;
+      }
+
+      const steeringAckMatch = /^\/api\/v1\/steering\/([^/]+)\/ack$/.exec(path);
+      if (method === "POST" && steeringAckMatch) {
+        const auth = resolveAuth(req, service);
+        const directiveId = decodeURIComponent(steeringAckMatch[1]!);
+        const directive = service.acknowledgeSteeringDirective(directiveId, auth);
+        reply(200, { directive });
+        return;
+      }
+
+      const steeringDismissMatch = /^\/api\/v1\/steering\/([^/]+)\/dismiss$/.exec(path);
+      if (method === "POST" && steeringDismissMatch) {
+        const auth = resolveAuth(req, service);
+        const directiveId = decodeURIComponent(steeringDismissMatch[1]!);
+        const directive = service.dismissSteeringDirective(directiveId, auth);
+        reply(200, { directive });
+        return;
+      }
+
+      // ---- Multiplayer Canvas Presence ----
+      const presenceMatch = /^\/api\/v1\/projects\/([^/]+)\/presence$/.exec(path);
+      if (presenceMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(presenceMatch[1]!);
+        if (method === "GET") {
+          service.assertCanAccessProject(auth, projectId);
+          reply(200, { presence: service.listProjectPresence(projectId, auth.memberId) });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const presence = service.heartbeatPresence({
+            auth,
+            projectId,
+            ...(body.focusedNodeId !== undefined
+              ? { focusedNodeId: body.focusedNodeId ? String(body.focusedNodeId) : null }
+              : {}),
+            ...(typeof body.cursorX === "number" ? { cursorX: body.cursorX } : {}),
+            ...(typeof body.cursorY === "number" ? { cursorY: body.cursorY } : {}),
+            ...(body.mode === "editing" || body.mode === "reviewing" || body.mode === "viewing"
+              ? { mode: body.mode as PresenceActivityMode }
+              : {}),
+            ...(body.activeAgentId !== undefined
+              ? { activeAgentId: body.activeAgentId ? String(body.activeAgentId) : null }
+              : {}),
+            ...(body.leaving === true ? { leaving: true } : {}),
+          });
+          reply(200, { presence });
+          return;
+        }
+      }
+
+      // ---- Agent Collaboration Efficiency & Rework Metrics ----
+      const efficiencyMetricsMatch = /^\/api\/v1\/projects\/([^/]+)\/efficiency-metrics$/.exec(path);
+      if (method === "GET" && efficiencyMetricsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(efficiencyMetricsMatch[1]!);
+        const rawDays = Number(url.searchParams.get("days") ?? "30");
+        const metrics = service.getProjectEfficiencyMetrics(auth, projectId, rawDays);
+        reply(200, { metrics });
         return;
       }
 

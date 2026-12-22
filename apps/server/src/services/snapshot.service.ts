@@ -21,6 +21,8 @@ export class SnapshotService {
 
   initBroadcastTracking(): void {
     this.unsubscribeBroadcast = this.realtime.onBroadcast((msg) => {
+      // Ephemeral presence heartbeats update live clients directly over SSE without busting ETag/snapshot cache.
+      if (msg.event === "presence.updated") return;
       if (msg.projectId) {
         const nextRev = (this.projectRevisions.get(msg.projectId) ?? 1) + 1;
         this.projectRevisions.set(msg.projectId, nextRev);
@@ -383,6 +385,17 @@ export class SnapshotService {
         ),
       );
 
+    const fileLeases = this.host.intel.listActiveFileLeases(projectId, viewerMemberId);
+    const projectLore = this.host.intel.listProjectLore(projectId, viewerMemberId, {
+      includeArchived: true,
+    });
+    const agentSessions = this.host.intel.listProjectAgentSessions(projectId, viewerMemberId);
+    const steeringDirectives = this.host.intel.listProjectSteeringDirectives(
+      projectId,
+      viewerMemberId,
+    );
+    const presence = this.host.intel.listProjectPresence(projectId, viewerMemberId);
+
     return {
       ...(workspace ? { workspace } : {}),
       project,
@@ -402,6 +415,11 @@ export class SnapshotService {
       chatBotChannels,
       pendingGraphChangeSets,
       edgeOrigins,
+      fileLeases,
+      projectLore,
+      agentSessions,
+      steeringDirectives,
+      presence,
     };
   }
 

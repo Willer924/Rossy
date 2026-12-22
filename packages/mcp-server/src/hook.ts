@@ -57,12 +57,38 @@ export interface PendingConsentDispatch {
   requestId?: string;
 }
 
+export interface PendingSteeringDirective {
+  directiveId: string;
+  projectId: string;
+  nodeId: string;
+  nodeTitle: string;
+  authorName: string;
+  priority: "normal" | "urgent";
+  body: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  quote?: string;
+  createdAt: string;
+}
+
+export interface MatchedProjectLore {
+  id: string;
+  projectId: string;
+  title: string;
+  body: string;
+  category: string;
+  scopeGlobs: string[];
+  pinned: boolean;
+}
+
 export interface PendingDispatchesPayload {
   memberId?: string;
   agentId?: string | null;
   agentName?: string | null;
   approvedItems: PendingApprovedDispatch[];
   awaitingConsentItems: PendingConsentDispatch[];
+  steeringDirectives?: PendingSteeringDirective[];
+  matchedLore?: MatchedProjectLore[];
 }
 
 export function normalizeHookClient(raw?: string): HookClientKind {
@@ -117,10 +143,31 @@ export function buildInjectedContext(
   const approved = Array.isArray(payload.approvedItems) ? payload.approvedItems : [];
   const awaiting = (Array.isArray(payload.awaitingConsentItems) ? payload.awaitingConsentItems : [])
     .filter((item) => !alreadyRemindedIds.has(item.dispatchId));
+  const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
+  const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
 
   const sections: string[] = [];
   const consumedIds: string[] = [];
   const newlyRemindedIds: string[] = [];
+
+  if (steerings.length > 0) {
+    const lines = [
+      "[Rossy 中途纠偏指令 · 高优先级]",
+      "以下为负责人/队友刚发出的运行中纠偏指令，请优先按此调整执行方向，处理后调用 rossy_ack_steering(directiveId) 回执：",
+    ];
+    for (const s of steerings) {
+      const tag = s.priority === "urgent" ? "紧急" : "普通";
+      lines.push(
+        `- [${tag}] 节点 ${s.nodeTitle} (nodeId=${s.nodeId} · directiveId=${s.directiveId}) · 来自 ${s.authorName}：${s.body}`,
+      );
+      if (s.quote) {
+        lines.push(
+          `  引用片段${s.artifactVersion ? ` (v${s.artifactVersion})` : ""}：${s.quote}`,
+        );
+      }
+    }
+    sections.push(lines.join("\n"));
+  }
 
   if (approved.length > 0) {
     const blocks: string[] = [];
@@ -188,6 +235,18 @@ export function buildInjectedContext(
           `- [协作请求] ${item.senderName} 在 ${item.nodeTitle} 发起了请求：${item.summary || "无"}（若用户同意，请调用 rossy_read_feed(nodeId="${item.nodeId}")）`,
         );
       }
+    }
+    sections.push(lines.join("\n"));
+  }
+
+  if (matchedLore.length > 0 && (approved.length > 0 || steerings.length > 0)) {
+    const lines = [
+      "[Rossy 项目团队约定 (Team Lore)]",
+      "执行当前项目任务时请遵守以下团队共识（无需向用户复述全文）：",
+    ];
+    for (const lore of matchedLore.slice(0, 6)) {
+      const scopeTag = lore.scopeGlobs.length > 0 ? ` [${lore.scopeGlobs.join(", ")}]` : " [全局]";
+      lines.push(`- (${lore.category}${scopeTag}) ${lore.title}：${lore.body}`);
     }
     sections.push(lines.join("\n"));
   }

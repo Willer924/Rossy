@@ -40,9 +40,29 @@ function formatHookOutput(client, eventName, injectedText) {
 function buildInjectedContext(payload, alreadyRemindedIds) {
   const approved = Array.isArray(payload.approvedItems) ? payload.approvedItems : [];
   const awaiting = (Array.isArray(payload.awaitingConsentItems) ? payload.awaitingConsentItems : []).filter((item) => !alreadyRemindedIds.has(item.dispatchId));
+  const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
+  const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
   const sections = [];
   const consumedIds = [];
   const newlyRemindedIds = [];
+  if (steerings.length > 0) {
+    const lines = [
+      "[Rossy \u4E2D\u9014\u7EA0\u504F\u6307\u4EE4 \xB7 \u9AD8\u4F18\u5148\u7EA7]",
+      "\u4EE5\u4E0B\u4E3A\u8D1F\u8D23\u4EBA/\u961F\u53CB\u521A\u53D1\u51FA\u7684\u8FD0\u884C\u4E2D\u7EA0\u504F\u6307\u4EE4\uFF0C\u8BF7\u4F18\u5148\u6309\u6B64\u8C03\u6574\u6267\u884C\u65B9\u5411\uFF0C\u5904\u7406\u540E\u8C03\u7528 rossy_ack_steering(directiveId) \u56DE\u6267\uFF1A"
+    ];
+    for (const s of steerings) {
+      const tag = s.priority === "urgent" ? "\u7D27\u6025" : "\u666E\u901A";
+      lines.push(
+        `- [${tag}] \u8282\u70B9 ${s.nodeTitle} (nodeId=${s.nodeId} \xB7 directiveId=${s.directiveId}) \xB7 \u6765\u81EA ${s.authorName}\uFF1A${s.body}`
+      );
+      if (s.quote) {
+        lines.push(
+          `  \u5F15\u7528\u7247\u6BB5${s.artifactVersion ? ` (v${s.artifactVersion})` : ""}\uFF1A${s.quote}`
+        );
+      }
+    }
+    sections.push(lines.join("\n"));
+  }
   if (approved.length > 0) {
     const blocks = [];
     for (const item of approved) {
@@ -108,6 +128,17 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
           `- [\u534F\u4F5C\u8BF7\u6C42] ${item.senderName} \u5728 ${item.nodeTitle} \u53D1\u8D77\u4E86\u8BF7\u6C42\uFF1A${item.summary || "\u65E0"}\uFF08\u82E5\u7528\u6237\u540C\u610F\uFF0C\u8BF7\u8C03\u7528 rossy_read_feed(nodeId="${item.nodeId}")\uFF09`
         );
       }
+    }
+    sections.push(lines.join("\n"));
+  }
+  if (matchedLore.length > 0 && (approved.length > 0 || steerings.length > 0)) {
+    const lines = [
+      "[Rossy \u9879\u76EE\u56E2\u961F\u7EA6\u5B9A (Team Lore)]",
+      "\u6267\u884C\u5F53\u524D\u9879\u76EE\u4EFB\u52A1\u65F6\u8BF7\u9075\u5B88\u4EE5\u4E0B\u56E2\u961F\u5171\u8BC6\uFF08\u65E0\u9700\u5411\u7528\u6237\u590D\u8FF0\u5168\u6587\uFF09\uFF1A"
+    ];
+    for (const lore of matchedLore.slice(0, 6)) {
+      const scopeTag = lore.scopeGlobs.length > 0 ? ` [${lore.scopeGlobs.join(", ")}]` : " [\u5168\u5C40]";
+      lines.push(`- (${lore.category}${scopeTag}) ${lore.title}\uFF1A${lore.body}`);
     }
     sections.push(lines.join("\n"));
   }

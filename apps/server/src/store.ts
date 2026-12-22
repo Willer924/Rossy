@@ -13,13 +13,17 @@ import {
   type AgentExecutionStatus,
   type AgentIdentity,
   type AgentKind,
+  type AgentPlanReviewStatus,
   type AgentScope,
+  type AgentSession,
+  type AgentSessionState,
   type ArtifactRef,
   type AutonomyLevel,
   type ChatBotEventType,
   type ChatBotPlatform,
   type EdgeOriginRecord,
   type EdgeOriginType,
+  type FileLease,
   type GitHubPrInfo,
   type GraphApplyBatch,
   type GraphChangeSet,
@@ -43,7 +47,11 @@ import {
   type PrivateDraft,
   type Project,
   type ProjectGroup,
+  type ProjectLoreCategory,
+  type ProjectLoreEntry,
   type ProjectTrack,
+  type SteeringDirective,
+  type SteeringDirectiveStatus,
   type ThreadItem,
   type UnifiedElicitation,
   type WorkNode,
@@ -701,6 +709,95 @@ export class RossyStore {
 
       CREATE INDEX IF NOT EXISTS idx_triage_schedules_due
         ON triage_schedules (due_at ASC);
+
+      CREATE TABLE IF NOT EXISTS file_leases (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        holder_member_id TEXT NOT NULL,
+        holder_agent_id TEXT,
+        patterns_json TEXT NOT NULL DEFAULT '[]',
+        reason TEXT NOT NULL DEFAULT '',
+        exclusive INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        released_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_file_leases_project_active
+        ON file_leases (project_id, released_at, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_file_leases_node_active
+        ON file_leases (node_id, released_at);
+
+      CREATE TABLE IF NOT EXISTS project_lore (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'convention',
+        scope_globs_json TEXT NOT NULL DEFAULT '[]',
+        source_node_id TEXT,
+        source_thread_item_id TEXT,
+        source_draft_id TEXT,
+        created_by_member_id TEXT NOT NULL,
+        created_by_agent_id TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_lore_project_status
+        ON project_lore (project_id, status, pinned DESC, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active',
+        current_step TEXT NOT NULL DEFAULT '',
+        plan_summary TEXT,
+        planned_files_json TEXT NOT NULL DEFAULT '[]',
+        plan_status TEXT NOT NULL DEFAULT 'none',
+        plan_review_note TEXT,
+        started_at TEXT NOT NULL,
+        last_heartbeat_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(node_id, agent_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_sessions_project
+        ON agent_sessions (project_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS steering_directives (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        target_member_id TEXT NOT NULL,
+        target_agent_id TEXT,
+        author_member_id TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        body TEXT NOT NULL,
+        artifact_id TEXT,
+        artifact_version INTEGER,
+        quote TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        delivered_at TEXT,
+        acknowledged_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_steering_project_node
+        ON steering_directives (project_id, node_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_steering_target_status
+        ON steering_directives (target_member_id, status, created_at ASC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -714,6 +811,7 @@ export class RossyStore {
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "graph_version", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "snapshot_revision", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("projects", "lease_conflicts_prevented", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "archived_at", "TEXT");
     this.ensureColumn("members", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
@@ -3562,6 +3660,10 @@ export class RossyStore {
       this.db.prepare("DELETE FROM webhook_deliveries WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM mcp_audit_logs WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM triage_schedules WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM file_leases WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM project_lore WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM agent_sessions WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM steering_directives WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM work_nodes WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
 
@@ -3654,5 +3756,536 @@ export class RossyStore {
       .prepare("SELECT snapshot_revision AS rev FROM projects WHERE id = ?")
       .get(projectId) as { rev: number } | undefined;
     return Number(row?.rev ?? 1);
+  }
+
+  incrementProjectLeaseConflictsPrevented(projectId: string, delta = 1): void {
+    this.db
+      .prepare(
+        "UPDATE projects SET lease_conflicts_prevented = lease_conflicts_prevented + ? WHERE id = ?",
+      )
+      .run(Math.max(1, delta), projectId);
+  }
+
+  getProjectLeaseConflictsPrevented(projectId: string): number {
+    const row = this.db
+      .prepare("SELECT lease_conflicts_prevented AS cnt FROM projects WHERE id = ?")
+      .get(projectId) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  // ---- Advisory File & Glob Leases ----
+
+  private parseJson<T>(raw: unknown, fallback: T): T {
+    if (typeof raw !== "string" || !raw.trim()) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private mapFileLease(r: Record<string, unknown>): FileLease {
+    const patterns = this.parseJson<string[]>(r.patterns_json, []);
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      nodeId: String(r.node_id),
+      holderMemberId: String(r.holder_member_id),
+      ...(r.holder_agent_id ? { holderAgentId: String(r.holder_agent_id) } : {}),
+      patterns,
+      reason: String(r.reason ?? ""),
+      exclusive: Number(r.exclusive ?? 1) === 1,
+      createdAt: String(r.created_at),
+      expiresAt: String(r.expires_at),
+      ...(r.released_at ? { releasedAt: String(r.released_at) } : {}),
+    };
+  }
+
+  insertFileLease(lease: FileLease): void {
+    this.db
+      .prepare(
+        `INSERT INTO file_leases (
+           id, workspace_id, project_id, node_id, holder_member_id, holder_agent_id,
+           patterns_json, reason, exclusive, created_at, expires_at, released_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        lease.id,
+        lease.workspaceId,
+        lease.projectId,
+        lease.nodeId,
+        lease.holderMemberId,
+        lease.holderAgentId ?? null,
+        JSON.stringify(lease.patterns),
+        lease.reason,
+        lease.exclusive ? 1 : 0,
+        lease.createdAt,
+        lease.expiresAt,
+        lease.releasedAt ?? null,
+      );
+  }
+
+  getFileLease(leaseId: string): FileLease | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM file_leases WHERE id = ?")
+      .get(leaseId) as Record<string, unknown> | undefined;
+    return row ? this.mapFileLease(row) : undefined;
+  }
+
+  listActiveFileLeases(projectId: string, nowIso: string = new Date().toISOString()): FileLease[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM file_leases
+         WHERE project_id = ? AND released_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC`,
+      )
+      .all(projectId, nowIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapFileLease(r));
+  }
+
+  releaseFileLease(leaseId: string, releasedAt: string): void {
+    this.db
+      .prepare("UPDATE file_leases SET released_at = ? WHERE id = ? AND released_at IS NULL")
+      .run(releasedAt, leaseId);
+  }
+
+  releaseFileLeasesForNodeHolder(
+    nodeId: string,
+    holderMemberId: string,
+    releasedAt: string,
+    holderAgentId?: string,
+  ): number {
+    const stmt = holderAgentId
+      ? this.db.prepare(
+          `UPDATE file_leases SET released_at = ?
+           WHERE node_id = ? AND holder_member_id = ? AND holder_agent_id = ? AND released_at IS NULL`,
+        )
+      : this.db.prepare(
+          `UPDATE file_leases SET released_at = ?
+           WHERE node_id = ? AND holder_member_id = ? AND released_at IS NULL`,
+        );
+    const info = holderAgentId
+      ? stmt.run(releasedAt, nodeId, holderMemberId, holderAgentId)
+      : stmt.run(releasedAt, nodeId, holderMemberId);
+    return Number(info.changes ?? 0);
+  }
+
+  // ---- Project Team Lore / Decision Memory ----
+
+  private mapProjectLore(r: Record<string, unknown>): ProjectLoreEntry {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      body: String(r.body),
+      category: (String(r.category || "convention") as ProjectLoreCategory),
+      scopeGlobs: this.parseJson<string[]>(r.scope_globs_json, []),
+      ...(r.source_node_id ? { sourceNodeId: String(r.source_node_id) } : {}),
+      ...(r.source_thread_item_id ? { sourceThreadItemId: String(r.source_thread_item_id) } : {}),
+      ...(r.source_draft_id ? { sourceDraftId: String(r.source_draft_id) } : {}),
+      createdByMemberId: String(r.created_by_member_id),
+      ...(r.created_by_agent_id ? { createdByAgentId: String(r.created_by_agent_id) } : {}),
+      pinned: Number(r.pinned ?? 0) === 1,
+      status: String(r.status) === "archived" ? "archived" : "active",
+      version: Number(r.version ?? 1),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  insertProjectLore(entry: ProjectLoreEntry): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_lore (
+           id, workspace_id, project_id, title, body, category, scope_globs_json,
+           source_node_id, source_thread_item_id, source_draft_id,
+           created_by_member_id, created_by_agent_id, pinned, status, version, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.id,
+        entry.workspaceId,
+        entry.projectId,
+        entry.title,
+        entry.body,
+        entry.category,
+        JSON.stringify(entry.scopeGlobs),
+        entry.sourceNodeId ?? null,
+        entry.sourceThreadItemId ?? null,
+        entry.sourceDraftId ?? null,
+        entry.createdByMemberId,
+        entry.createdByAgentId ?? null,
+        entry.pinned ? 1 : 0,
+        entry.status,
+        entry.version,
+        entry.createdAt,
+        entry.updatedAt,
+      );
+  }
+
+  getProjectLore(loreId: string): ProjectLoreEntry | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM project_lore WHERE id = ?")
+      .get(loreId) as Record<string, unknown> | undefined;
+    return row ? this.mapProjectLore(row) : undefined;
+  }
+
+  listProjectLore(projectId: string, includeArchived = true): ProjectLoreEntry[] {
+    const rows = (
+      includeArchived
+        ? this.db
+            .prepare(
+              `SELECT * FROM project_lore
+               WHERE project_id = ?
+               ORDER BY status ASC, pinned DESC, updated_at DESC`,
+            )
+            .all(projectId)
+        : this.db
+            .prepare(
+              `SELECT * FROM project_lore
+               WHERE project_id = ? AND status = 'active'
+               ORDER BY pinned DESC, updated_at DESC`,
+            )
+            .all(projectId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProjectLore(r));
+  }
+
+  updateProjectLore(entry: ProjectLoreEntry): void {
+    this.db
+      .prepare(
+        `UPDATE project_lore
+         SET title = ?, body = ?, category = ?, scope_globs_json = ?,
+             pinned = ?, status = ?, version = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        entry.title,
+        entry.body,
+        entry.category,
+        JSON.stringify(entry.scopeGlobs),
+        entry.pinned ? 1 : 0,
+        entry.status,
+        entry.version,
+        entry.updatedAt,
+        entry.id,
+      );
+  }
+
+  deleteProjectLore(loreId: string): void {
+    this.db.prepare("DELETE FROM project_lore WHERE id = ?").run(loreId);
+  }
+
+  // ---- Live Agent Sessions ----
+
+  private mapAgentSession(r: Record<string, unknown>): AgentSession {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      nodeId: String(r.node_id),
+      memberId: String(r.member_id),
+      agentId: String(r.agent_id),
+      state: String(r.state || "active") as AgentSessionState,
+      currentStep: String(r.current_step ?? ""),
+      ...(r.plan_summary ? { planSummary: String(r.plan_summary) } : {}),
+      plannedFiles: this.parseJson<string[]>(r.planned_files_json, []),
+      planStatus: String(r.plan_status || "none") as AgentPlanReviewStatus,
+      ...(r.plan_review_note ? { planReviewNote: String(r.plan_review_note) } : {}),
+      startedAt: String(r.started_at),
+      lastHeartbeatAt: String(r.last_heartbeat_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  upsertAgentSession(session: AgentSession): AgentSession {
+    this.db
+      .prepare(
+        `INSERT INTO agent_sessions (
+           id, workspace_id, project_id, node_id, member_id, agent_id,
+           state, current_step, plan_summary, planned_files_json, plan_status, plan_review_note,
+           started_at, last_heartbeat_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(node_id, agent_id) DO UPDATE SET
+           state = excluded.state,
+           current_step = excluded.current_step,
+           plan_summary = COALESCE(excluded.plan_summary, agent_sessions.plan_summary),
+           planned_files_json = CASE
+             WHEN excluded.planned_files_json <> '[]' THEN excluded.planned_files_json
+             ELSE agent_sessions.planned_files_json
+           END,
+           plan_status = CASE
+             WHEN excluded.plan_status <> 'none' THEN excluded.plan_status
+             ELSE agent_sessions.plan_status
+           END,
+           plan_review_note = COALESCE(excluded.plan_review_note, agent_sessions.plan_review_note),
+           last_heartbeat_at = excluded.last_heartbeat_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        session.id,
+        session.workspaceId,
+        session.projectId,
+        session.nodeId,
+        session.memberId,
+        session.agentId,
+        session.state,
+        session.currentStep,
+        session.planSummary ?? null,
+        JSON.stringify(session.plannedFiles),
+        session.planStatus,
+        session.planReviewNote ?? null,
+        session.startedAt,
+        session.lastHeartbeatAt,
+        session.updatedAt,
+      );
+    return this.getAgentSessionByNodeAndAgent(session.nodeId, session.agentId) ?? session;
+  }
+
+  getAgentSessionByNodeAndAgent(nodeId: string, agentId: string): AgentSession | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM agent_sessions WHERE node_id = ? AND agent_id = ?")
+      .get(nodeId, agentId) as Record<string, unknown> | undefined;
+    return row ? this.mapAgentSession(row) : undefined;
+  }
+
+  getAgentSession(sessionId: string): AgentSession | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM agent_sessions WHERE id = ?")
+      .get(sessionId) as Record<string, unknown> | undefined;
+    return row ? this.mapAgentSession(row) : undefined;
+  }
+
+  updateAgentSessionPlanReview(
+    sessionId: string,
+    planStatus: AgentPlanReviewStatus,
+    planReviewNote: string | undefined,
+    updatedAt: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE agent_sessions
+         SET plan_status = ?, plan_review_note = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(planStatus, planReviewNote ?? null, updatedAt, sessionId);
+  }
+
+  listProjectAgentSessions(projectId: string): AgentSession[] {
+    const rows = this.db
+      .prepare("SELECT * FROM agent_sessions WHERE project_id = ? ORDER BY updated_at DESC")
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAgentSession(r));
+  }
+
+  // ---- Mid-Flight Steering Directives ----
+
+  private mapSteeringDirective(r: Record<string, unknown>): SteeringDirective {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      nodeId: String(r.node_id),
+      targetMemberId: String(r.target_member_id),
+      ...(r.target_agent_id ? { targetAgentId: String(r.target_agent_id) } : {}),
+      authorMemberId: String(r.author_member_id),
+      priority: String(r.priority) === "urgent" ? "urgent" : "normal",
+      body: String(r.body),
+      ...(r.artifact_id ? { artifactId: String(r.artifact_id) } : {}),
+      ...(r.artifact_version !== null && r.artifact_version !== undefined
+        ? { artifactVersion: Number(r.artifact_version) }
+        : {}),
+      ...(r.quote ? { quote: String(r.quote) } : {}),
+      status: String(r.status || "pending") as SteeringDirectiveStatus,
+      createdAt: String(r.created_at),
+      ...(r.delivered_at ? { deliveredAt: String(r.delivered_at) } : {}),
+      ...(r.acknowledged_at ? { acknowledgedAt: String(r.acknowledged_at) } : {}),
+    };
+  }
+
+  insertSteeringDirective(d: SteeringDirective): void {
+    this.db
+      .prepare(
+        `INSERT INTO steering_directives (
+           id, workspace_id, project_id, node_id, target_member_id, target_agent_id,
+           author_member_id, priority, body, artifact_id, artifact_version, quote,
+           status, created_at, delivered_at, acknowledged_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        d.id,
+        d.workspaceId,
+        d.projectId,
+        d.nodeId,
+        d.targetMemberId,
+        d.targetAgentId ?? null,
+        d.authorMemberId,
+        d.priority,
+        d.body,
+        d.artifactId ?? null,
+        d.artifactVersion ?? null,
+        d.quote ?? null,
+        d.status,
+        d.createdAt,
+        d.deliveredAt ?? null,
+        d.acknowledgedAt ?? null,
+      );
+  }
+
+  getSteeringDirective(directiveId: string): SteeringDirective | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM steering_directives WHERE id = ?")
+      .get(directiveId) as Record<string, unknown> | undefined;
+    return row ? this.mapSteeringDirective(row) : undefined;
+  }
+
+  listProjectSteeringDirectives(projectId: string, limit = 120): SteeringDirective[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM steering_directives
+         WHERE project_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSteeringDirective(r));
+  }
+
+  listUndeliveredSteeringForMember(
+    memberId: string,
+    options: { agentId?: string; projectId?: string; nodeId?: string; includeDeliveredUnacked?: boolean } = {},
+  ): SteeringDirective[] {
+    const statuses = options.includeDeliveredUnacked ? "('pending', 'delivered')" : "('pending')";
+    const clauses = [`target_member_id = ?`, `status IN ${statuses}`];
+    const params: Array<string | number> = [memberId];
+    if (options.projectId) {
+      clauses.push("project_id = ?");
+      params.push(options.projectId);
+    }
+    if (options.nodeId) {
+      clauses.push("node_id = ?");
+      params.push(options.nodeId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM steering_directives
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY CASE priority WHEN 'urgent' THEN 0 ELSE 1 END, created_at ASC
+         LIMIT 20`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows
+      .map((r) => this.mapSteeringDirective(r))
+      .filter((d) => !options.agentId || !d.targetAgentId || d.targetAgentId === options.agentId);
+  }
+
+  markSteeringStatus(
+    directiveId: string,
+    status: SteeringDirectiveStatus,
+    nowIso: string,
+  ): void {
+    if (status === "delivered") {
+      this.db
+        .prepare(
+          `UPDATE steering_directives
+           SET status = 'delivered', delivered_at = COALESCE(delivered_at, ?)
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(nowIso, directiveId);
+    } else if (status === "acknowledged") {
+      this.db
+        .prepare(
+          `UPDATE steering_directives
+           SET status = 'acknowledged',
+               delivered_at = COALESCE(delivered_at, ?),
+               acknowledged_at = ?
+           WHERE id = ?`,
+        )
+        .run(nowIso, nowIso, directiveId);
+    } else if (status === "dismissed") {
+      this.db
+        .prepare("UPDATE steering_directives SET status = 'dismissed' WHERE id = ?")
+        .run(directiveId);
+    }
+  }
+
+  // ---- Aggregate Queries for Collaboration Efficiency Metrics (No Private Bodies Exposed) ----
+
+  listProjectDraftSummaries(
+    projectId: string,
+    sinceIso: string,
+  ): Array<{
+    id: string;
+    nodeId: string;
+    ownerMemberId: string;
+    agentId: string;
+    status: PrivateDraft["status"];
+    createdAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT d.id, d.node_id, d.owner_member_id, d.agent_id, d.status, d.created_at
+         FROM private_drafts d
+         JOIN work_nodes n ON n.id = d.node_id
+         WHERE n.project_id = ? AND d.created_at >= ?`,
+      )
+      .all(projectId, sinceIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      nodeId: String(r.node_id),
+      ownerMemberId: String(r.owner_member_id),
+      agentId: String(r.agent_id),
+      status: String(r.status) as PrivateDraft["status"],
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  listProjectDispatchTimings(
+    projectId: string,
+    sinceIso: string,
+  ): Array<{
+    id: string;
+    targetKind: AgentDispatchTargetKind;
+    status: AgentDispatchStatus;
+    createdAt: string;
+    approvedAt?: string;
+    readAt?: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, target_kind, status, created_at, approved_at, consumed_at
+         FROM agent_dispatches
+         WHERE project_id = ? AND created_at >= ?`,
+      )
+      .all(projectId, sinceIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      targetKind: String(r.target_kind) as AgentDispatchTargetKind,
+      status: String(r.status) as AgentDispatchStatus,
+      createdAt: String(r.created_at),
+      ...(r.approved_at ? { approvedAt: String(r.approved_at) } : {}),
+      ...(r.consumed_at ? { readAt: String(r.consumed_at) } : {}),
+    }));
+  }
+
+  listProjectAuditCounts(
+    projectId: string,
+    sinceIso: string,
+  ): Array<{ agentId: string; method: string; target: string; status: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT agent_id, method, target, status
+         FROM mcp_audit_logs
+         WHERE project_id = ? AND created_at >= ?`,
+      )
+      .all(projectId, sinceIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      agentId: String(r.agent_id),
+      method: String(r.method),
+      target: String(r.target),
+      status: String(r.status),
+    }));
   }
 }
