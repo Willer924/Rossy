@@ -3,6 +3,8 @@ name: Build and Publish Rossy Image (GHCR)
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -29,6 +31,9 @@ jobs:
       - name: Build MCP & Hook bundles
         run: npm run mcp:build
 
+      - name: Run strict TypeScript typecheck across all packages
+        run: npm run typecheck
+
       - name: Run UI token guard
         run: npm run lint:ui
 
@@ -38,6 +43,7 @@ jobs:
   publish:
     name: Build & Push Docker Image to GHCR
     needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -69,8 +69,8 @@ async function startStrictServer() {
     service,
     project,
     alice: { member: boot.user.member, token: boot.sessionToken },
-    bob: { member: bobJoin.user.member, token: bobJoin.sessionToken, agent: bobAgent },
-    carol: { member: carolJoin.user.member, token: carolJoin.sessionToken, agent: carolAgentNoGraph },
+    bob: { member: bobJoin.user.member, token: bobJoin.sessionToken, agent: { ...bobAgent, token: bobAgent.token! } },
+    carol: { member: carolJoin.user.member, token: carolJoin.sessionToken, agent: { ...carolAgentNoGraph, token: carolAgentNoGraph.token! } },
     close: async () => {
       service.dispose();
       realtime.close();

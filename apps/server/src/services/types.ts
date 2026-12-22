@@ -1,0 +1,96 @@
+import type {
+  AgentDispatchItem,
+  AgentExecutionRun,
+  DerivedNodeState,
+  EdgeOriginRecord,
+  FileConflictAdvisory,
+  GraphChangeSet,
+  McpAuditLogEntry,
+  Member,
+  PrivateDraft,
+  Project,
+  ProjectChatBotChannel,
+  ProjectGroup,
+  ThreadItem,
+  UnifiedElicitation,
+  Workspace,
+  WorktreeSnapshot,
+} from "../../../../packages/protocol/src/index.ts";
+import type { EmailSender, TurnstileVerifier } from "../email.ts";
+import type { GitHubOAuthClient } from "../githubOAuth.ts";
+import type { StoredAgentIdentity, StoredWorkNode, WebhookDeliveryLog } from "../store.ts";
+
+export interface EnrichedWorkNode extends StoredWorkNode {
+  derivedState: DerivedNodeState;
+}
+
+export interface ProjectSnapshot {
+  workspace?: Workspace;
+  project: Project;
+  members: Member[];
+  groups: ProjectGroup[];
+  agents: Array<Omit<StoredAgentIdentity, "token" | "tokenHash" | "webhookSecret">>;
+  nodes: EnrichedWorkNode[];
+  threadItems: ThreadItem[];
+  elicitations: UnifiedElicitation[];
+  /** Strictly scoped to viewerMemberId only (owner-private isolation). */
+  ownerDrafts: PrivateDraft[];
+  worktrees: WorktreeSnapshot[];
+  conflicts: FileConflictAdvisory[];
+  recentWebhooks: WebhookDeliveryLog[];
+  recentAuditLogs: McpAuditLogEntry[];
+  agentRuns: AgentExecutionRun[];
+  /** Strictly scoped to viewerMemberId only (consent queue & Agent read receipts). */
+  agentDispatches: AgentDispatchItem[];
+  chatBotChannels: ProjectChatBotChannel[];
+  pendingGraphChangeSets: GraphChangeSet[];
+  edgeOrigins: EdgeOriginRecord[];
+}
+
+export interface ProjectChangeEvent {
+  revision: number;
+  event: string;
+  nodeId?: string;
+  reason?: string;
+  occurredAt: string;
+}
+
+export interface ProjectChangesResponse {
+  projectId: string;
+  revision: number;
+  etag: string;
+  changed: boolean;
+  requiresFullSync: boolean;
+  events: ProjectChangeEvent[];
+}
+
+export interface AgentAuthContext {
+  memberId: string;
+  agentId?: string;
+  sessionId?: string;
+  principalKind?: "user_session" | "agent_token" | "demo_fallback";
+}
+
+export interface RossyServiceOptions {
+  triageWindowMs?: number;
+  authMode?: "strict" | "demo";
+  bootstrapToken?: string;
+  publicSignupEnabled?: boolean;
+  emailVerificationEnabled?: boolean;
+  emailSender?: EmailSender;
+  githubOAuthClient?: GitHubOAuthClient;
+  resendDailyLimit?: number;
+  resendAlertThreshold?: number;
+  adminAlertWebhookUrl?: string;
+  adminAlertEmail?: string;
+  adminAlertWebhookSender?: (url: string, payload: Record<string, unknown>) => Promise<void>;
+  turnstileSiteKey?: string;
+  turnstileSecretKey?: string;
+  turnstileVerifier?: TurnstileVerifier;
+  antiAbuseChallengeEnabled?: boolean;
+  antiAbuseChallengeDifficulty?: number;
+  maxTotalWorkspaces?: number;
+  maxProjectsPerWorkspace?: number;
+  maxNodesPerProject?: number;
+  maxUploadBytesPerWorkspace?: number;
+}

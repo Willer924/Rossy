@@ -74,6 +74,10 @@ export function hashSessionToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("hex");
 }
 
+export function hashAgentToken(rawToken: string): string {
+  return createHash("sha256").update(`rossy-agent-tok-v1:${rawToken}`).digest("hex");
+}
+
 export function generateNumericOtpCode(digits = 6): string {
   const max = 10 ** digits;
   return randomInt(0, max).toString().padStart(digits, "0");

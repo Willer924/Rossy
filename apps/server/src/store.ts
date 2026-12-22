@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { hashAgentToken } from "./auth.ts";
 import {
   DEFAULT_AGENT_SCOPES,
   type AgentDispatchItem,
@@ -184,8 +185,19 @@ export interface StoredUserSession {
 export interface StoredAgentIdentity extends AgentIdentity {
   scopes: AgentScope[];
   allowedProjectIds: string[];
-  token: string;
+  /** Plaintext token ONLY during initial mint/seed/rotate; never persisted at rest in SQLite. */
+  token?: string;
+  /** SHA-256 digest stored in `agents.token_hash` for indexed authentication. */
+  tokenHash?: string;
   webhookSecret?: string;
+}
+
+export interface StoredTriageSchedule {
+  requestId: string;
+  nodeId: string;
+  projectId: string;
+  dueAt: string;
+  createdAt: string;
 }
 
 export interface WebhookDeliveryLog {
@@ -217,6 +229,7 @@ export class RossyStore {
   readonly db: DatabaseSync;
   readonly dbDir: string | null;
   private transactionDepth = 0;
+  private nonDomainWriteCount = 0;
   private readonly memoryArtifacts = new Map<string, Buffer>();
 
   constructor(dbPath: string = ":memory:") {
@@ -677,6 +690,17 @@ export class RossyStore {
 
       CREATE INDEX IF NOT EXISTS idx_email_send_logs_created_at
         ON email_send_logs (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS triage_schedules (
+        request_id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        due_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_triage_schedules_due
+        ON triage_schedules (due_at ASC);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -689,6 +713,7 @@ export class RossyStore {
     this.ensureColumn("projects", "admin_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("projects", "graph_version", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("projects", "snapshot_revision", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "archived_at", "TEXT");
     this.ensureColumn("members", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
@@ -722,6 +747,7 @@ export class RossyStore {
     this.ensureColumn("work_nodes", "group_visibility", "TEXT NOT NULL DEFAULT 'project'");
     this.ensureColumn("work_nodes", "deleted_at", "TEXT");
     this.ensureColumn("work_nodes", "delete_undo_json", "TEXT");
+    this.ensureColumn("thread_items", "request_id", "TEXT");
     this.ensureColumn("worktree_snapshots", "github_pr_json", "TEXT");
     this.ensureColumn(
       "agents",
@@ -731,7 +757,102 @@ export class RossyStore {
     this.ensureColumn("agents", "allowed_project_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("agents", "revoked_at", "TEXT");
     this.ensureColumn("agents", "token_issued_at", "TEXT");
+    this.ensureColumn("agents", "token_hash", "TEXT");
     this.ensureColumn("webhook_deliveries", "project_id", "TEXT");
+
+    // Zero-downtime security migration: hash any legacy plaintext agent tokens & scrub plaintext column.
+    const legacyAgents = this.db
+      .prepare(
+        `SELECT id, token FROM agents
+         WHERE (token_hash IS NULL OR token_hash = '')
+           AND token IS NOT NULL AND token <> ''`,
+      )
+      .all() as Array<{ id: string; token: string }>;
+    if (legacyAgents.length > 0) {
+      const updateAgentHash = this.db.prepare(
+        "UPDATE agents SET token_hash = ?, token = '' WHERE id = ?",
+      );
+      for (const row of legacyAgents) {
+        updateAgentHash.run(hashAgentToken(String(row.token)), String(row.id));
+      }
+    }
+
+    // Backfill indexed `thread_items.request_id` for legacy rows so request lookup is O(log N).
+    const legacyRequests = this.db
+      .prepare(
+        `SELECT id, payload_json FROM thread_items
+         WHERE kind = 'request' AND (request_id IS NULL OR request_id = '')`,
+      )
+      .all() as Array<{ id: string; payload_json: string }>;
+    if (legacyRequests.length > 0) {
+      const updateReqId = this.db.prepare("UPDATE thread_items SET request_id = ? WHERE id = ?");
+      for (const row of legacyRequests) {
+        try {
+          const parsed = JSON.parse(String(row.payload_json)) as {
+            request?: { requestId?: string };
+          };
+          if (parsed.request?.requestId) {
+            updateReqId.run(parsed.request.requestId, String(row.id));
+          }
+        } catch {
+          // ignore malformed legacy payload
+        }
+      }
+    }
+
+    // Performance & multi-tenant secondary indexes (idempotent).
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_projects_workspace_archived
+        ON projects (workspace_id, archived_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_members_workspace
+        ON members (workspace_id, id);
+      CREATE INDEX IF NOT EXISTS idx_user_accounts_workspace
+        ON user_accounts (workspace_id);
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_member_active
+        ON user_sessions (member_id, revoked_at, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_workspace_invites_workspace
+        ON workspace_invites (workspace_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_project_groups_project
+        ON project_groups (project_id, archived_at);
+      CREATE INDEX IF NOT EXISTS idx_agents_owner
+        ON agents (owner_member_id, id);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_token_hash
+        ON agents (token_hash) WHERE token_hash IS NOT NULL AND token_hash <> '';
+      CREATE INDEX IF NOT EXISTS idx_work_nodes_project_deleted
+        ON work_nodes (project_id, deleted_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_work_nodes_parent
+        ON work_nodes (parent_id) WHERE parent_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_thread_items_node_created
+        ON thread_items (node_id, created_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_thread_items_request_id
+        ON thread_items (request_id) WHERE request_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_ownership_votes_request
+        ON ownership_votes (request_id);
+      CREATE INDEX IF NOT EXISTS idx_unified_elicitations_node_status
+        ON unified_elicitations (node_id, status);
+      CREATE INDEX IF NOT EXISTS idx_private_drafts_node_status
+        ON private_drafts (node_id, status);
+      CREATE INDEX IF NOT EXISTS idx_private_drafts_owner_status
+        ON private_drafts (owner_member_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_worktree_snapshots_node
+        ON worktree_snapshots (node_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_agent_created
+        ON webhook_deliveries (agent_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_project_created
+        ON webhook_deliveries (project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_created
+        ON mcp_audit_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_member_created
+        ON mcp_audit_logs (member_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mcp_audit_logs_agent_created
+        ON mcp_audit_logs (agent_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_artifact_blobs_node
+        ON artifact_blobs (node_id);
+      CREATE INDEX IF NOT EXISTS idx_artifact_blobs_project
+        ON artifact_blobs (project_id);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_project_node
+        ON agent_runs (project_id, node_id, updated_at DESC);
+    `);
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -1133,9 +1254,10 @@ export class RossyStore {
   }
 
   touchUserSession(sessionId: string, nowIso: string): void {
-    this.db
+    const res = this.db
       .prepare("UPDATE user_sessions SET last_used_at = ? WHERE id = ?")
       .run(nowIso, sessionId);
+    this.nonDomainWriteCount += Number(res.changes ?? 0);
   }
 
   revokeUserSession(sessionId: string, nowIso: string): void {
@@ -1695,7 +1817,7 @@ export class RossyStore {
       ...(r.webhook_url ? { webhookUrl: String(r.webhook_url) } : {}),
       ...(r.webhook_secret ? { webhookSecret: String(r.webhook_secret) } : {}),
       ...(r.last_heartbeat_at ? { lastHeartbeatAt: String(r.last_heartbeat_at) } : {}),
-      token: String(r.token),
+      tokenHash: String(r.token_hash ?? ""),
     };
   }
 
@@ -1725,21 +1847,28 @@ export class RossyStore {
     return r ? this.mapAgent(r) : undefined;
   }
 
-  getAgentByToken(token: string): StoredAgentIdentity | undefined {
+  getAgentByToken(rawToken: string): StoredAgentIdentity | undefined {
+    const trimmed = rawToken.trim();
+    if (!trimmed) return undefined;
+    const tokenHash = hashAgentToken(trimmed);
     const r = this.db
-      .prepare("SELECT * FROM agents WHERE token = ?")
-      .get(token) as Record<string, unknown> | undefined;
+      .prepare("SELECT * FROM agents WHERE token_hash = ?")
+      .get(tokenHash) as Record<string, unknown> | undefined;
     return r ? this.mapAgent(r) : undefined;
   }
 
   upsertAgent(agent: StoredAgentIdentity): void {
+    const resolvedHash =
+      agent.token && agent.token.trim().length > 0
+        ? hashAgentToken(agent.token.trim())
+        : (agent.tokenHash ?? "");
     this.db
       .prepare(
         `INSERT INTO agents (
            id, name, owner_member_id, kind, transport, autonomy_cap, presence,
            scopes_json, allowed_project_ids_json, revoked_at, token_issued_at,
-           webhook_url, webhook_secret, token, last_heartbeat_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           webhook_url, webhook_secret, token, token_hash, last_heartbeat_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            owner_member_id = excluded.owner_member_id,
@@ -1753,7 +1882,8 @@ export class RossyStore {
            token_issued_at = excluded.token_issued_at,
            webhook_url = excluded.webhook_url,
            webhook_secret = excluded.webhook_secret,
-           token = excluded.token,
+           token = '',
+           token_hash = CASE WHEN excluded.token_hash <> '' THEN excluded.token_hash ELSE agents.token_hash END,
            last_heartbeat_at = excluded.last_heartbeat_at`,
       )
       .run(
@@ -1770,7 +1900,7 @@ export class RossyStore {
         agent.tokenIssuedAt ?? null,
         agent.webhookUrl ?? null,
         agent.webhookSecret ?? null,
-        agent.token,
+        resolvedHash,
         agent.lastHeartbeatAt ?? null,
       );
   }
@@ -1998,6 +2128,10 @@ export class RossyStore {
 
   private mapThreadItem(r: Record<string, unknown>): ThreadItem {
     const payload = JSON.parse(String(r.payload_json)) as Record<string, unknown>;
+    const requestPayload = payload.request as NonNullable<ThreadItem["request"]> | undefined;
+    const replyPayload = payload.reply as NonNullable<ThreadItem["reply"]> | undefined;
+    const progressPayload = payload.progress as NonNullable<ThreadItem["progress"]> | undefined;
+    const claimPayload = payload.claim as NonNullable<ThreadItem["claim"]> | undefined;
     return {
       id: String(r.id),
       nodeId: String(r.node_id),
@@ -2009,10 +2143,10 @@ export class RossyStore {
       body: String(r.body),
       chainDepth: Number(r.chain_depth),
       idempotencyKey: String(r.idempotency_key),
-      ...(payload.request ? { request: payload.request as ThreadItem["request"] } : {}),
-      ...(payload.reply ? { reply: payload.reply as ThreadItem["reply"] } : {}),
-      ...(payload.progress ? { progress: payload.progress as ThreadItem["progress"] } : {}),
-      ...(payload.claim ? { claim: payload.claim as ThreadItem["claim"] } : {}),
+      ...(requestPayload ? { request: requestPayload } : {}),
+      ...(replyPayload ? { reply: replyPayload } : {}),
+      ...(progressPayload ? { progress: progressPayload } : {}),
+      ...(claimPayload ? { claim: claimPayload } : {}),
       createdAt: String(r.created_at),
     };
   }
@@ -2046,8 +2180,12 @@ export class RossyStore {
   }
 
   findRequestThreadItem(requestId: string): ThreadItem | undefined {
+    const indexed = this.db
+      .prepare("SELECT * FROM thread_items WHERE request_id = ? LIMIT 1")
+      .get(requestId) as Record<string, unknown> | undefined;
+    if (indexed) return this.mapThreadItem(indexed);
     const rows = this.db
-      .prepare("SELECT * FROM thread_items WHERE kind = 'request'")
+      .prepare("SELECT * FROM thread_items WHERE kind = 'request' AND request_id IS NULL")
       .all() as Array<Record<string, unknown>>;
     for (const r of rows) {
       const mapped = this.mapThreadItem(r);
@@ -2056,6 +2194,10 @@ export class RossyStore {
       }
     }
     return undefined;
+  }
+
+  getThreadItemByRequestId(requestId: string): ThreadItem | undefined {
+    return this.findRequestThreadItem(requestId);
   }
 
   insertThreadItem(item: ThreadItem): void {
@@ -2069,8 +2211,8 @@ export class RossyStore {
       .prepare(
         `INSERT INTO thread_items (
            id, node_id, kind, visibility, author_member_id, author_agent_id,
-           approved_by_owner, body, chain_depth, idempotency_key, payload_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           approved_by_owner, body, chain_depth, idempotency_key, payload_json, request_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
@@ -2084,6 +2226,7 @@ export class RossyStore {
         item.chainDepth,
         item.idempotencyKey,
         JSON.stringify(payload),
+        item.request?.requestId ?? null,
         item.createdAt,
       );
   }
@@ -3418,6 +3561,7 @@ export class RossyStore {
       this.db.prepare("DELETE FROM project_groups WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM webhook_deliveries WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM mcp_audit_logs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM triage_schedules WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM work_nodes WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
 
@@ -3435,5 +3579,80 @@ export class RossyStore {
 
       return { removedNodeIds };
     });
+  }
+
+  // ---- Persistent Triage Schedules (restart-safe silent triage recovery) ----
+
+  upsertTriageSchedule(schedule: StoredTriageSchedule): void {
+    this.db
+      .prepare(
+        `INSERT INTO triage_schedules (request_id, node_id, project_id, due_at, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(request_id) DO UPDATE SET
+           node_id = excluded.node_id,
+           project_id = excluded.project_id,
+           due_at = excluded.due_at`,
+      )
+      .run(
+        schedule.requestId,
+        schedule.nodeId,
+        schedule.projectId,
+        schedule.dueAt,
+        schedule.createdAt,
+      );
+  }
+
+  deleteTriageSchedule(requestId: string): void {
+    this.db.prepare("DELETE FROM triage_schedules WHERE request_id = ?").run(requestId);
+  }
+
+  listPendingTriageSchedules(): StoredTriageSchedule[] {
+    const rows = this.db
+      .prepare("SELECT * FROM triage_schedules ORDER BY due_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      requestId: String(r.request_id),
+      nodeId: String(r.node_id),
+      projectId: String(r.project_id),
+      dueAt: String(r.due_at),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // ---- Lightweight DB Revision Helpers (for O(1) Snapshot ETag / 304 Negotiation) ----
+
+  /**
+   * Returns a monotonic change fingerprint combining SQLite connection `total_changes()`
+   * and cross-process `PRAGMA data_version` plus the project's persisted `snapshot_revision`.
+   * Executes in <0.1ms without reading nodes or thread rows.
+   */
+  getDbChangeFingerprint(projectId: string): {
+    totalChanges: number;
+    domainChanges: number;
+    dataVersion: number;
+    snapshotRevision: number;
+  } {
+    const tc = this.db.prepare("SELECT total_changes() AS tc").get() as { tc: number } | undefined;
+    const dv = this.db.prepare("PRAGMA data_version").get() as { data_version: number } | undefined;
+    const rev = this.db
+      .prepare("SELECT snapshot_revision AS rev FROM projects WHERE id = ?")
+      .get(projectId) as { rev: number } | undefined;
+    const totalChanges = Number(tc?.tc ?? 0);
+    return {
+      totalChanges,
+      domainChanges: Math.max(0, totalChanges - this.nonDomainWriteCount),
+      dataVersion: Number(dv?.data_version ?? 0),
+      snapshotRevision: Number(rev?.rev ?? 1),
+    };
+  }
+
+  bumpProjectSnapshotRevision(projectId: string): number {
+    this.db
+      .prepare("UPDATE projects SET snapshot_revision = snapshot_revision + 1 WHERE id = ?")
+      .run(projectId);
+    const row = this.db
+      .prepare("SELECT snapshot_revision AS rev FROM projects WHERE id = ?")
+      .get(projectId) as { rev: number } | undefined;
+    return Number(row?.rev ?? 1);
   }
 }

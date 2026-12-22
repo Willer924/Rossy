@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { RealtimeHub } from "../src/realtime.ts";
@@ -255,13 +255,18 @@ test("Scheme B: triage/elicitation resolution triggers graph rule; splitPlan > 1
     assert.deepEqual(env.store.getNode(nOps2.id)!.dependsOn, []);
     assert.ok((env.store.getNode(nOps2.id)!.relatedTo ?? []).includes(nWang.id));
 
-    // Regression: business code in service.ts calls store.updateRequestStatus ONLY inside setRequestStatus
-    const serviceSrc = readFileSync(
-      join(import.meta.dirname, "..", "src", "service.ts"),
-      "utf8",
-    );
-    const matches = serviceSrc.match(/this\.store\.updateRequestStatus\(/g) ?? [];
-    assert.equal(matches.length, 1, "service.ts must route all request status changes through setRequestStatus");
+    // Regression: business code across service.ts & services/*.ts calls store.updateRequestStatus ONLY inside setRequestStatus
+    const srcRoot = join(import.meta.dirname, "..", "src");
+    const servicesDir = join(srcRoot, "services");
+    const allServiceFiles = [
+      join(srcRoot, "service.ts"),
+      ...readdirSync(servicesDir)
+        .filter((f) => f.endsWith(".ts"))
+        .map((f) => join(servicesDir, f)),
+    ];
+    const combinedSrc = allServiceFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    const matches = combinedSrc.match(/this\.store\.updateRequestStatus\(/g) ?? [];
+    assert.equal(matches.length, 1, "service layer must route all request status changes through setRequestStatus");
   } finally {
     env.close();
   }

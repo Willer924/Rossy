@@ -12,7 +12,7 @@ async function startDemoServer() {
   const store = new RossyStore(":memory:");
   seedDemoDataIfEmpty(store);
   const realtime = new RealtimeHub();
-  const service = new RossyService(store, realtime, { defaultTriageWindowMs: 5000 });
+  const service = new RossyService(store, realtime, { triageWindowMs: 5000 });
   const server = createRossyHttpServer(service, { disableRateLimit: true, webDistDir: null });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const { port } = server.address() as AddressInfo;
@@ -325,9 +325,11 @@ test("Node soft-delete & restore: enforces permissions & human-only, detaches de
       .listAgents()
       .find((a) => a.ownerMemberId === "m_bob" && !a.revokedAt);
     assert.ok(bobAgent);
+    assert.equal(bobAgent.token, undefined, "plaintext token must not be returned by listAgents()");
+    const { token: bobAgentToken } = srv.service.rotateAgentToken(bobAgent.id);
     const agentDel = await fetch(`${srv.baseUrl}/api/v1/nodes/n_api`, {
       method: "DELETE",
-      headers: { authorization: `Bearer ${bobAgent.token}` },
+      headers: { authorization: `Bearer ${bobAgentToken}` },
     });
     assert.equal(agentDel.status, 403);
 

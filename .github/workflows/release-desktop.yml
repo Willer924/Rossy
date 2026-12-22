@@ -34,9 +34,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build MCP/Hook bundles, lint UI tokens & run full test suite
+      - name: Build MCP/Hook bundles, typecheck all packages, lint UI tokens & run full test suite
         run: |
           npm run mcp:build
+          npm run typecheck
           npm run lint:ui
           npm test
 
