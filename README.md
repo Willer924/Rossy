@@ -18,11 +18,11 @@
 
 ---
 
-### 24 秒完整闭环实景演示（注册 → 接上个人 AI → 零复制直读交接文档 → 确认 AI 建图 → 创建正式项目）
+### 31 秒双人异构 AI 实时接力实录（Alice · Antigravity × Bob · Codex）
 
 <div align="center">
-  <img src="docs/assets/rossy-handoff-demo.gif" alt="Rossy 端到端协作闭环演示" width="920" />
-  <p><sub>全流程实景录制（<a href="docs/assets/rossy-handoff-demo.mp4">下载 1280×720 高清 MP4 原片</a>）：① 选定个人 AI（Antigravity / Codex / WorkBuddy / Claude Code）一键连接 → ② 虚拟队友发来规范文档，本人点击「同意并推给 Agent」后个人 AI 自动直读并亮起绿灯 → ③ 画布直接拍板 AI 虚线新建节点 → ④ 邀请队友并一键创建正式项目。</sub></p>
+  <img src="docs/assets/rossy-handoff-demo.gif" alt="Rossy 多人多异构 Agent 同屏实时协作演示（Antigravity × Codex）" width="920" />
+  <p><sub>全流程真实双账号分屏实录（<a href="docs/assets/rossy-handoff-demo.mp4">下载 1600×900 高清英文版 MP4 原片，31s · 3.0 MB</a>）：<strong>① 后端 Alice 的 Antigravity</strong> 调用 MCP 提出画布虚线节点，Alice 一键确认落图并发布 API 规范文档 → <strong>② 前端 Bob 的 Rossy 实时收到提醒</strong>，本人点一下「同意并推给 Agent」，他的 <strong>Codex 零复制直读完整规范</strong> 并自动做文件冲突检查（0 冲突） → <strong>③ Codex 自动回写分支、测试与 PR #412</strong>，双方画布毫秒级同步变绿。</sub></p>
 </div>
 
 ### 暖纸浅色（Swiss Warm Paper）与曜石深色（Obsidian Amber）
