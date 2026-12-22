@@ -143,6 +143,32 @@ async function apiJson<T>(
   return data;
 }
 
+const snapshotCache = new Map<
+  string,
+  { etag: string; revision: number; snapshot: ProjectSnapshot }
+>();
+
+export function clearSnapshotCache(): void {
+  snapshotCache.clear();
+}
+
+export interface ProjectChangeEventDto {
+  revision: number;
+  event: string;
+  nodeId?: string;
+  reason?: string;
+  occurredAt: string;
+}
+
+export interface ProjectChangesDto {
+  projectId: string;
+  revision: number;
+  etag: string;
+  changed: boolean;
+  requiresFullSync: boolean;
+  events: ProjectChangeEventDto[];
+}
+
 export const rossyApi = {
   checkHealth: (baseUrl?: string) =>
     apiJson<{
@@ -484,9 +510,63 @@ export const rossyApi = {
       { method: "DELETE" },
     ),
 
-  getSnapshot: (projectId: string, viewerMemberId: string) =>
-    apiJson<ProjectSnapshot>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot?viewerMemberId=${encodeURIComponent(viewerMemberId)}`,
+  clearSnapshotCache,
+
+  getSnapshot: async (projectId: string, viewerMemberId: string): Promise<ProjectSnapshot> => {
+    const baseUrl = getServerUrl().replace(/\/$/, "");
+    const token = getActiveSessionToken();
+    const cacheKey = `${baseUrl}::${projectId}::${viewerMemberId}::${token ? token.slice(0, 14) : "demo"}`;
+    const cached = snapshotCache.get(cacheKey);
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot?viewerMemberId=${encodeURIComponent(viewerMemberId)}`;
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers: {
+        accept: "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(!token && viewerMemberId ? { "x-rossy-member-id": viewerMemberId } : {}),
+        ...(cached?.etag ? { "if-none-match": cached.etag } : {}),
+      },
+    });
+    if (res.status === 304 && cached) {
+      return cached.snapshot;
+    }
+    const data = (await res.json().catch(() => ({}))) as ProjectSnapshot & {
+      error?: string;
+      code?: string;
+      details?: unknown;
+    };
+    if (!res.ok) {
+      if (res.status === 401 && token) {
+        notifyAuthUnauthorized(token);
+      }
+      const err = new Error(data.error || `服务器返回错误（${res.status}），请稍后重试`) as Error & {
+        status?: number;
+        code?: string;
+        details?: unknown;
+      };
+      err.status = res.status;
+      if (data.code) err.code = data.code;
+      if (data.details !== undefined) err.details = data.details;
+      throw err;
+    }
+    const etag = res.headers.get("etag");
+    const rev = Number(res.headers.get("x-rossy-revision") ?? "1");
+    if (etag) {
+      if (snapshotCache.size >= 16) {
+        const oldest = snapshotCache.keys().next().value;
+        if (oldest) snapshotCache.delete(oldest);
+      }
+      snapshotCache.set(cacheKey, {
+        etag,
+        revision: Number.isFinite(rev) ? rev : 1,
+        snapshot: data,
+      });
+    }
+    return data;
+  },
+
+  getProjectChanges: (projectId: string, sinceRevision: number, viewerMemberId: string) =>
+    apiJson<ProjectChangesDto>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/changes?sinceRevision=${encodeURIComponent(String(sinceRevision))}&viewerMemberId=${encodeURIComponent(viewerMemberId)}`,
       {},
       viewerMemberId,
     ),
