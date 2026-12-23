@@ -131,6 +131,9 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/auth/reset-password" ||
     path === "/api/v1/auth/change-password" ||
     path === "/api/v1/auth/profile" ||
+    path.startsWith("/api/v1/auth/sessions") ||
+    (m === "DELETE" && /^\/api\/v1\/agent-sessions\/[^/]+$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/coordinator\/tickets\/[^/]+\/converge$/.test(path)) ||
     /^\/api\/v1\/drafts\/[^/]+\/decision$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/governance$/.test(path) ||
     (m === "DELETE" && /^\/api\/v1\/nodes\/[^/]+$/.test(path)) ||

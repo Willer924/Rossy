@@ -106,6 +106,8 @@ export interface CoordinatorSettings {
   fallbackPolicy: CoordinatorFallbackPolicy;
   /** Wait window (seconds) for user Agents to reply to a coordination ticket before falling back. */
   federatedTimeoutSeconds: number;
+  /** Whether non-admin project members may click "Let my AI deep-review" on fallback proposals (default true). */
+  allowMemberAgentReview?: boolean;
   llmProvider: string;
   apiBaseUrl: string;
   model: string;
@@ -376,6 +378,7 @@ export function createDefaultCoordinatorSettings(
     mode: "federated_agents",
     fallbackPolicy: "cloud_then_rules",
     federatedTimeoutSeconds: 120,
+    allowMemberAgentReview: true,
     llmProvider: "openai_compat",
     apiBaseUrl: "",
     model: "",

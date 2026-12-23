@@ -58,16 +58,23 @@ export class ChatBotService {
   // ---- Project Chat Bot Channels (Feishu / DingTalk / WeCom / Slack) ----
 
   private normalizeChatBotEvents(raw?: unknown): ChatBotEventType[] {
-    const allowed: ChatBotEventType[] = [
+    const defaults: ChatBotEventType[] = [
       "request.created",
       "artifact.handoff_delivered",
       "graph_changeset.proposed",
     ];
-    if (!Array.isArray(raw)) return allowed;
+    const allowed: ChatBotEventType[] = [
+      ...defaults,
+      "coordinator.proposal_created",
+      "file_lease.conflict",
+      "agent_session.plan_proposed",
+      "steering.urgent",
+    ];
+    if (!Array.isArray(raw)) return defaults;
     const filtered = Array.from(
       new Set(raw.map(String).filter((e): e is ChatBotEventType => allowed.includes(e as ChatBotEventType))),
     );
-    return filtered.length > 0 ? filtered : allowed;
+    return filtered.length > 0 ? filtered : defaults;
   }
 
 

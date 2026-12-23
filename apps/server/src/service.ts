@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { AgentDispatchItem, AgentExecutionMode, AgentExecutionRun, AgentExecutionStatus, AgentKind, AgentScope, ArtifactRef, ArtifactRole, AuthenticatedUser, AutonomyLevel, ChatBotEventType, ChatBotPlatform, FileConflictAdvisory, GitHubPrInfo, GraphChangeSet, GraphChangeSetSource, GraphChangeSetStatus, GraphMetricsSummary, GraphOp, GraphOpApproval, GraphOpValidationIssue, GroupColor, InferredNodeStatus, McpAuditStatus, Member, MemberAssignRecommendation, NodeGroupVisibility, OwnershipVerdict, OwnershipVote, PriorityLevel, Project, ProjectChatBotChannel, ProjectGroup, ProjectTrack, ProposedDownstreamRequest, RiskFlag, SimilarItemMatch, SimulateHandoffResult, ThreadItem, UnifiedElicitation, Workspace, WorkspaceInvite, WorkspaceRole, WorktreeSnapshot } from "../../../packages/protocol/src/index.ts";
+import type { AgentDispatchItem, AgentExecutionMode, AgentExecutionRun, AgentExecutionStatus, AgentKind, AgentScope, ArtifactRef, ArtifactRole, AuthenticatedUser, AutonomyLevel, ChatBotEventType, ChatBotPlatform, FileConflictAdvisory, GitHubPrInfo, GraphChangeSet, GraphChangeSetSource, GraphChangeSetStatus, GraphMetricsSummary, GraphOp, GraphOpApproval, GraphOpValidationIssue, GroupColor, InferredNodeStatus, McpAuditStatus, Member, MemberAssignRecommendation, NodeGroupVisibility, OwnershipVerdict, OwnershipVote, PriorityLevel, Project, ProjectChatBotChannel, ProjectCollabPolicy, ProjectGroup, ProjectTrack, ProposedDownstreamRequest, RiskFlag, SimilarItemMatch, SimulateHandoffResult, ThreadItem, UnifiedElicitation, UserSessionInfo, Workspace, WorkspaceInvite, WorkspaceRole, WorktreeSnapshot } from "../../../packages/protocol/src/index.ts";
 import type { AuthChallenge, AuthChallengeProof } from "./auth.ts";
 import { createTurnstileVerifier, ResendEmailSender, type EmailSender, type EmailVerificationPurpose, type RossyLocale, type TurnstileVerifier } from "./email.ts";
 import { GitHubHttpOAuthClient, GitHubOAuthSessionManager, type GitHubOAuthClient, type GitHubOAuthStatePayload } from "./githubOAuth.ts";
@@ -498,6 +498,7 @@ export class RossyService {
       scopes?: AgentScope[];
       allowedProjectIds?: string[];
       autonomyCap?: AutonomyLevel;
+      federatedReviewEnabled?: boolean;
     }): Omit<StoredAgentIdentity, "token" | "tokenHash" | "webhookSecret"> {
     return this.projects.updateAgentPermissions(agentId, patch);
   }
@@ -1158,12 +1159,62 @@ export class RossyService {
     return this.auth.updateProjectGovernance(actorMemberId, projectId, patch);
   }
 
+  updateWorkspaceSettings(actorMemberId: string, patch: {
+      name?: string;
+      description?: string;
+      autonomyCap?: AutonomyLevel | null;
+    }): Workspace {
+    return this.auth.updateWorkspaceSettings(actorMemberId, patch);
+  }
+
+  listMyUserSessions(memberId: string, currentSessionId?: string): UserSessionInfo[] {
+    return this.auth.listMyUserSessions(memberId, currentSessionId);
+  }
+
+  revokeMyUserSession(
+    memberId: string,
+    targetSessionId: string,
+    currentSessionId?: string,
+  ): { ok: true; revoked: boolean } {
+    return this.auth.revokeMyUserSession(memberId, targetSessionId, currentSessionId);
+  }
+
+  revokeOtherUserSessions(
+    memberId: string,
+    currentSessionId?: string,
+  ): { ok: true; revokedCount: number } {
+    return this.auth.revokeOtherUserSessions(memberId, currentSessionId);
+  }
+
+  getSecurityPosture(): {
+    authMode: "strict" | "demo";
+    publicSignupEnabled: boolean;
+    githubOAuthEnabled: boolean;
+    githubWebhookConfigured: boolean;
+    secretEncryptionKeyConfigured: boolean;
+    allowPrivateLlmHosts: boolean;
+    trialLlmAvailable: boolean;
+  } {
+    const flags = this.coordinator.getRuntimeFlags();
+    return {
+      authMode: this.authMode,
+      publicSignupEnabled: this.publicSignupEnabled,
+      githubOAuthEnabled: this.isGitHubOAuthEnabled(),
+      githubWebhookConfigured: Boolean(process.env.ROSSY_GITHUB_WEBHOOK_SECRET?.trim()),
+      secretEncryptionKeyConfigured: Boolean(process.env.ROSSY_SECRET_ENCRYPTION_KEY?.trim()),
+      allowPrivateLlmHosts: flags.allowPrivateLlmHosts,
+      trialLlmAvailable: flags.trialLlmAvailable,
+    };
+  }
+
   updateProjectSettings(actorMemberId: string, projectId: string, patch: {
       name?: string;
       description?: string;
       defaultTrack?: ProjectTrack;
       maxAutoHops?: number;
       autoGraphFromBlockingRequest?: boolean;
+      repoUrls?: string[];
+      collabPolicy?: Partial<ProjectCollabPolicy>;
     }): Project {
     return this.auth.updateProjectSettings(actorMemberId, projectId, patch);
   }
@@ -1377,6 +1428,10 @@ export class RossyService {
     return this.intel.reviewAgentSessionPlan(...args);
   }
 
+  dismissAgentSession(...args: Parameters<CollaborationIntelService["dismissAgentSession"]>) {
+    return this.intel.dismissAgentSession(...args);
+  }
+
   createSteeringDirective(...args: Parameters<CollaborationIntelService["createSteeringDirective"]>) {
     return this.intel.createSteeringDirective(...args);
   }
@@ -1465,5 +1520,11 @@ export class RossyService {
     ...args: Parameters<CoordinatorService["requestAgentReviewForProposal"]>
   ) {
     return this.coordinator.requestAgentReviewForProposal(...args);
+  }
+
+  forceConvergeCoordinationTicket(
+    ...args: Parameters<CoordinatorService["forceConvergeTicket"]>
+  ) {
+    return this.coordinator.forceConvergeTicket(...args);
   }
 }

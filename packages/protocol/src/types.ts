@@ -19,7 +19,127 @@ export interface Workspace {
   name: string;
   slug: string;
   description: string;
+  /** Optional workspace-wide autonomy ceiling (e.g. cap members at L2_SEMI_AUTO in strict orgs). */
+  autonomyCap?: AutonomyLevel;
   createdAt: string;
+}
+
+export interface UserSessionInfo {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface ProjectCollabPolicy {
+  /** Default TTL (minutes) when reserving file/glob leases without an explicit ttlMinutes (1..240). */
+  defaultLeaseTtlMinutes: number;
+  /** Default exclusive flag when reserving file/glob leases without an explicit exclusive flag. */
+  defaultLeaseExclusive: boolean;
+  /** High-risk or sensitive file/glob patterns that trigger heightened advisories on reserve/plan. */
+  protectedGlobs: string[];
+  /** Minutes of heartbeat inactivity before an active AgentSession is derived as stale (3..60). */
+  sessionStaleMinutes: number;
+  /** Advisory toggle encouraging P0/P1 nodes to submit a Plan before broad multi-file edits. */
+  requirePlanReviewForHighPriority: boolean;
+  /** Whether handoff deliverables expect downstream human acknowledgment by default. */
+  defaultHandoffRequireAck: boolean;
+  /** Default visibility when creating new nodes inside this project. */
+  defaultNodeVisibility: NodeGroupVisibility;
+  /** Default max Team Lore entries injected per MCP/Hook context window (2..20). */
+  loreMaxInjected: number;
+  /** Max upstream/downstream hops compiled into the 0-token Task Chain Dossier (1..4). */
+  dossierMaxHops: number;
+  /** Max nodes compiled into a single Task Chain Dossier (4..18). */
+  dossierMaxNodes: number;
+  /** Max character budget for a single Task Chain Dossier (800..4200). */
+  dossierMaxChars: number;
+}
+
+export const DEFAULT_PROJECT_COLLAB_POLICY: ProjectCollabPolicy = {
+  defaultLeaseTtlMinutes: 30,
+  defaultLeaseExclusive: true,
+  protectedGlobs: [],
+  sessionStaleMinutes: 10,
+  requirePlanReviewForHighPriority: false,
+  defaultHandoffRequireAck: true,
+  defaultNodeVisibility: "project",
+  loreMaxInjected: 8,
+  dossierMaxHops: 3,
+  dossierMaxNodes: 12,
+  dossierMaxChars: 2800,
+};
+
+export function normalizeProjectCollabPolicy(
+  raw?: Partial<ProjectCollabPolicy> | null,
+): ProjectCollabPolicy {
+  const src = raw ?? {};
+  const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  const protectedGlobs = Array.isArray(src.protectedGlobs)
+    ? Array.from(
+        new Set(
+          src.protectedGlobs
+            .map((g) => String(g ?? "").trim())
+            .filter((g) => g.length > 0 && g.length <= 200),
+        ),
+      ).slice(0, 40)
+    : [];
+  return {
+    defaultLeaseTtlMinutes: clampInt(
+      src.defaultLeaseTtlMinutes,
+      1,
+      240,
+      DEFAULT_PROJECT_COLLAB_POLICY.defaultLeaseTtlMinutes,
+    ),
+    defaultLeaseExclusive:
+      typeof src.defaultLeaseExclusive === "boolean"
+        ? src.defaultLeaseExclusive
+        : DEFAULT_PROJECT_COLLAB_POLICY.defaultLeaseExclusive,
+    protectedGlobs,
+    sessionStaleMinutes: clampInt(
+      src.sessionStaleMinutes,
+      3,
+      60,
+      DEFAULT_PROJECT_COLLAB_POLICY.sessionStaleMinutes,
+    ),
+    requirePlanReviewForHighPriority: Boolean(src.requirePlanReviewForHighPriority),
+    defaultHandoffRequireAck:
+      typeof src.defaultHandoffRequireAck === "boolean"
+        ? src.defaultHandoffRequireAck
+        : DEFAULT_PROJECT_COLLAB_POLICY.defaultHandoffRequireAck,
+    defaultNodeVisibility:
+      src.defaultNodeVisibility === "group_only" ? "group_only" : "project",
+    loreMaxInjected: clampInt(
+      src.loreMaxInjected,
+      2,
+      20,
+      DEFAULT_PROJECT_COLLAB_POLICY.loreMaxInjected,
+    ),
+    dossierMaxHops: clampInt(
+      src.dossierMaxHops,
+      1,
+      4,
+      DEFAULT_PROJECT_COLLAB_POLICY.dossierMaxHops,
+    ),
+    dossierMaxNodes: clampInt(
+      src.dossierMaxNodes,
+      4,
+      18,
+      DEFAULT_PROJECT_COLLAB_POLICY.dossierMaxNodes,
+    ),
+    dossierMaxChars: clampInt(
+      src.dossierMaxChars,
+      800,
+      4200,
+      DEFAULT_PROJECT_COLLAB_POLICY.dossierMaxChars,
+    ),
+  };
 }
 
 export interface ProjectGroup {
@@ -214,6 +334,8 @@ export interface Project {
   autoGraphFromBlockingRequest?: boolean;
   /** Soft-archived (hidden from active project picker; restorable or permanently deletable in Settings). */
   archivedAt?: string;
+  /** Project-scoped collaboration & guardrail policy (leases, protected globs, dossier bounds, lore cap). */
+  collabPolicy?: ProjectCollabPolicy;
   createdAt: string;
 }
 
@@ -307,6 +429,8 @@ export interface AgentIdentity {
   revokedAt?: string;
   tokenIssuedAt?: string;
   webhookUrl?: string;
+  /** Whether this Agent participates in federated cross-member coordination tickets (default true). */
+  federatedReviewEnabled?: boolean;
   lastHeartbeatAt?: string;
 }
 
@@ -782,7 +906,11 @@ export type ChatBotPlatform = "feishu" | "dingtalk" | "wecom" | "slack";
 export type ChatBotEventType =
   | "request.created"
   | "artifact.handoff_delivered"
-  | "graph_changeset.proposed";
+  | "graph_changeset.proposed"
+  | "coordinator.proposal_created"
+  | "file_lease.conflict"
+  | "agent_session.plan_proposed"
+  | "steering.urgent";
 
 export interface ProjectChatBotChannel {
   id: string;

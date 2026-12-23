@@ -6,6 +6,7 @@ import {
   isProjectAdmin,
   isWithinQuietHours,
   mergeVisibilityScopes,
+  normalizeProjectCollabPolicy,
   type CoordinationAssessment,
   type CoordinationAssessmentVerdict,
   type CoordinationTicket,
@@ -37,6 +38,7 @@ import {
   type ThreadItem,
 } from "../../../../packages/protocol/src/index.ts";
 import { runBoundedCoordinatorAgentLoop } from "../coordinator/agent-loop.ts";
+import { dispatchProjectChatBots } from "../chatBots.ts";
 import { buildTaskChainDossier } from "../coordinator/chain-dossier.ts";
 import { CoordinatorSecretCipher, maskApiKeyHint } from "../coordinator/crypto.ts";
 import {
@@ -208,6 +210,13 @@ export class CoordinatorService {
     }
   }
 
+  getRuntimeFlags(): { allowPrivateLlmHosts: boolean; trialLlmAvailable: boolean } {
+    return {
+      allowPrivateLlmHosts: this.allowPrivateLlmHosts,
+      trialLlmAvailable: Boolean(this.trialLlm),
+    };
+  }
+
   // =========================================================================
   // 1. Settings & Connection Test
   // =========================================================================
@@ -224,6 +233,7 @@ export class CoordinatorService {
       mode: def.mode,
       fallbackPolicy: def.fallbackPolicy,
       federatedTimeoutSeconds: def.federatedTimeoutSeconds,
+      allowMemberAgentReview: def.allowMemberAgentReview ?? true,
       llmProvider: def.llmProvider,
       apiBaseUrl: def.apiBaseUrl,
       model: def.model,
@@ -286,6 +296,7 @@ export class CoordinatorService {
       mode: stored.mode,
       fallbackPolicy: stored.fallbackPolicy,
       federatedTimeoutSeconds: stored.federatedTimeoutSeconds,
+      allowMemberAgentReview: stored.allowMemberAgentReview,
       llmProvider: stored.llmProvider,
       apiBaseUrl: displayUrl,
       model: stored.model,
@@ -322,6 +333,7 @@ export class CoordinatorService {
       mode?: CoordinatorMode;
       fallbackPolicy?: CoordinatorFallbackPolicy;
       federatedTimeoutSeconds?: number;
+      allowMemberAgentReview?: boolean;
       llmProvider?: string;
       apiBaseUrl?: string;
       model?: string;
@@ -478,6 +490,10 @@ export class CoordinatorService {
       mode: nextMode,
       fallbackPolicy: nextFallbackPolicy,
       federatedTimeoutSeconds: nextFederatedTimeoutSeconds,
+      allowMemberAgentReview:
+        typeof input.allowMemberAgentReview === "boolean"
+          ? input.allowMemberAgentReview
+          : current.allowMemberAgentReview,
       llmProvider:
         typeof input.llmProvider === "string" && input.llmProvider.trim()
           ? input.llmProvider.trim().slice(0, 40)
@@ -1108,12 +1124,17 @@ export class CoordinatorService {
 
     const workspaceId = project.workspaceId ?? "ws_default";
     const focusNodeIds = [wakeup.sourceNode.id, ...wakeup.impactedDownstreamNodes.map((n) => n.id)];
+    const policy = normalizeProjectCollabPolicy(project.collabPolicy);
     const dossier = buildTaskChainDossier({
       store: this.store,
       projectId: project.id,
       workspaceId,
       focusNodeIds,
       allowedNodeIds: wakeup.allowedNodeIds,
+      maxUpHops: policy.dossierMaxHops,
+      maxDownHops: policy.dossierMaxHops,
+      maxNodes: policy.dossierMaxNodes,
+      maxChars: policy.dossierMaxChars,
     });
     const requestedMemberIds = Array.from(
       new Set(wakeup.impactedDownstreamNodes.flatMap((n) => n.ownerMemberIds)),
@@ -1161,12 +1182,17 @@ export class CoordinatorService {
     const workspaceId = project.workspaceId ?? "ws_default";
     const focusNodeIds = [wakeup.triggerNode.id, ...wakeup.candidatePeerNodes.map((n) => n.id)];
     const canonicalPlanDedupeKey = `plan_alignment:${project.id}:${Array.from(new Set(focusNodeIds)).sort().join("+")}`;
+    const policy = normalizeProjectCollabPolicy(project.collabPolicy);
     const dossier = buildTaskChainDossier({
       store: this.store,
       projectId: project.id,
       workspaceId,
       focusNodeIds,
       allowedNodeIds: wakeup.allowedNodeIds,
+      maxUpHops: policy.dossierMaxHops,
+      maxDownHops: policy.dossierMaxHops,
+      maxNodes: policy.dossierMaxNodes,
+      maxChars: policy.dossierMaxChars,
     });
     const requestedMemberIds = Array.from(
       new Set([
@@ -1211,12 +1237,17 @@ export class CoordinatorService {
     const expiresAt = new Date(Date.now() + PROPOSAL_TTL_MS).toISOString();
 
     for (const cand of candidates) {
+      const policy = normalizeProjectCollabPolicy(project.collabPolicy);
       const dossier = buildTaskChainDossier({
         store: this.store,
         projectId: project.id,
         workspaceId,
         focusNodeIds: [cand.rootNode.id, ...cand.impactedNodes.map((n) => n.id)],
         allowedNodeIds: cand.allowedNodeIds,
+        maxUpHops: policy.dossierMaxHops,
+        maxDownHops: policy.dossierMaxHops,
+        maxNodes: policy.dossierMaxNodes,
+        maxChars: policy.dossierMaxChars,
       });
       const enrichedDraft: CandidateProposalDraft =
         dossier.redactedHopCount > 0
@@ -1703,9 +1734,32 @@ export class CoordinatorService {
         scenario: proposal.scenario,
         severity: proposal.severity,
         sourceTier: proposal.sourceTier,
+        title: proposal.title,
+        targetMemberIds: proposal.targetMemberIds,
         relatedNodeIds: proposal.relatedNodeIds,
       },
     });
+
+    if (proposal.groupVisibility !== "group_only") {
+      const proj = this.store.getProject(proposal.projectId);
+      if (proj) {
+        const firstNodeId = proposal.relatedNodeIds[0];
+        const linkUrl = this.host.access.buildNodeDeepLink(proj.id, firstNodeId);
+        void dispatchProjectChatBots(
+          this.store,
+          proj.id,
+          {
+            eventType: "coordinator.proposal_created",
+            projectName: proj.name,
+            title: "协作助手预警建议",
+            headline: proposal.title,
+            summary: proposal.rationale.slice(0, 220),
+            ...(linkUrl ? { linkUrl } : {}),
+          },
+          { policy: this.host.access.webhookPolicy() },
+        );
+      }
+    }
 
     return proposal;
   }
@@ -2209,6 +2263,10 @@ export class CoordinatorService {
     options: { statuses?: CoordinationTicketStatus[]; onlyMine?: boolean; limit?: number } = {},
   ): CoordinationTicket[] {
     const project = this.host.access.assertCanAccessProject(auth, projectId);
+    const callerAgent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+    if (callerAgent && callerAgent.federatedReviewEnabled === false && options.onlyMine) {
+      return [];
+    }
     const viewer = this.store.getMember(auth.memberId);
     const groups = this.store.listGroupsForProject(project.id, false);
 
@@ -2258,6 +2316,9 @@ export class CoordinatorService {
     chainDossierText: string;
   }> {
     const agent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+    if (agent && agent.federatedReviewEnabled === false) {
+      return [];
+    }
     const allowedProjects =
       agent && agent.allowedProjectIds.length > 0 ? new Set(agent.allowedProjectIds) : null;
     const viewer = this.store.getMember(auth.memberId);
@@ -2591,18 +2652,28 @@ export class CoordinatorService {
       throw this.host.access.httpError(`该协调建议已处理（当前状态：${proposal.status}）`, 409);
     }
 
+    const settings = this.loadOrDefaultStoredSettings(project);
+    if (!settings.allowMemberAgentReview && !isProjectAdmin(project, viewer)) {
+      throw this.host.access.httpError("当前项目仅允许项目管理员触发 AI 深度复核", 403);
+    }
+
     const allNodes = this.store.listNodes(project.id);
     const allowedNodeIds = new Set<string>(
       allNodes
         .filter((n) => canViewNode({ node: n, project, groups, ...(viewer ? { viewer } : {}) }))
         .map((n) => n.id),
     );
+    const policy = normalizeProjectCollabPolicy(project.collabPolicy);
     const dossier = buildTaskChainDossier({
       store: this.store,
       projectId: project.id,
       workspaceId: proposal.workspaceId,
       focusNodeIds: proposal.relatedNodeIds,
       allowedNodeIds,
+      maxUpHops: policy.dossierMaxHops,
+      maxDownHops: policy.dossierMaxHops,
+      maxNodes: policy.dossierMaxNodes,
+      maxChars: policy.dossierMaxChars,
     });
 
     const existingTicket =
@@ -2611,7 +2682,6 @@ export class CoordinatorService {
 
     const now = new Date();
     const nowIso = now.toISOString();
-    const settings = this.loadOrDefaultStoredSettings(project);
     const deadlineAt = new Date(
       now.getTime() + Math.max(this.federatedTimeoutMsFor(settings), 300_000),
     ).toISOString();
@@ -2693,6 +2763,46 @@ export class CoordinatorService {
     return {
       ticket: this.sanitizeTicketForViewer(ticket),
       proposal: updatedProposal,
+    };
+  }
+
+  /**
+   * Project admin action: immediately converge an open coordination ticket using existing
+   * assessments (L2 partial convergence) or trigger L3/L4 fallback if zero assessments arrived.
+   */
+  async forceConvergeTicket(
+    auth: AgentAuthContext,
+    ticketId: string,
+  ): Promise<{
+    ticket: CoordinationTicket;
+    run?: CoordinatorRun;
+    proposal?: CoordinatorProposal;
+  }> {
+    const ticket = this.store.getCoordinationTicket(ticketId);
+    if (!ticket) {
+      throw this.host.access.httpError(`协同评估工单不存在：${ticketId}`, 404);
+    }
+    const project = this.host.access.assertCanAccessProject(auth, ticket.projectId);
+    const actor = this.store.getMember(auth.memberId);
+    if (!isProjectAdmin(project, actor)) {
+      throw this.host.access.httpError("仅项目管理员或工作空间管理员可手动提前收敛工单", 403);
+    }
+    if (ticket.status !== "open") {
+      throw this.host.access.httpError(`工单已结束（当前状态：${ticket.status}）`, 409);
+    }
+    const timer = this.ticketTimers.get(ticket.id);
+    if (timer) {
+      clearTimeout(timer);
+      this.ticketTimers.delete(ticket.id);
+    }
+    const res = await this.handleTicketDeadline(ticket.id);
+    if (!res) {
+      throw this.host.access.httpError("工单已由其他请求处理完成", 409);
+    }
+    return {
+      ticket: this.sanitizeTicketForViewer(res.ticket),
+      ...(res.run ? { run: res.run } : {}),
+      ...(res.proposal ? { proposal: res.proposal } : {}),
     };
   }
 
