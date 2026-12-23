@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, findFileLeaseConflicts, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type AgentSessionState, type ArtifactRole, type FileConflictAdvisory, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectLoreCategory, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
+import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, findFileLeaseConflicts, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type AgentSessionState, type ArtifactRole, type CoordinationAssessmentVerdict, type CoordinatorConflictKind, type CoordinatorEvidenceSourceKind, type FileConflictAdvisory, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectLoreCategory, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
 import { ROSSY_MCP_PROMPTS, ROSSY_MCP_RESOURCES, ROSSY_MCP_RESOURCE_TEMPLATES, ROSSY_MCP_TOOLS } from "../../../../packages/mcp-server/src/tools.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredAgentIdentity } from "../store.ts";
@@ -100,6 +100,16 @@ export class McpService {
     if (typeof args.elicitationId === "string") {
       const el = this.store.getElicitation(args.elicitationId);
       if (el) pushNode(el.nodeId);
+    }
+    if (typeof args.ticketId === "string" && args.ticketId.trim()) {
+      const ticket = this.store.getCoordinationTicket(args.ticketId.trim());
+      if (ticket) {
+        if (ticket.involvedNodeIds[0]) {
+          pushNode(ticket.involvedNodeIds[0]);
+        } else if (!args.projectId) {
+          return { projectId: ticket.projectId };
+        }
+      }
     }
     if (typeof args.artifactId === "string" && args.artifactId.trim()) {
       const targetArtId = args.artifactId.trim();
@@ -225,6 +235,10 @@ export class McpService {
         const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, {
           projectId: defaultProjId,
         });
+        const openCoordinationTickets = this.host.coordinator.listPendingTicketsForMemberHook(
+          auth,
+          defaultProjId,
+        );
         result = {
           uri,
           memberId: auth.memberId,
@@ -244,6 +258,7 @@ export class McpService {
             approvedForAgent: pendingDispatches.approvedItems,
             awaitingConsent: pendingDispatches.awaitingConsentItems,
           },
+          ...(openCoordinationTickets.length > 0 ? { openCoordinationTickets } : {}),
         };
       } else if (uri === "rossy://engineering/worktrees") {
         const snap = this.host.snapshot.getProjectSnapshot(defaultProjId, auth.memberId);
@@ -718,6 +733,10 @@ export class McpService {
           return isMine || (includeUnassigned && isUnassigned);
         });
         const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, { projectId });
+        const openCoordinationTickets = this.host.coordinator.listPendingTicketsForMemberHook(
+          auth,
+          projectId,
+        );
         const relevantProjectLore = this.host.intel.getMatchedLoreForContext(projectId, [], 5);
         const activeFileLeases = this.host.intel.listActiveFileLeases(projectId, auth.memberId);
         return {
@@ -732,6 +751,7 @@ export class McpService {
             approvedForAgent: pendingDispatches.approvedItems,
             awaitingConsent: pendingDispatches.awaitingConsentItems,
           },
+          ...(openCoordinationTickets.length > 0 ? { openCoordinationTickets } : {}),
           ...(relevantProjectLore.length > 0 ? { relevantProjectLore } : {}),
           ...(activeFileLeases.length > 0 ? { activeFileLeases } : {}),
         };
@@ -967,6 +987,9 @@ export class McpService {
           role,
           ...(typeof args.logicalKey === "string" ? { logicalKey: args.logicalKey } : {}),
           ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+          ...(Array.isArray(args.contractHighlights)
+            ? { contractHighlights: args.contractHighlights.map(String) }
+            : {}),
           ...(Array.isArray(args.handoffToMemberIds)
             ? { handoffToMemberIds: args.handoffToMemberIds.map(String) }
             : {}),
@@ -1087,6 +1110,13 @@ export class McpService {
           ...(Array.isArray(args.plannedFiles)
             ? { plannedFiles: args.plannedFiles.map(String) }
             : {}),
+          ...(Array.isArray(args.contractHighlights)
+            ? { contractHighlights: args.contractHighlights.map(String) }
+            : {}),
+          ...(Array.isArray(args.upstreamAssumptions)
+            ? { upstreamAssumptions: args.upstreamAssumptions.map(String) }
+            : {}),
+          ...(typeof args.blockerReason === "string" ? { blockerReason: args.blockerReason } : {}),
         });
       }
 
@@ -1094,6 +1124,62 @@ export class McpService {
         const directiveId = String(args.directiveId ?? "").trim();
         if (!directiveId) throw this.host.access.httpError("缺少 directiveId", 400);
         return this.host.intel.acknowledgeSteeringDirective(directiveId, auth);
+      }
+
+      case "rossy_list_coordination_tickets": {
+        const projectId = requireProjectId();
+        const onlyMine = args.onlyMine !== false;
+        const tickets = this.host.coordinator.listCoordinationTickets(auth, projectId, {
+          statuses: ["open"],
+          onlyMine,
+          limit: 20,
+        });
+        return {
+          projectId,
+          onlyMine,
+          tickets,
+        };
+      }
+
+      case "rossy_submit_coordination_assessment": {
+        const ticketId = String(args.ticketId ?? "").trim();
+        if (!ticketId) throw this.host.access.httpError("缺少 ticketId", 400);
+        const evidence = Array.isArray(args.evidence)
+          ? (args.evidence as Array<Record<string, unknown>>)
+              .filter((e) => e && typeof e.quote === "string")
+              .map((e) => ({
+                ...(typeof e.sourceKind === "string"
+                  ? { sourceKind: e.sourceKind as CoordinatorEvidenceSourceKind }
+                  : {}),
+                ...(typeof e.sourceId === "string" ? { sourceId: e.sourceId } : {}),
+                ...(typeof e.label === "string" ? { label: e.label } : {}),
+                quote: String(e.quote),
+              }))
+          : undefined;
+        return this.host.coordinator.submitCoordinationAssessment(auth, ticketId, {
+          verdict: String(args.verdict ?? "abstain") as CoordinationAssessmentVerdict,
+          confidence: Number(args.confidence ?? 0.85),
+          summary: String(args.summary ?? ""),
+          ...(typeof args.conflictKind === "string"
+            ? { conflictKind: args.conflictKind as CoordinatorConflictKind }
+            : {}),
+          ...(evidence ? { evidence } : {}),
+          ...(typeof args.suggestedSteeringBody === "string"
+            ? { suggestedSteeringBody: args.suggestedSteeringBody }
+            : {}),
+          ...(typeof args.suggestedTargetNodeId === "string"
+            ? { suggestedTargetNodeId: args.suggestedTargetNodeId }
+            : {}),
+          ...(args.suggestedPriority === "urgent" || args.suggestedPriority === "normal"
+            ? { suggestedPriority: args.suggestedPriority }
+            : {}),
+          ...(typeof args.suggestedCommentBody === "string"
+            ? { suggestedCommentBody: args.suggestedCommentBody }
+            : {}),
+          ...(Array.isArray(args.localFilesInspected)
+            ? { localFilesInspected: args.localFilesInspected.map(String) }
+            : {}),
+        });
       }
 
       default:

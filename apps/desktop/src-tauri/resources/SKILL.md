@@ -5,7 +5,7 @@ description: Collaborate on shared team projects through Rossy across heterogene
 
 # Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.5）
 
-当你挂载了 `rossy-mcp-server`（17 个意图级工具 + 4 类资源 + 4 个原生 Prompt）或 `rossy` 客户端插件（含自动注入 Hook）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+当你挂载了 `rossy-mcp-server`（26 个意图级工具 + 4 类资源 + 4 个原生 Prompt）或 `rossy` 客户端插件（含自动注入 Hook）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
 
 ## 1. 先读聚合资源与多维检索，不浪费上下文
 - 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
@@ -70,5 +70,13 @@ description: Collaborate on shared team projects through Rossy across heterogene
   - 当你收到 `[Rossy 待本人同意的新交接提醒]` 或在 `rossy://me/inbox` / `rossy_get_my_inbox` 的 `pendingHandoffs.awaitingConsent` 中看到待同意项时，**先向本人简洁汇报发送人、标题与摘要，征得本人同意后再调用 `rossy_read_artifact(artifactId)` 或 `rossy_read_feed(nodeId)` 读取正文**；读取完成后 Rossy 会自动点亮「已由 <Agent> 读取」回执。
 - **事前文件租约、团队约定与中途纠偏（防撞与对齐）**：
   - 准备修改共享核心代码前，优先调用 `rossy_reserve_files(nodeId, patterns, reason, ttlMinutes)` 提前登记文件/路径租约；若返回 `conflicts` 说明队友的 Agent 正在改重叠路径，先协调接口或错开编辑；完工后调用 `rossy_release_file_leases` 释放租约。
-  - 开始执行复杂节点时，先调用 `rossy_list_project_lore(projectId, contextPaths)` 对齐项目团队约定，并通过 `rossy_update_agent_session(nodeId, state="active", currentStep, planSummary?, plannedFiles?)` 汇报实时状态与简要方案。
+  - 开始执行复杂节点时，先调用 `rossy_list_project_lore(projectId, contextPaths)` 对齐项目团队约定，并通过 `rossy_update_agent_session(nodeId, state="active", currentStep, planSummary?, plannedFiles?, contractHighlights?, upstreamAssumptions?, blockerReason?)` 汇报实时状态、简要方案与**轻量契约快照**（关键接口路径、返回字段、上游依赖假设），方便队友与离线值班模型准确理解上下文。
   - 若工具返回值出现 `pendingSteeringDirectives` 或 Hook 注入 `[Rossy 中途纠偏指令]`，立即按新指令调整方向并调用 `rossy_ack_steering(directiveId)` 回执。
+
+## 8. 跨成员 Agent 联合协同评估（零刷屏、本地代码复核）
+- 当 Hook 注入 `[Rossy 跨成员协同评估工单]` 或在 `rossy_get_my_inbox` / `rossy_list_coordination_tickets` 中看到分配给你的未处理协同工单（`ctkt_...`）时：
+  1. 结合工单附带的**多跳任务链路简报**与本地工作区源码做 1 轮精准核查（是否存在字段/路径不兼容、文件冲突或受上游交接变更影响）。
+  2. 调用 `rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, evidence?, suggestedSteeringBody?, localFilesInspected?)` 静默提交结构化结论：
+     - 确认本地代码不受影响或已兼容：`verdict: "aligned"`（全员一致时 Rossy 将保持静默，不打扰任何人）；
+     - 发现真实代码级冲突或影响：`verdict: "conflict"` 或 `"impacted"`，附带逐字证据与建议动作（Rossy 会收敛为唯一一张待本人确认的卡片，或就地升级既有的兜底卡片，严禁在公开评论区刷屏）。
+  3. 仅代表所属成员提出建议，遵守本人同意优先（Consent-First）边界。

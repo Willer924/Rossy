@@ -19,6 +19,7 @@ import { AuthWorkspaceService } from "./services/auth-workspace.service.ts";
 import { GraphChangeSetService } from "./services/graph-changeset.service.ts";
 import { ChatBotService } from "./services/chatbot.service.ts";
 import { CollaborationIntelService } from "./services/collaboration-intel.service.ts";
+import { CoordinatorService } from "./services/coordinator.service.ts";
 import type {
   AgentAuthContext,
   EnrichedWorkNode,
@@ -94,6 +95,7 @@ export class RossyService {
   readonly graph: GraphChangeSetService;
   readonly chatBots: ChatBotService;
   readonly intel: CollaborationIntelService;
+  readonly coordinator: CoordinatorService;
 
   constructor(store: RossyStore, realtime: RealtimeHub, options: RossyServiceOptions = {}) {
     this.store = store;
@@ -194,14 +196,17 @@ export class RossyService {
     this.graph = new GraphChangeSetService(this);
     this.chatBots = new ChatBotService(this);
     this.intel = new CollaborationIntelService(this);
+    this.coordinator = new CoordinatorService(this, options.coordinatorOptions);
 
     // Initialize runtime lifecycle hooks
     this.snapshot.initBroadcastTracking();
     this.graph.startStaleSweeper();
     this.collab.recoverPendingTriages();
+    this.coordinator.start();
   }
 
   dispose(): void {
+    this.coordinator.dispose();
     this.snapshot.dispose();
     this.collab.dispose();
     this.graph.dispose();
@@ -612,6 +617,7 @@ export class RossyService {
     role?: ArtifactRole;
     logicalKey?: string;
     summary?: string;
+    contractHighlights?: string[];
     handoffToMemberIds?: string[];
     uploadedByMemberId: string;
     uploadedByAgentId?: string;
@@ -1399,5 +1405,65 @@ export class RossyService {
     ...args: Parameters<CollaborationIntelService["getProjectEfficiencyMetrics"]>
   ) {
     return this.intel.getProjectEfficiencyMetrics(...args);
+  }
+
+  // ---- Built-in Coordinator Agent (Rossy Steward) Facade ----
+
+  getCoordinatorSettings(...args: Parameters<CoordinatorService["getSettings"]>) {
+    return this.coordinator.getSettings(...args);
+  }
+
+  updateCoordinatorSettings(...args: Parameters<CoordinatorService["updateSettings"]>) {
+    return this.coordinator.updateSettings(...args);
+  }
+
+  testCoordinatorConnection(...args: Parameters<CoordinatorService["testConnection"]>) {
+    return this.coordinator.testConnection(...args);
+  }
+
+  exchangeCoordinatorOpenRouterPkce(
+    ...args: Parameters<CoordinatorService["exchangeOpenRouterPkce"]>
+  ) {
+    return this.coordinator.exchangeOpenRouterPkce(...args);
+  }
+
+  detectCoordinatorLocalOllama(...args: Parameters<CoordinatorService["detectLocalOllama"]>) {
+    return this.coordinator.detectLocalOllama(...args);
+  }
+
+  listCoordinatorProposals(...args: Parameters<CoordinatorService["listProposals"]>) {
+    return this.coordinator.listProposals(...args);
+  }
+
+  resolveCoordinatorProposal(...args: Parameters<CoordinatorService["resolveProposal"]>) {
+    return this.coordinator.resolveProposal(...args);
+  }
+
+  listCoordinatorRuns(...args: Parameters<CoordinatorService["listRuns"]>) {
+    return this.coordinator.listRuns(...args);
+  }
+
+  getCoordinatorHealthMetrics(...args: Parameters<CoordinatorService["getHealthMetrics"]>) {
+    return this.coordinator.getHealthMetrics(...args);
+  }
+
+  triggerCoordinatorManualCheck(...args: Parameters<CoordinatorService["triggerManualCheck"]>) {
+    return this.coordinator.triggerManualCheck(...args);
+  }
+
+  listCoordinationTickets(...args: Parameters<CoordinatorService["listCoordinationTickets"]>) {
+    return this.coordinator.listCoordinationTickets(...args);
+  }
+
+  submitCoordinationAssessment(
+    ...args: Parameters<CoordinatorService["submitCoordinationAssessment"]>
+  ) {
+    return this.coordinator.submitCoordinationAssessment(...args);
+  }
+
+  requestCoordinatorAgentReview(
+    ...args: Parameters<CoordinatorService["requestAgentReviewForProposal"]>
+  ) {
+    return this.coordinator.requestAgentReviewForProposal(...args);
   }
 }

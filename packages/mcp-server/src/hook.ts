@@ -81,6 +81,18 @@ export interface MatchedProjectLore {
   pinned: boolean;
 }
 
+export interface PendingCoordinationTicket {
+  ticketId: string;
+  projectId: string;
+  projectName?: string;
+  scenario: string;
+  triggerSummary: string;
+  involvedNodeIds: string[];
+  proposalId?: string;
+  deadlineAt: string;
+  chainDossierText?: string;
+}
+
 export interface PendingDispatchesPayload {
   memberId?: string;
   agentId?: string | null;
@@ -89,6 +101,7 @@ export interface PendingDispatchesPayload {
   awaitingConsentItems: PendingConsentDispatch[];
   steeringDirectives?: PendingSteeringDirective[];
   matchedLore?: MatchedProjectLore[];
+  coordinationTickets?: PendingCoordinationTicket[];
 }
 
 export function normalizeHookClient(raw?: string): HookClientKind {
@@ -145,6 +158,8 @@ export function buildInjectedContext(
     .filter((item) => !alreadyRemindedIds.has(item.dispatchId));
   const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
   const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
+  const coordTickets = (Array.isArray(payload.coordinationTickets) ? payload.coordinationTickets : [])
+    .filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
 
   const sections: string[] = [];
   const consumedIds: string[] = [];
@@ -234,6 +249,26 @@ export function buildInjectedContext(
         lines.push(
           `- [协作请求] ${item.senderName} 在 ${item.nodeTitle} 发起了请求：${item.summary || "无"}（若用户同意，请调用 rossy_read_feed(nodeId="${item.nodeId}")）`,
         );
+      }
+    }
+    sections.push(lines.join("\n"));
+  }
+
+  if (coordTickets.length > 0) {
+    const lines = [
+      "[Rossy 跨成员协同评估工单 · 本地代码复核]",
+      "以下工单需要你结合当前本地代码库进行 1 轮快速核查，核查完成后调用 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) 静默提交结论（无需在公开讨论区刷屏）：",
+    ];
+    for (const tk of coordTickets.slice(0, 3)) {
+      newlyRemindedIds.push(`ticket:${tk.ticketId}`);
+      lines.push(
+        `- [工单 ${tk.ticketId}] (${tk.scenario}) ${tk.triggerSummary} | 涉及节点: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | 复核现有卡片 ${tk.proposalId}` : ""}`,
+      );
+      if (tk.chainDossierText) {
+        lines.push("  链路简报摘要：");
+        for (const dLine of tk.chainDossierText.split("\n").slice(0, 12)) {
+          lines.push(`    ${dLine}`);
+        }
       }
     }
     sections.push(lines.join("\n"));

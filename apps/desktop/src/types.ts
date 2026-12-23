@@ -787,6 +787,8 @@ export interface ProjectSnapshot {
   agentSessions?: AgentSession[];
   steeringDirectives?: SteeringDirective[];
   presence?: ProjectPresenceMember[];
+  coordinatorProposals?: CoordinatorProposal[];
+  coordinatorStatus?: CoordinatorStatusSummary;
 }
 
 export interface DetectedLocalAgent {
@@ -1155,4 +1157,292 @@ export interface ProjectEfficiencyMetrics {
   };
   byAgent: AgentEfficiencyBreakdown[];
   bottleneckNodes: NodeReworkBottleneck[];
+}
+
+// ---- Built-in Lightweight Coordinator Agent (Rossy Steward) ----
+
+export type CoordinatorMode = "federated_agents" | "rules_only" | "byok_llm" | "trial_llm";
+export type CoordinatorFallbackPolicy = "cloud_then_rules" | "rules_only";
+export type CoordinatorSourceTier =
+  | "federated_agents"
+  | "federated_partial"
+  | "cloud_llm"
+  | "trial_llm"
+  | "rules";
+export type CoordinatorCompatMode = "auto" | "tool_calls" | "json_react";
+export type CoordinatorScenario = "handoff_drift" | "plan_alignment" | "blocker_cascade";
+export type CoordinatorProposalKind =
+  | "steering_suggestion"
+  | "plan_alignment_alert"
+  | "blocker_cascade";
+export type CoordinatorSeverity = "info" | "warn" | "urgent";
+export type CoordinatorProposalStatus =
+  | "pending"
+  | "accepted"
+  | "edited_and_accepted"
+  | "dismissed"
+  | "expired";
+export type CoordinatorRunOutcome =
+  | "proposed"
+  | "awaiting_agents"
+  | "noop"
+  | "noop_low_confidence"
+  | "guardrail_rejected"
+  | "rules_fallback"
+  | "aborted_budget"
+  | "error";
+
+export interface CoordinatorQuietHours {
+  enabled: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+}
+
+export interface CoordinatorReusableLlmSource {
+  projectId: string;
+  projectName: string;
+  llmProvider: string;
+  model: string;
+  apiKeyHint: string;
+}
+
+export interface CoordinatorOllamaDetectResult {
+  available: boolean;
+  baseUrl: string;
+  models: string[];
+  reason: "ok" | "cloud_hosted" | "unreachable" | "no_models";
+}
+
+export interface CoordinatorSettings {
+  projectId: string;
+  workspaceId: string;
+  enabled: boolean;
+  mode: CoordinatorMode;
+  fallbackPolicy: CoordinatorFallbackPolicy;
+  federatedTimeoutSeconds: number;
+  llmProvider: string;
+  apiBaseUrl: string;
+  model: string;
+  compatMode: CoordinatorCompatMode;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  enabledScenarios: CoordinatorScenario[];
+  dailyTokenLimit: number;
+  maxProactiveCardsPerDay: number;
+  quietHours: CoordinatorQuietHours;
+  trialAvailable?: boolean;
+  trialDailyTokenLimit?: number;
+  allowPrivateLlmHosts?: boolean;
+  reusableLlmSources?: CoordinatorReusableLlmSource[];
+  updatedByMemberId: string;
+  updatedAt: string;
+}
+
+export interface CoordinatorEvidenceItem {
+  sourceKind:
+    | "artifact_diff"
+    | "plan_summary"
+    | "file_lease"
+    | "thread"
+    | "lore"
+    | "dag_blocker"
+    | "local_code"
+    | "contract_snapshot";
+  sourceId: string;
+  label?: string;
+  quote: string;
+}
+
+export interface CoordinatorSteeringTarget {
+  targetNodeId: string;
+  targetMemberId: string;
+  targetAgentId?: string;
+  suggestedSteeringBody: string;
+  priority: "normal" | "urgent";
+  artifactId?: string;
+  artifactVersion?: number;
+  quote?: string;
+}
+
+export interface CoordinatorProposalActionPayload {
+  conflictKind?: "file_overlap" | "contract_mismatch" | "lore_violation" | "duplicate_work";
+  sourceNodeId?: string;
+  artifactId?: string;
+  artifactVersion?: number;
+  logicalKey?: string;
+  steeringTargets?: CoordinatorSteeringTarget[];
+  suggestedCommentNodeId?: string;
+  suggestedCommentBody?: string;
+  rootBlockerNodeId?: string;
+  impactedNodeIds?: string[];
+  blastScore?: number;
+  stalledHours?: number;
+  needsLocalVerification?: boolean;
+  ticketId?: string;
+}
+
+export interface CoordinatorProposalEnrichment {
+  agentId: string;
+  agentName: string;
+  memberId: string;
+  memberName?: string;
+  enrichedAt: string;
+  summary?: string;
+}
+
+export interface CoordinatorProposal {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  runId: string;
+  scenario: CoordinatorScenario;
+  kind: CoordinatorProposalKind;
+  severity: CoordinatorSeverity;
+  title: string;
+  rationale: string;
+  confidence: number;
+  engine: string;
+  sourceTier?: CoordinatorSourceTier;
+  ticketId?: string;
+  needsLocalVerification?: boolean;
+  enrichedByAgents?: CoordinatorProposalEnrichment[];
+  targetMemberIds: string[];
+  relatedNodeIds: string[];
+  groupVisibility: NodeGroupVisibility;
+  groupIds: string[];
+  evidence: CoordinatorEvidenceItem[];
+  actionPayload: CoordinatorProposalActionPayload;
+  status: CoordinatorProposalStatus;
+  resolvedByMemberId?: string;
+  resolvedActionNote?: string;
+  createdEntityIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface CoordinatorRunStep {
+  step: number;
+  toolName: string;
+  argsSummary: string;
+  outputSummary: string;
+  durationMs: number;
+  isTerminal: boolean;
+  ok: boolean;
+}
+
+export interface CoordinatorRun {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  jobId?: string;
+  scenario: CoordinatorScenario;
+  triggerSummary: string;
+  engine: string;
+  outcome: CoordinatorRunOutcome;
+  outcomeReason: string;
+  steps: CoordinatorRunStep[];
+  promptTokens: number;
+  completionTokens: number;
+  durationMs: number;
+  proposalIds: string[];
+  createdAt: string;
+}
+
+export interface CoordinatorStatusSummary {
+  enabled: boolean;
+  mode: CoordinatorMode;
+  configuredLlm: boolean;
+  trialAvailable: boolean;
+  todayCardsUsed: number;
+  maxCardsPerDay: number;
+  todayTokensUsed: number;
+  dailyTokenLimit: number;
+  pendingProposalCount: number;
+  openTicketCount?: number;
+  recentNoopCount: number;
+  recentProposalCount: number;
+  acceptanceRate: number | null;
+}
+
+export type CoordinationTicketStatus =
+  | "open"
+  | "converged_noop"
+  | "converged_proposed"
+  | "fallback_cloud"
+  | "fallback_rules"
+  | "expired";
+
+export type CoordinationAssessmentVerdict =
+  | "aligned"
+  | "conflict"
+  | "impacted"
+  | "needs_human"
+  | "abstain";
+
+export interface CoordinationAssessment {
+  memberId: string;
+  memberName?: string;
+  agentId: string;
+  agentName: string;
+  verdict: CoordinationAssessmentVerdict;
+  confidence: number;
+  summary: string;
+  conflictKind?: "file_overlap" | "contract_mismatch" | "lore_violation" | "duplicate_work";
+  evidence: CoordinatorEvidenceItem[];
+  suggestedSteeringBody?: string;
+  suggestedTargetNodeId?: string;
+  suggestedPriority?: "normal" | "urgent";
+  suggestedCommentBody?: string;
+  localFilesInspected?: string[];
+  submittedAt: string;
+}
+
+export interface CoordinationTicket {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  scenario: CoordinatorScenario;
+  dedupeKey: string;
+  triggerSummary: string;
+  involvedNodeIds: string[];
+  requestedMemberIds: string[];
+  groupVisibility: NodeGroupVisibility;
+  groupIds: string[];
+  chainDossierText: string;
+  contextPayload: Record<string, unknown>;
+  assessments: CoordinationAssessment[];
+  status: CoordinationTicketStatus;
+  proposalId?: string;
+  runId?: string;
+  deadlineAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoordinatorHealthMetrics {
+  projectId: string;
+  windowDays: number;
+  totalRuns: number;
+  federatedRuns?: number;
+  openTicketCount?: number;
+  noopRuns: number;
+  proposedRuns: number;
+  guardrailRejectedRuns: number;
+  rulesFallbackRuns: number;
+  errorRuns: number;
+  noopRate: number | null;
+  totalProposals: number;
+  pendingProposals: number;
+  acceptedProposals: number;
+  editedProposals: number;
+  dismissedProposals: number;
+  acceptanceRate: number | null;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  todayTokensUsed: number;
+  dailyTokenLimit: number;
+  todayCardsUsed: number;
+  maxCardsPerDay: number;
 }

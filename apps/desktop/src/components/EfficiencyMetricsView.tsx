@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   Clock,
+  Compass,
   Lock,
   Radio,
   RefreshCw,
@@ -15,7 +16,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { rossyApi } from "../api";
 import { useI18n } from "../i18n";
-import type { ProjectEfficiencyMetrics } from "../types";
+import type { CoordinatorHealthMetrics, ProjectEfficiencyMetrics } from "../types";
 
 function fmtPct(ratio: number | null): string {
   if (ratio === null || !Number.isFinite(ratio)) return "--";
@@ -45,6 +46,7 @@ export function EfficiencyMetricsView({
   const { t } = useI18n();
   const [days, setDays] = useState(30);
   const [metrics, setMetrics] = useState<ProjectEfficiencyMetrics | null>(null);
+  const [stewardHealth, setStewardHealth] = useState<CoordinatorHealthMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,8 +54,12 @@ export function EfficiencyMetricsView({
     setLoading(true);
     setError(null);
     try {
-      const res = await rossyApi.getProjectEfficiencyMetrics(projectId, days);
+      const [res, stewardRes] = await Promise.all([
+        rossyApi.getProjectEfficiencyMetrics(projectId, days),
+        rossyApi.getCoordinatorHealthMetrics(projectId, Math.min(90, days)).catch(() => null),
+      ]);
       setMetrics(res.metrics);
+      setStewardHealth(stewardRes?.metrics ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -317,6 +323,59 @@ export function EfficiencyMetricsView({
                   </div>
                 )}
               </div>
+
+              {stewardHealth && (
+                <div className="rounded-card border border-rule bg-surface p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-body font-semibold text-ink">
+                      <Compass className="h-4 w-4 text-accent" />
+                      {t("协作助手运行情况", "Collab Assistant Overview")}
+                    </div>
+                    <span className="text-caption text-ink-3">
+                      {t(
+                        `今日已发提醒 ${stewardHealth.todayCardsUsed} / ${stewardHealth.maxCardsPerDay} 条`,
+                        `Today ${stewardHealth.todayCardsUsed} / ${stewardHealth.maxCardsPerDay} alerts`,
+                      )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-btn border border-rule bg-paper px-3 py-2">
+                      <div className="text-caption text-ink-3">
+                        {t("检查次数 / 过滤率", "Checks / Filtered Quietly")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-body font-semibold text-ink">
+                        {stewardHealth.totalRuns} · {fmtPct(stewardHealth.noopRate)}
+                      </div>
+                    </div>
+                    <div className="rounded-btn border border-rule bg-paper px-3 py-2">
+                      <div className="text-caption text-ink-3">
+                        {t("提醒采纳率", "Acceptance Rate")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-body font-semibold text-ok">
+                        {fmtPct(stewardHealth.acceptanceRate)}
+                      </div>
+                    </div>
+                    <div className="rounded-btn border border-rule bg-paper px-3 py-2">
+                      <div className="text-caption text-ink-3">
+                        {t("自动过滤 / 规则兜底", "Filtered / Rule Fallback")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-body font-semibold text-ink">
+                        {stewardHealth.guardrailRejectedRuns} / {stewardHealth.rulesFallbackRuns}
+                      </div>
+                    </div>
+                    <div className="rounded-btn border border-rule bg-paper px-3 py-2">
+                      <div className="text-caption text-ink-3">
+                        {t("周期 AI 用量", "AI Usage (Tokens)")}
+                      </div>
+                      <div className="mt-0.5 font-mono text-body font-semibold text-ink">
+                        {(
+                          stewardHealth.totalPromptTokens + stewardHealth.totalCompletionTokens
+                        ).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

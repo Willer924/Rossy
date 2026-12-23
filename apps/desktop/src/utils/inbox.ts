@@ -1,5 +1,6 @@
 import type {
   AgentDispatchItem,
+  CoordinatorProposal,
   EnrichedWorkNode,
   FileConflictAdvisory,
   GraphChangeSet,
@@ -63,6 +64,7 @@ export interface InboxSummary {
   pendingGraphChangeSets: GraphChangeSet[];
   pendingClaimNodes: EnrichedWorkNode[];
   pendingHandoffDispatches: AgentDispatchItem[];
+  pendingCoordinatorProposals: CoordinatorProposal[];
   conflicts: FileConflictAdvisory[];
   myConflicts: FileConflictAdvisory[];
   /** Unified count for Left Sidebar "待处理", Inbox page, and Right Inspector summary (excludes conflicts). */
@@ -88,6 +90,7 @@ export function selectInboxSummary(
       pendingGraphChangeSets: [],
       pendingClaimNodes: [],
       pendingHandoffDispatches: [],
+      pendingCoordinatorProposals: [],
       conflicts: [],
       myConflicts: [],
       inboxCount: 0,
@@ -132,6 +135,18 @@ export function selectInboxSummary(
     (d) => d.targetKind === "artifact" && d.status === "awaiting_consent",
   ).length;
 
+  const ownedNodeIds = new Set(
+    snapshot.nodes
+      .filter((n) => n.ownerMemberIds.includes(currentMemberId))
+      .map((n) => n.id),
+  );
+  const pendingCoordinatorProposals = (snapshot.coordinatorProposals ?? []).filter(
+    (p) =>
+      p.status === "pending" &&
+      (p.targetMemberIds.includes(currentMemberId) ||
+        p.relatedNodeIds.some((nid) => ownedNodeIds.has(nid))),
+  );
+
   const conflicts = snapshot.conflicts;
   const myConflicts = conflicts.filter((c) =>
     c.participants.some((p) => p.memberId === currentMemberId),
@@ -143,7 +158,8 @@ export function selectInboxSummary(
     pendingDrafts.length +
     pendingGraphChangeSets.length +
     pendingClaimNodes.length +
-    awaitingArtifactDispatchesCount;
+    awaitingArtifactDispatchesCount +
+    pendingCoordinatorProposals.length;
 
   return {
     incomingRequests,
@@ -154,6 +170,7 @@ export function selectInboxSummary(
     pendingGraphChangeSets,
     pendingClaimNodes,
     pendingHandoffDispatches,
+    pendingCoordinatorProposals,
     conflicts,
     myConflicts,
     inboxCount,

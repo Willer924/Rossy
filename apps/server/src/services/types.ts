@@ -2,6 +2,8 @@ import type {
   AgentDispatchItem,
   AgentExecutionRun,
   AgentSession,
+  CoordinatorProposal,
+  CoordinatorStatusSummary,
   DerivedNodeState,
   EdgeOriginRecord,
   FileConflictAdvisory,
@@ -23,6 +25,7 @@ import type {
 } from "../../../../packages/protocol/src/index.ts";
 import type { EmailSender, TurnstileVerifier } from "../email.ts";
 import type { GitHubOAuthClient } from "../githubOAuth.ts";
+import type { CoordinatorServiceOptions } from "./coordinator.service.ts";
 import type { StoredAgentIdentity, StoredWorkNode, WebhookDeliveryLog } from "../store.ts";
 
 export interface EnrichedWorkNode extends StoredWorkNode {
@@ -55,6 +58,8 @@ export interface ProjectSnapshot {
   agentSessions: AgentSession[];
   steeringDirectives: SteeringDirective[];
   presence: ProjectPresenceMember[];
+  coordinatorProposals: CoordinatorProposal[];
+  coordinatorStatus: CoordinatorStatusSummary;
 }
 
 export interface ProjectChangeEvent {
@@ -103,4 +108,5 @@ export interface RossyServiceOptions {
   maxProjectsPerWorkspace?: number;
   maxNodesPerProject?: number;
   maxUploadBytesPerWorkspace?: number;
+  coordinatorOptions?: CoordinatorServiceOptions;
 }

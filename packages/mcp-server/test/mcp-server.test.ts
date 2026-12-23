@@ -9,7 +9,7 @@ import {
   ROSSY_MCP_TOOLS,
 } from "../src/tools.ts";
 
-test("MCP server exposes 24 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
+test("MCP server exposes 26 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
   const initRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
     id: 1,
@@ -24,7 +24,7 @@ test("MCP server exposes 24 annotated tools, 3 resources + 1 template, and 4 nat
     method: "tools/list",
   });
   const toolsResult = toolsRes?.result as { tools: typeof ROSSY_MCP_TOOLS };
-  assert.equal(toolsResult.tools.length, 24);
+  assert.equal(toolsResult.tools.length, 26);
   assert.equal(
     toolsResult.tools.find((t) => t.name === "rossy_search_workspace")?.annotations?.readOnlyHint,
     true,
@@ -43,6 +43,8 @@ test("MCP server exposes 24 annotated tools, 3 resources + 1 template, and 4 nat
   assert.ok(toolsResult.tools.find((t) => t.name === "rossy_list_project_lore"));
   assert.ok(toolsResult.tools.find((t) => t.name === "rossy_update_agent_session"));
   assert.ok(toolsResult.tools.find((t) => t.name === "rossy_ack_steering"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_list_coordination_tickets"));
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_submit_coordination_assessment"));
 
   const resourcesRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
@@ -182,14 +184,27 @@ test("Rossy universal Hook runner formats Antigravity, Codex, WorkBuddy, and Cla
           artifactVersion: 1,
         },
       ],
+      coordinationTickets: [
+        {
+          ticketId: "ctkt_hook_1",
+          projectId: "p_1",
+          scenario: "handoff_drift",
+          triggerSummary: "上游接口规范升级至 v2",
+          involvedNodeIds: ["n_up", "n_down"],
+          deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+          chainDossierText: "[任务链路简报 · 共 2 个关联节点]\n- [焦点] n_up",
+        },
+      ],
     },
     new Set(),
   );
 
   assert.deepEqual(built.consumedIds, ["dsp_1"]);
-  assert.deepEqual(built.newlyRemindedIds, ["dsp_2"]);
+  assert.deepEqual(built.newlyRemindedIds, ["dsp_2", "ticket:ctkt_hook_1"]);
   assert.match(built.text, /4001: 密码错误/);
   assert.match(built.text, /隐私文案\.md/);
+  assert.match(built.text, /ctkt_hook_1/);
+  assert.match(built.text, /rossy_submit_coordination_assessment/);
 
   // Debounce: reminded awaiting_consent item is NOT re-emitted in same conversation
   const builtSecond = buildInjectedContext(

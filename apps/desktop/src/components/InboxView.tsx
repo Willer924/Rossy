@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { rossyApi } from "../api";
 import type {
   AgentDispatchItem,
+  CoordinatorProposal,
   EnrichedWorkNode,
   GraphChangeSet,
   ProjectSnapshot,
@@ -13,10 +14,11 @@ import { selectInboxSummary } from "../utils/inbox";
 import { getShortcutHints } from "../utils/platform";
 import { formatRelativeTime } from "../utils/workflow";
 import { IdentityDot } from "./Identity";
+import { CoordinatorProposalCard } from "./shared/CoordinatorProposalCard";
 import { DraftCard } from "./shared/DraftCard";
 import { ElicitationCard } from "./shared/ElicitationCard";
 
-type InboxFilter = "all" | "handoffs" | "requests" | "elicitations" | "drafts" | "graph";
+type InboxFilter = "all" | "steward" | "handoffs" | "requests" | "elicitations" | "drafts" | "graph";
 
 /**
  * Dedicated "待处理" workbench using unified inbox selectors (B-11),
@@ -111,6 +113,9 @@ export function InboxView({
   const visibleClaimNodes = onlyUnread
     ? summary.pendingClaimNodes.filter((n) => !isItemRead(`claim:${n.id}`, n.updatedAt))
     : summary.pendingClaimNodes;
+  const visibleStewardProposals = onlyUnread
+    ? summary.pendingCoordinatorProposals.filter((p) => !isItemRead(`cprop:${p.id}`, p.updatedAt))
+    : summary.pendingCoordinatorProposals;
 
   const unreadCount =
     artifactHandoffDispatches.filter((d) => !isItemRead(`dsp:${d.id}`, d.updatedAt)).length +
@@ -118,11 +123,13 @@ export function InboxView({
     summary.relevantElicitations.filter((e) => !isItemRead(`el:${e.id}`, e.createdAt)).length +
     summary.pendingDrafts.filter((d) => !isItemRead(`draft:${d.id}`, d.createdAt)).length +
     summary.pendingGraphChangeSets.filter((cs) => !isItemRead(`cs:${cs.id}`, cs.updatedAt)).length +
-    summary.pendingClaimNodes.filter((n) => !isItemRead(`claim:${n.id}`, n.updatedAt)).length;
+    summary.pendingClaimNodes.filter((n) => !isItemRead(`claim:${n.id}`, n.updatedAt)).length +
+    summary.pendingCoordinatorProposals.filter((p) => !isItemRead(`cprop:${p.id}`, p.updatedAt)).length;
 
   // Flat list of navigable keys for J / K / E / R / Enter keyboard workflow
   const flatItems = useMemo(() => {
     const out: Array<
+      | { kind: "steward"; key: string; nodeId: string; proposal: CoordinatorProposal }
       | { kind: "handoff"; key: string; nodeId: string; dispatch: AgentDispatchItem }
       | { kind: "request"; key: string; nodeId: string; req: ThreadItem }
       | { kind: "elicitation"; key: string; nodeId: string }
@@ -130,6 +137,20 @@ export function InboxView({
       | { kind: "changeset"; key: string; changeSetId: string; cs: GraphChangeSet }
       | { kind: "claim"; key: string; nodeId: string; node: EnrichedWorkNode }
     > = [];
+    if (filterTab === "all" || filterTab === "steward") {
+      for (const proposal of visibleStewardProposals) {
+        const primaryNodeId =
+          proposal.actionPayload.steeringTargets?.[0]?.targetNodeId ??
+          proposal.relatedNodeIds[0] ??
+          "";
+        out.push({
+          kind: "steward",
+          key: `cprop:${proposal.id}`,
+          nodeId: primaryNodeId,
+          proposal,
+        });
+      }
+    }
     if (filterTab === "all" || filterTab === "handoffs") {
       for (const dispatch of visibleArtifactHandoffs) {
         out.push({ kind: "handoff", key: `dsp:${dispatch.id}`, nodeId: dispatch.nodeId, dispatch });
@@ -161,6 +182,7 @@ export function InboxView({
     return out;
   }, [
     filterTab,
+    visibleStewardProposals,
     visibleArtifactHandoffs,
     visibleChangeSets,
     visibleClaimNodes,
@@ -343,6 +365,7 @@ export function InboxView({
   const graphTotalCount = summary.pendingGraphChangeSets.length + summary.pendingClaimNodes.length;
   const tabs: Array<{ id: InboxFilter; label: string; count: number }> = [
     { id: "all", label: t("全部", "All"), count: summary.inboxCount },
+    { id: "steward", label: t("助手提醒", "Assistant"), count: summary.pendingCoordinatorProposals.length },
     { id: "handoffs", label: t("文档交接", "Handoffs"), count: artifactHandoffDispatches.length },
     { id: "graph", label: t("建图与认领", "AI Drafts & Claims"), count: graphTotalCount },
     { id: "requests", label: t("发给我的请求", "Requests"), count: incomingRequests.length },
@@ -351,6 +374,7 @@ export function InboxView({
   ];
 
   const visibleTotal =
+    (filterTab === "all" || filterTab === "steward" ? visibleStewardProposals.length : 0) +
     (filterTab === "all" || filterTab === "handoffs" ? visibleArtifactHandoffs.length : 0) +
     (filterTab === "all" || filterTab === "graph"
       ? visibleChangeSets.length + visibleClaimNodes.length
@@ -427,6 +451,46 @@ export function InboxView({
           </div>
         ) : (
           <div className="space-y-6">
+            {/* -1. Rossy Steward Coordinator Proposals (Consent-First) */}
+            {(filterTab === "all" || filterTab === "steward") &&
+              visibleStewardProposals.length > 0 && (
+                <section className="space-y-2.5" data-testid="inbox-steward-proposals">
+                  <h2 className="text-section font-semibold text-ink">
+                    {t(
+                      `协作助手提醒（${visibleStewardProposals.length}）`,
+                      `Collab Assistant Reminders (${visibleStewardProposals.length})`,
+                    )}
+                  </h2>
+                  <div className="space-y-2.5">
+                    {visibleStewardProposals.map((proposal) => {
+                      const unread = !isItemRead(`cprop:${proposal.id}`, proposal.updatedAt);
+                      const isFocused = focusedKey === `cprop:${proposal.id}`;
+                      return (
+                        <div
+                          key={proposal.id}
+                          onClick={() => {
+                            const idx = flatItems.findIndex((x) => x.key === `cprop:${proposal.id}`);
+                            if (idx >= 0) setFocusedIndex(idx);
+                          }}
+                        >
+                          <CoordinatorProposalCard
+                            proposal={proposal}
+                            snapshot={snapshot}
+                            currentMemberId={currentMemberId}
+                            isFocused={isFocused}
+                            unread={unread}
+                            onSelectNode={onSelectNode}
+                            onMarkRead={() => onMarkItemRead(`cprop:${proposal.id}`, proposal.updatedAt)}
+                            onRefresh={onRefresh}
+                            onToast={onToast}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
             {/* 0. Incoming Document Handoffs awaiting consent / queued for Agent */}
             {(filterTab === "all" || filterTab === "handoffs") &&
               visibleArtifactHandoffs.length > 0 && (

@@ -179,6 +179,7 @@ export class HandoffService {
     role?: ArtifactRole;
     logicalKey?: string;
     summary?: string;
+    contractHighlights?: string[];
     handoffToMemberIds?: string[];
     uploadedByMemberId: string;
     uploadedByAgentId?: string;
@@ -189,6 +190,15 @@ export class HandoffService {
     const artifactId = `art_${randomUUID().slice(0, 10)}`;
     const role: ArtifactRole = input.role ?? "handoff";
     const summaryClean = input.summary?.trim() ? input.summary.trim().slice(0, 500) : undefined;
+    const contractHighlightsClean = Array.isArray(input.contractHighlights)
+      ? Array.from(
+          new Set(
+            input.contractHighlights
+              .map((c) => String(c ?? "").trim().slice(0, 240))
+              .filter(Boolean),
+          ),
+        ).slice(0, 12)
+      : [];
     const projectForWs = this.store.getProject(node.projectId);
     const wsId = projectForWs?.workspaceId ?? "ws_default";
     const wsMemberIds = new Set(this.store.listMembersForWorkspace(wsId).map((m) => m.id));
@@ -241,6 +251,7 @@ export class HandoffService {
         logicalKey,
         version: nextVersion,
         ...(summaryClean ? { summary: summaryClean } : {}),
+        ...(contractHighlightsClean.length > 0 ? { contractHighlights: contractHighlightsClean } : {}),
         ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
         uploadedByMemberId: input.uploadedByMemberId,
         ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
@@ -344,6 +355,7 @@ export class HandoffService {
       logicalKey,
       version: nextVersion,
       ...(derivedSummary ? { summary: derivedSummary } : {}),
+      ...(contractHighlightsClean.length > 0 ? { contractHighlights: contractHighlightsClean } : {}),
       ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
       uploadedByMemberId: input.uploadedByMemberId,
       ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
@@ -1042,6 +1054,11 @@ export class HandoffService {
       }
     }
 
+    const coordinationTickets = this.host.coordinator.listPendingTicketsForMemberHook(
+      auth,
+      opts.projectId,
+    );
+
     return {
       memberId: auth.memberId,
       agentId: agent?.id ?? auth.agentId ?? null,
@@ -1050,6 +1067,7 @@ export class HandoffService {
       awaitingConsentItems,
       steeringDirectives,
       matchedLore: matchedLore.slice(0, 6),
+      ...(coordinationTickets.length > 0 ? { coordinationTickets } : {}),
     };
   }
 

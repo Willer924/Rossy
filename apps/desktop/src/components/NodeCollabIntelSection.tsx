@@ -16,11 +16,13 @@ import { useI18n } from "../i18n";
 import type {
   AgentSession,
   AgentSessionState,
+  CoordinatorProposal,
   EnrichedWorkNode,
   FileLease,
   ProjectSnapshot,
   SteeringDirective,
 } from "../types";
+import { CoordinatorProposalCard } from "./shared/CoordinatorProposalCard";
 
 const SESSION_STATE_META: Record<
   AgentSessionState,
@@ -116,6 +118,14 @@ export function NodeCollabIntelSection({
   const otherLeases = useMemo<FileLease[]>(
     () => (snapshot.fileLeases ?? []).filter((l) => l.nodeId !== node.id),
     [snapshot.fileLeases, node.id],
+  );
+
+  const nodeCoordinatorProposals = useMemo<CoordinatorProposal[]>(
+    () =>
+      (snapshot.coordinatorProposals ?? []).filter(
+        (p) => p.status === "pending" && p.relatedNodeIds.includes(node.id),
+      ),
+    [snapshot.coordinatorProposals, node.id],
   );
 
   async function handleSendSteering() {
@@ -218,6 +228,23 @@ export function NodeCollabIntelSection({
 
   return (
     <div className="space-y-3">
+      {/* Pending Built-in Coordinator (Steward) Proposals for this Node */}
+      {nodeCoordinatorProposals.length > 0 && (
+        <div className="space-y-2">
+          {nodeCoordinatorProposals.map((proposal) => (
+            <CoordinatorProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              snapshot={snapshot}
+              currentMemberId={currentMemberId}
+              compact
+              onRefresh={onRefresh}
+              onToast={onToast}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Live Agent Sessions & Mid-Flight Steering */}
       <div className="rounded-card border border-rule bg-surface p-3">
         <div className="flex items-center justify-between gap-2">

@@ -4,7 +4,9 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hashAgentToken } from "./auth.ts";
 import {
+  ALL_COORDINATOR_SCENARIOS,
   DEFAULT_AGENT_SCOPES,
+  DEFAULT_COORDINATOR_QUIET_HOURS,
   type AgentDispatchItem,
   type AgentDispatchStatus,
   type AgentDispatchTargetKind,
@@ -21,6 +23,28 @@ import {
   type AutonomyLevel,
   type ChatBotEventType,
   type ChatBotPlatform,
+  type CoordinationAssessment,
+  type CoordinationTicket,
+  type CoordinationTicketStatus,
+  type CoordinatorCompatMode,
+  type CoordinatorEvidenceItem,
+  type CoordinatorFallbackPolicy,
+  type CoordinatorJob,
+  type CoordinatorJobStatus,
+  type CoordinatorMode,
+  type CoordinatorProposal,
+  type CoordinatorProposalActionPayload,
+  type CoordinatorProposalEnrichment,
+  type CoordinatorProposalKind,
+  type CoordinatorProposalStatus,
+  type CoordinatorQuietHours,
+  type CoordinatorRun,
+  type CoordinatorRunOutcome,
+  type CoordinatorRunStep,
+  type CoordinatorScenario,
+  type CoordinatorSeverity,
+  type CoordinatorSourceTier,
+  type CoordinatorVisibilityScope,
   type EdgeOriginRecord,
   type EdgeOriginType,
   type FileLease,
@@ -206,6 +230,27 @@ export interface StoredTriageSchedule {
   projectId: string;
   dueAt: string;
   createdAt: string;
+}
+
+export interface StoredCoordinatorSettings {
+  projectId: string;
+  workspaceId: string;
+  enabled: boolean;
+  mode: CoordinatorMode;
+  fallbackPolicy: CoordinatorFallbackPolicy;
+  federatedTimeoutSeconds: number;
+  llmProvider: string;
+  apiBaseUrl: string;
+  model: string;
+  compatMode: CoordinatorCompatMode;
+  encryptedApiKey: string;
+  apiKeyHint: string;
+  enabledScenarios: CoordinatorScenario[];
+  dailyTokenLimit: number;
+  maxProactiveCardsPerDay: number;
+  quietHours: CoordinatorQuietHours;
+  updatedByMemberId: string;
+  updatedAt: string;
 }
 
 export interface WebhookDeliveryLog {
@@ -798,6 +843,131 @@ export class RossyStore {
         ON steering_directives (project_id, node_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_steering_target_status
         ON steering_directives (target_member_id, status, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS coordinator_settings (
+        project_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        mode TEXT NOT NULL DEFAULT 'federated_agents',
+        fallback_policy TEXT NOT NULL DEFAULT 'cloud_then_rules',
+        federated_timeout_seconds INTEGER NOT NULL DEFAULT 120,
+        llm_provider TEXT NOT NULL DEFAULT 'openai_compat',
+        api_base_url TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        compat_mode TEXT NOT NULL DEFAULT 'auto',
+        encrypted_api_key TEXT NOT NULL DEFAULT '',
+        api_key_hint TEXT NOT NULL DEFAULT '',
+        enabled_scenarios_json TEXT NOT NULL DEFAULT '["handoff_drift","plan_alignment","blocker_cascade"]',
+        daily_token_limit INTEGER NOT NULL DEFAULT 100000,
+        max_proactive_cards_per_day INTEGER NOT NULL DEFAULT 5,
+        quiet_hours_json TEXT NOT NULL DEFAULT '{"enabled":false,"start":"22:00","end":"09:00","timezone":"Asia/Shanghai"}',
+        updated_by_member_id TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS coordinator_jobs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        scenario TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        trigger_event TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        run_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_coordinator_jobs_pending
+        ON coordinator_jobs (status, run_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_coordinator_jobs_dedupe
+        ON coordinator_jobs (project_id, dedupe_key, status);
+
+      CREATE TABLE IF NOT EXISTS coordinator_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        job_id TEXT,
+        scenario TEXT NOT NULL,
+        trigger_summary TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        outcome_reason TEXT NOT NULL DEFAULT '',
+        steps_json TEXT NOT NULL DEFAULT '[]',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        proposal_ids_json TEXT NOT NULL DEFAULT '[]',
+        visibility_scope_json TEXT NOT NULL DEFAULT '{"groupVisibility":"project","groupIds":[]}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_coordinator_runs_project_created
+        ON coordinator_runs (project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_coordinator_runs_workspace_created
+        ON coordinator_runs (workspace_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS coordinator_proposals (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        scenario TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'warn',
+        title TEXT NOT NULL,
+        rationale TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 0.85,
+        engine TEXT NOT NULL,
+        target_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        related_node_ids_json TEXT NOT NULL DEFAULT '[]',
+        group_visibility TEXT NOT NULL DEFAULT 'project',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        action_payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        resolved_by_member_id TEXT,
+        resolved_action_note TEXT,
+        created_entity_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_coordinator_proposals_project_status
+        ON coordinator_proposals (project_id, status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS coordination_tickets (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        scenario TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        trigger_summary TEXT NOT NULL,
+        involved_node_ids_json TEXT NOT NULL DEFAULT '[]',
+        requested_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        group_visibility TEXT NOT NULL DEFAULT 'project',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        chain_dossier_text TEXT NOT NULL DEFAULT '',
+        context_payload_json TEXT NOT NULL DEFAULT '{}',
+        assessments_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'open',
+        proposal_id TEXT,
+        run_id TEXT,
+        deadline_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_coordination_tickets_status_deadline
+        ON coordination_tickets (status, deadline_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_coordination_tickets_project_status
+        ON coordination_tickets (project_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_coordination_tickets_dedupe
+        ON coordination_tickets (project_id, dedupe_key, status);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -857,6 +1027,15 @@ export class RossyStore {
     this.ensureColumn("agents", "token_issued_at", "TEXT");
     this.ensureColumn("agents", "token_hash", "TEXT");
     this.ensureColumn("webhook_deliveries", "project_id", "TEXT");
+    this.ensureColumn("agent_sessions", "contract_highlights_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("agent_sessions", "upstream_assumptions_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("agent_sessions", "blocker_reason", "TEXT");
+    this.ensureColumn("coordinator_settings", "fallback_policy", "TEXT NOT NULL DEFAULT 'cloud_then_rules'");
+    this.ensureColumn("coordinator_settings", "federated_timeout_seconds", "INTEGER NOT NULL DEFAULT 120");
+    this.ensureColumn("coordinator_proposals", "source_tier", "TEXT");
+    this.ensureColumn("coordinator_proposals", "ticket_id", "TEXT");
+    this.ensureColumn("coordinator_proposals", "needs_local_verification", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("coordinator_proposals", "enriched_by_agents_json", "TEXT NOT NULL DEFAULT '[]'");
 
     // Zero-downtime security migration: hash any legacy plaintext agent tokens & scrub plaintext column.
     const legacyAgents = this.db
@@ -3664,6 +3843,11 @@ export class RossyStore {
       this.db.prepare("DELETE FROM project_lore WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM agent_sessions WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM steering_directives WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM coordinator_proposals WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM coordinator_runs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM coordinator_jobs WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM coordination_tickets WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM coordinator_settings WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM work_nodes WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(projectId);
 
@@ -3992,6 +4176,13 @@ export class RossyStore {
       currentStep: String(r.current_step ?? ""),
       ...(r.plan_summary ? { planSummary: String(r.plan_summary) } : {}),
       plannedFiles: this.parseJson<string[]>(r.planned_files_json, []),
+      ...(this.parseJson<string[]>(r.contract_highlights_json, []).length > 0
+        ? { contractHighlights: this.parseJson<string[]>(r.contract_highlights_json, []) }
+        : {}),
+      ...(this.parseJson<string[]>(r.upstream_assumptions_json, []).length > 0
+        ? { upstreamAssumptions: this.parseJson<string[]>(r.upstream_assumptions_json, []) }
+        : {}),
+      ...(r.blocker_reason ? { blockerReason: String(r.blocker_reason) } : {}),
       planStatus: String(r.plan_status || "none") as AgentPlanReviewStatus,
       ...(r.plan_review_note ? { planReviewNote: String(r.plan_review_note) } : {}),
       startedAt: String(r.started_at),
@@ -4005,9 +4196,11 @@ export class RossyStore {
       .prepare(
         `INSERT INTO agent_sessions (
            id, workspace_id, project_id, node_id, member_id, agent_id,
-           state, current_step, plan_summary, planned_files_json, plan_status, plan_review_note,
+           state, current_step, plan_summary, planned_files_json,
+           contract_highlights_json, upstream_assumptions_json, blocker_reason,
+           plan_status, plan_review_note,
            started_at, last_heartbeat_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(node_id, agent_id) DO UPDATE SET
            state = excluded.state,
            current_step = excluded.current_step,
@@ -4016,6 +4209,15 @@ export class RossyStore {
              WHEN excluded.planned_files_json <> '[]' THEN excluded.planned_files_json
              ELSE agent_sessions.planned_files_json
            END,
+           contract_highlights_json = CASE
+             WHEN excluded.contract_highlights_json <> '[]' THEN excluded.contract_highlights_json
+             ELSE agent_sessions.contract_highlights_json
+           END,
+           upstream_assumptions_json = CASE
+             WHEN excluded.upstream_assumptions_json <> '[]' THEN excluded.upstream_assumptions_json
+             ELSE agent_sessions.upstream_assumptions_json
+           END,
+           blocker_reason = COALESCE(excluded.blocker_reason, agent_sessions.blocker_reason),
            plan_status = CASE
              WHEN excluded.plan_status <> 'none' THEN excluded.plan_status
              ELSE agent_sessions.plan_status
@@ -4035,6 +4237,9 @@ export class RossyStore {
         session.currentStep,
         session.planSummary ?? null,
         JSON.stringify(session.plannedFiles),
+        JSON.stringify(session.contractHighlights ?? []),
+        JSON.stringify(session.upstreamAssumptions ?? []),
+        session.blockerReason ?? null,
         session.planStatus,
         session.planReviewNote ?? null,
         session.startedAt,
@@ -4287,5 +4492,763 @@ export class RossyStore {
       target: String(r.target),
       status: String(r.status),
     }));
+  }
+
+  // ---- Built-in Coordinator Agent (Rossy Steward) Persistence ----
+
+  private mapCoordinatorSettingsRow(r: Record<string, unknown>): StoredCoordinatorSettings {
+    const rawScenarios = this.parseJson<string[]>(r.enabled_scenarios_json, ALL_COORDINATOR_SCENARIOS);
+    const validScenarios = rawScenarios.filter((s): s is CoordinatorScenario =>
+      ALL_COORDINATOR_SCENARIOS.includes(s as CoordinatorScenario),
+    );
+    const rawQuiet = this.parseJson<Partial<CoordinatorQuietHours>>(r.quiet_hours_json, {});
+    return {
+      projectId: String(r.project_id),
+      workspaceId: String(r.workspace_id),
+      enabled: Number(r.enabled ?? 1) === 1,
+      mode:
+        r.mode === "federated_agents" ||
+        r.mode === "byok_llm" ||
+        r.mode === "trial_llm" ||
+        r.mode === "rules_only"
+          ? r.mode
+          : "federated_agents",
+      fallbackPolicy:
+        r.fallback_policy === "rules_only" ? "rules_only" : "cloud_then_rules",
+      federatedTimeoutSeconds: Math.max(
+        5,
+        Math.min(900, Math.round(Number(r.federated_timeout_seconds ?? 120) || 120)),
+      ),
+      llmProvider: String(r.llm_provider || "openai_compat"),
+      apiBaseUrl: String(r.api_base_url || ""),
+      model: String(r.model || ""),
+      compatMode:
+        r.compat_mode === "tool_calls" || r.compat_mode === "json_react"
+          ? r.compat_mode
+          : "auto",
+      encryptedApiKey: String(r.encrypted_api_key || ""),
+      apiKeyHint: String(r.api_key_hint || ""),
+      enabledScenarios: validScenarios.length > 0 ? validScenarios : [...ALL_COORDINATOR_SCENARIOS],
+      dailyTokenLimit: Math.max(1000, Number(r.daily_token_limit ?? 100_000)),
+      maxProactiveCardsPerDay: Math.max(1, Number(r.max_proactive_cards_per_day ?? 5)),
+      quietHours: {
+        enabled: Boolean(rawQuiet.enabled ?? DEFAULT_COORDINATOR_QUIET_HOURS.enabled),
+        start: String(rawQuiet.start || DEFAULT_COORDINATOR_QUIET_HOURS.start),
+        end: String(rawQuiet.end || DEFAULT_COORDINATOR_QUIET_HOURS.end),
+        timezone: String(rawQuiet.timezone || DEFAULT_COORDINATOR_QUIET_HOURS.timezone),
+      },
+      updatedByMemberId: String(r.updated_by_member_id || ""),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  getCoordinatorSettings(projectId: string): StoredCoordinatorSettings | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM coordinator_settings WHERE project_id = ?")
+      .get(projectId) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinatorSettingsRow(row) : undefined;
+  }
+
+  upsertCoordinatorSettings(settings: StoredCoordinatorSettings): void {
+    this.db
+      .prepare(
+        `INSERT INTO coordinator_settings (
+           project_id, workspace_id, enabled, mode, fallback_policy, federated_timeout_seconds,
+           llm_provider, api_base_url, model,
+           compat_mode, encrypted_api_key, api_key_hint, enabled_scenarios_json,
+           daily_token_limit, max_proactive_cards_per_day, quiet_hours_json,
+           updated_by_member_id, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           workspace_id = excluded.workspace_id,
+           enabled = excluded.enabled,
+           mode = excluded.mode,
+           fallback_policy = excluded.fallback_policy,
+           federated_timeout_seconds = excluded.federated_timeout_seconds,
+           llm_provider = excluded.llm_provider,
+           api_base_url = excluded.api_base_url,
+           model = excluded.model,
+           compat_mode = excluded.compat_mode,
+           encrypted_api_key = excluded.encrypted_api_key,
+           api_key_hint = excluded.api_key_hint,
+           enabled_scenarios_json = excluded.enabled_scenarios_json,
+           daily_token_limit = excluded.daily_token_limit,
+           max_proactive_cards_per_day = excluded.max_proactive_cards_per_day,
+           quiet_hours_json = excluded.quiet_hours_json,
+           updated_by_member_id = excluded.updated_by_member_id,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        settings.projectId,
+        settings.workspaceId,
+        settings.enabled ? 1 : 0,
+        settings.mode,
+        settings.fallbackPolicy,
+        settings.federatedTimeoutSeconds,
+        settings.llmProvider,
+        settings.apiBaseUrl,
+        settings.model,
+        settings.compatMode,
+        settings.encryptedApiKey,
+        settings.apiKeyHint,
+        JSON.stringify(settings.enabledScenarios),
+        settings.dailyTokenLimit,
+        settings.maxProactiveCardsPerDay,
+        JSON.stringify(settings.quietHours),
+        settings.updatedByMemberId,
+        settings.updatedAt,
+      );
+  }
+
+  private mapCoordinatorJobRow(r: Record<string, unknown>): CoordinatorJob {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      scenario: String(r.scenario) as CoordinatorScenario,
+      dedupeKey: String(r.dedupe_key),
+      triggerEvent: String(r.trigger_event),
+      payload: this.parseJson<Record<string, unknown>>(r.payload_json, {}),
+      runAt: String(r.run_at),
+      status: String(r.status) as CoordinatorJobStatus,
+      attempts: Number(r.attempts ?? 0),
+      ...(r.last_error ? { lastError: String(r.last_error) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  findPendingCoordinatorJobByDedupeKey(
+    projectId: string,
+    dedupeKey: string,
+  ): CoordinatorJob | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM coordinator_jobs
+         WHERE project_id = ? AND dedupe_key = ? AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(projectId, dedupeKey) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinatorJobRow(row) : undefined;
+  }
+
+  upsertCoordinatorJob(job: CoordinatorJob): void {
+    this.nonDomainWriteCount += 1;
+    this.db
+      .prepare(
+        `INSERT INTO coordinator_jobs (
+           id, workspace_id, project_id, scenario, dedupe_key, trigger_event,
+           payload_json, run_at, status, attempts, last_error, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           trigger_event = excluded.trigger_event,
+           payload_json = excluded.payload_json,
+           run_at = excluded.run_at,
+           status = excluded.status,
+           attempts = excluded.attempts,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        job.id,
+        job.workspaceId,
+        job.projectId,
+        job.scenario,
+        job.dedupeKey,
+        job.triggerEvent,
+        JSON.stringify(job.payload),
+        job.runAt,
+        job.status,
+        job.attempts,
+        job.lastError ?? null,
+        job.createdAt,
+        job.updatedAt,
+      );
+  }
+
+  getCoordinatorJob(id: string): CoordinatorJob | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM coordinator_jobs WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinatorJobRow(row) : undefined;
+  }
+
+  listPendingCoordinatorJobs(limit = 200): CoordinatorJob[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM coordinator_jobs
+         WHERE status IN ('pending', 'running')
+         ORDER BY run_at ASC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCoordinatorJobRow(r));
+  }
+
+  updateCoordinatorJobStatus(
+    id: string,
+    status: CoordinatorJobStatus,
+    patch: { attempts?: number; lastError?: string | null; updatedAt?: string } = {},
+  ): void {
+    this.nonDomainWriteCount += 1;
+    const nowIso = patch.updatedAt ?? new Date().toISOString();
+    if (patch.attempts !== undefined) {
+      this.db
+        .prepare(
+          `UPDATE coordinator_jobs
+           SET status = ?, attempts = ?, last_error = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(status, patch.attempts, patch.lastError ?? null, nowIso, id);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE coordinator_jobs
+           SET status = ?, last_error = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(status, patch.lastError ?? null, nowIso, id);
+    }
+  }
+
+  private mapCoordinatorRunRow(r: Record<string, unknown>): CoordinatorRun {
+    const scope = this.parseJson<CoordinatorVisibilityScope>(r.visibility_scope_json, {
+      groupVisibility: "project",
+      groupIds: [],
+    });
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      ...(r.job_id ? { jobId: String(r.job_id) } : {}),
+      scenario: String(r.scenario) as CoordinatorScenario,
+      triggerSummary: String(r.trigger_summary),
+      engine: String(r.engine),
+      outcome: String(r.outcome) as CoordinatorRunOutcome,
+      outcomeReason: String(r.outcome_reason || ""),
+      steps: this.parseJson<CoordinatorRunStep[]>(r.steps_json, []),
+      promptTokens: Number(r.prompt_tokens ?? 0),
+      completionTokens: Number(r.completion_tokens ?? 0),
+      durationMs: Number(r.duration_ms ?? 0),
+      proposalIds: this.parseJson<string[]>(r.proposal_ids_json, []),
+      visibilityScope: {
+        groupVisibility: scope.groupVisibility === "group_only" ? "group_only" : "project",
+        groupIds: Array.isArray(scope.groupIds) ? scope.groupIds.map(String) : [],
+      },
+      createdAt: String(r.created_at),
+    };
+  }
+
+  insertCoordinatorRun(run: CoordinatorRun): void {
+    this.nonDomainWriteCount += 1;
+    this.db
+      .prepare(
+        `INSERT INTO coordinator_runs (
+           id, workspace_id, project_id, job_id, scenario, trigger_summary,
+           engine, outcome, outcome_reason, steps_json, prompt_tokens,
+           completion_tokens, duration_ms, proposal_ids_json, visibility_scope_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        run.id,
+        run.workspaceId,
+        run.projectId,
+        run.jobId ?? null,
+        run.scenario,
+        run.triggerSummary,
+        run.engine,
+        run.outcome,
+        run.outcomeReason,
+        JSON.stringify(run.steps),
+        run.promptTokens,
+        run.completionTokens,
+        run.durationMs,
+        JSON.stringify(run.proposalIds),
+        JSON.stringify(run.visibilityScope),
+        run.createdAt,
+      );
+  }
+
+  getCoordinatorRun(id: string): CoordinatorRun | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM coordinator_runs WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinatorRunRow(row) : undefined;
+  }
+
+  listCoordinatorRuns(
+    projectId: string,
+    options: { limit?: number; sinceIso?: string } = {},
+  ): CoordinatorRun[] {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const rows = options.sinceIso
+      ? (this.db
+          .prepare(
+            `SELECT * FROM coordinator_runs
+             WHERE project_id = ? AND created_at >= ?
+             ORDER BY created_at DESC LIMIT ?`,
+          )
+          .all(projectId, options.sinceIso, limit) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            `SELECT * FROM coordinator_runs
+             WHERE project_id = ?
+             ORDER BY created_at DESC LIMIT ?`,
+          )
+          .all(projectId, limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapCoordinatorRunRow(r));
+  }
+
+  sumCoordinatorTokensSince(projectId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total
+         FROM coordinator_runs
+         WHERE project_id = ? AND created_at >= ?`,
+      )
+      .get(projectId, sinceIso) as { total: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  sumWorkspaceTrialTokensSince(workspaceId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total
+         FROM coordinator_runs
+         WHERE workspace_id = ? AND created_at >= ? AND engine LIKE 'trial:%'`,
+      )
+      .get(workspaceId, sinceIso) as { total: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  private mapCoordinatorProposalRow(r: Record<string, unknown>): CoordinatorProposal {
+    const rawTier = String(r.source_tier || "");
+    const sourceTier: CoordinatorSourceTier | undefined =
+      rawTier === "federated_agents" ||
+      rawTier === "federated_partial" ||
+      rawTier === "cloud_llm" ||
+      rawTier === "trial_llm" ||
+      rawTier === "rules"
+        ? rawTier
+        : undefined;
+    const enriched = this.parseJson<CoordinatorProposalEnrichment[]>(
+      r.enriched_by_agents_json,
+      [],
+    );
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      runId: String(r.run_id),
+      scenario: String(r.scenario) as CoordinatorScenario,
+      kind: String(r.kind) as CoordinatorProposalKind,
+      severity:
+        r.severity === "info" || r.severity === "urgent" ? r.severity : "warn",
+      title: String(r.title),
+      rationale: String(r.rationale),
+      confidence: Number(r.confidence ?? 0.85),
+      engine: String(r.engine),
+      ...(sourceTier ? { sourceTier } : {}),
+      ...(r.ticket_id ? { ticketId: String(r.ticket_id) } : {}),
+      ...(Number(r.needs_local_verification ?? 0) === 1
+        ? { needsLocalVerification: true }
+        : {}),
+      ...(enriched.length > 0 ? { enrichedByAgents: enriched } : {}),
+      targetMemberIds: this.parseJson<string[]>(r.target_member_ids_json, []),
+      relatedNodeIds: this.parseJson<string[]>(r.related_node_ids_json, []),
+      groupVisibility: r.group_visibility === "group_only" ? "group_only" : "project",
+      groupIds: this.parseJson<string[]>(r.group_ids_json, []),
+      evidence: this.parseJson<CoordinatorEvidenceItem[]>(r.evidence_json, []),
+      actionPayload: this.parseJson<CoordinatorProposalActionPayload>(r.action_payload_json, {}),
+      status: String(r.status) as CoordinatorProposalStatus,
+      ...(r.resolved_by_member_id ? { resolvedByMemberId: String(r.resolved_by_member_id) } : {}),
+      ...(r.resolved_action_note ? { resolvedActionNote: String(r.resolved_action_note) } : {}),
+      createdEntityIds: this.parseJson<string[]>(r.created_entity_ids_json, []),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      expiresAt: String(r.expires_at),
+    };
+  }
+
+  insertCoordinatorProposal(proposal: CoordinatorProposal): void {
+    this.db
+      .prepare(
+        `INSERT INTO coordinator_proposals (
+           id, workspace_id, project_id, run_id, scenario, kind, severity,
+           title, rationale, confidence, engine, source_tier, ticket_id,
+           needs_local_verification, enriched_by_agents_json,
+           target_member_ids_json,
+           related_node_ids_json, group_visibility, group_ids_json,
+           evidence_json, action_payload_json, status, resolved_by_member_id,
+           resolved_action_note, created_entity_ids_json, created_at, updated_at, expires_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        proposal.id,
+        proposal.workspaceId,
+        proposal.projectId,
+        proposal.runId,
+        proposal.scenario,
+        proposal.kind,
+        proposal.severity,
+        proposal.title,
+        proposal.rationale,
+        proposal.confidence,
+        proposal.engine,
+        proposal.sourceTier ?? null,
+        proposal.ticketId ?? null,
+        proposal.needsLocalVerification ? 1 : 0,
+        JSON.stringify(proposal.enrichedByAgents ?? []),
+        JSON.stringify(proposal.targetMemberIds),
+        JSON.stringify(proposal.relatedNodeIds),
+        proposal.groupVisibility,
+        JSON.stringify(proposal.groupIds),
+        JSON.stringify(proposal.evidence),
+        JSON.stringify(proposal.actionPayload),
+        proposal.status,
+        proposal.resolvedByMemberId ?? null,
+        proposal.resolvedActionNote ?? null,
+        JSON.stringify(proposal.createdEntityIds),
+        proposal.createdAt,
+        proposal.updatedAt,
+        proposal.expiresAt,
+      );
+  }
+
+  updateCoordinatorProposalEnrichment(
+    id: string,
+    patch: {
+      severity?: CoordinatorSeverity;
+      title?: string;
+      rationale?: string;
+      confidence?: number;
+      engine?: string;
+      sourceTier?: CoordinatorSourceTier;
+      ticketId?: string;
+      needsLocalVerification?: boolean;
+      enrichedByAgents?: CoordinatorProposalEnrichment[];
+      evidence?: CoordinatorEvidenceItem[];
+      actionPayload?: CoordinatorProposalActionPayload;
+      targetMemberIds?: string[];
+      relatedNodeIds?: string[];
+      updatedAt?: string;
+    },
+  ): CoordinatorProposal | undefined {
+    const existing = this.getCoordinatorProposal(id);
+    if (!existing) return undefined;
+    const nowIso = patch.updatedAt ?? new Date().toISOString();
+    const next: CoordinatorProposal = {
+      ...existing,
+      ...(patch.severity ? { severity: patch.severity } : {}),
+      ...(patch.title ? { title: patch.title } : {}),
+      ...(patch.rationale ? { rationale: patch.rationale } : {}),
+      ...(typeof patch.confidence === "number" ? { confidence: patch.confidence } : {}),
+      ...(patch.engine ? { engine: patch.engine } : {}),
+      ...(patch.sourceTier ? { sourceTier: patch.sourceTier } : {}),
+      ...(patch.ticketId ? { ticketId: patch.ticketId } : {}),
+      ...(patch.needsLocalVerification !== undefined
+        ? { needsLocalVerification: patch.needsLocalVerification }
+        : {}),
+      ...(patch.enrichedByAgents ? { enrichedByAgents: patch.enrichedByAgents } : {}),
+      ...(patch.evidence ? { evidence: patch.evidence } : {}),
+      ...(patch.actionPayload ? { actionPayload: patch.actionPayload } : {}),
+      ...(patch.targetMemberIds ? { targetMemberIds: patch.targetMemberIds } : {}),
+      ...(patch.relatedNodeIds ? { relatedNodeIds: patch.relatedNodeIds } : {}),
+      updatedAt: nowIso,
+    };
+    this.db
+      .prepare(
+        `UPDATE coordinator_proposals
+         SET severity = ?,
+             title = ?,
+             rationale = ?,
+             confidence = ?,
+             engine = ?,
+             source_tier = ?,
+             ticket_id = ?,
+             needs_local_verification = ?,
+             enriched_by_agents_json = ?,
+             target_member_ids_json = ?,
+             related_node_ids_json = ?,
+             evidence_json = ?,
+             action_payload_json = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        next.severity,
+        next.title,
+        next.rationale,
+        next.confidence,
+        next.engine,
+        next.sourceTier ?? null,
+        next.ticketId ?? null,
+        next.needsLocalVerification ? 1 : 0,
+        JSON.stringify(next.enrichedByAgents ?? []),
+        JSON.stringify(next.targetMemberIds),
+        JSON.stringify(next.relatedNodeIds),
+        JSON.stringify(next.evidence),
+        JSON.stringify(next.actionPayload),
+        nowIso,
+        id,
+      );
+    return this.getCoordinatorProposal(id);
+  }
+
+  getCoordinatorProposal(id: string): CoordinatorProposal | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM coordinator_proposals WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinatorProposalRow(row) : undefined;
+  }
+
+  listCoordinatorProposals(
+    projectId: string,
+    options: {
+      statuses?: CoordinatorProposalStatus[];
+      sinceIso?: string;
+      limit?: number;
+    } = {},
+  ): CoordinatorProposal[] {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 80));
+    const clauses = ["project_id = ?"];
+    const params: Array<string | number> = [projectId];
+    if (options.statuses && options.statuses.length > 0) {
+      clauses.push(`status IN (${options.statuses.map(() => "?").join(", ")})`);
+      params.push(...options.statuses);
+    }
+    if (options.sinceIso) {
+      clauses.push("created_at >= ?");
+      params.push(options.sinceIso);
+    }
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM coordinator_proposals
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCoordinatorProposalRow(r));
+  }
+
+  updateCoordinatorProposalResolution(
+    id: string,
+    patch: {
+      status: CoordinatorProposalStatus;
+      resolvedByMemberId: string;
+      resolvedActionNote?: string;
+      createdEntityIds?: string[];
+      updatedAt?: string;
+    },
+  ): void {
+    const nowIso = patch.updatedAt ?? new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE coordinator_proposals
+         SET status = ?,
+             resolved_by_member_id = ?,
+             resolved_action_note = ?,
+             created_entity_ids_json = COALESCE(?, created_entity_ids_json),
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status,
+        patch.resolvedByMemberId,
+        patch.resolvedActionNote ?? null,
+        patch.createdEntityIds ? JSON.stringify(patch.createdEntityIds) : null,
+        nowIso,
+        id,
+      );
+  }
+
+  countCoordinatorProposalsSince(projectId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM coordinator_proposals
+         WHERE project_id = ? AND created_at >= ?`,
+      )
+      .get(projectId, sinceIso) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  expireStaleCoordinatorProposals(nowIso: string): number {
+    const res = this.db
+      .prepare(
+        `UPDATE coordinator_proposals
+         SET status = 'expired', updated_at = ?
+         WHERE status = 'pending' AND expires_at <= ?`,
+      )
+      .run(nowIso, nowIso);
+    return Number(res.changes ?? 0);
+  }
+
+  // ---- Federated User-Agent Coordination Tickets ----
+
+  private mapCoordinationTicketRow(r: Record<string, unknown>): CoordinationTicket {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      scenario: String(r.scenario) as CoordinatorScenario,
+      dedupeKey: String(r.dedupe_key),
+      triggerSummary: String(r.trigger_summary),
+      involvedNodeIds: this.parseJson<string[]>(r.involved_node_ids_json, []),
+      requestedMemberIds: this.parseJson<string[]>(r.requested_member_ids_json, []),
+      groupVisibility: r.group_visibility === "group_only" ? "group_only" : "project",
+      groupIds: this.parseJson<string[]>(r.group_ids_json, []),
+      chainDossierText: String(r.chain_dossier_text || ""),
+      contextPayload: this.parseJson<Record<string, unknown>>(r.context_payload_json, {}),
+      assessments: this.parseJson<CoordinationAssessment[]>(r.assessments_json, []),
+      status: String(r.status || "open") as CoordinationTicketStatus,
+      ...(r.proposal_id ? { proposalId: String(r.proposal_id) } : {}),
+      ...(r.run_id ? { runId: String(r.run_id) } : {}),
+      deadlineAt: String(r.deadline_at),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  upsertCoordinationTicket(ticket: CoordinationTicket): void {
+    this.nonDomainWriteCount += 1;
+    this.db
+      .prepare(
+        `INSERT INTO coordination_tickets (
+           id, workspace_id, project_id, scenario, dedupe_key, trigger_summary,
+           involved_node_ids_json, requested_member_ids_json,
+           group_visibility, group_ids_json, chain_dossier_text, context_payload_json,
+           assessments_json, status, proposal_id, run_id, deadline_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           trigger_summary = excluded.trigger_summary,
+           involved_node_ids_json = excluded.involved_node_ids_json,
+           requested_member_ids_json = excluded.requested_member_ids_json,
+           group_visibility = excluded.group_visibility,
+           group_ids_json = excluded.group_ids_json,
+           chain_dossier_text = excluded.chain_dossier_text,
+           context_payload_json = excluded.context_payload_json,
+           assessments_json = excluded.assessments_json,
+           status = excluded.status,
+           proposal_id = excluded.proposal_id,
+           run_id = excluded.run_id,
+           deadline_at = excluded.deadline_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        ticket.id,
+        ticket.workspaceId,
+        ticket.projectId,
+        ticket.scenario,
+        ticket.dedupeKey,
+        ticket.triggerSummary,
+        JSON.stringify(ticket.involvedNodeIds),
+        JSON.stringify(ticket.requestedMemberIds),
+        ticket.groupVisibility,
+        JSON.stringify(ticket.groupIds),
+        ticket.chainDossierText,
+        JSON.stringify(ticket.contextPayload),
+        JSON.stringify(ticket.assessments),
+        ticket.status,
+        ticket.proposalId ?? null,
+        ticket.runId ?? null,
+        ticket.deadlineAt,
+        ticket.createdAt,
+        ticket.updatedAt,
+      );
+  }
+
+  getCoordinationTicket(id: string): CoordinationTicket | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM coordination_tickets WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinationTicketRow(row) : undefined;
+  }
+
+  findOpenCoordinationTicketByDedupeKey(
+    projectId: string,
+    dedupeKey: string,
+  ): CoordinationTicket | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM coordination_tickets
+         WHERE project_id = ? AND dedupe_key = ? AND status = 'open'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(projectId, dedupeKey) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinationTicketRow(row) : undefined;
+  }
+
+  findCoordinationTicketByProposalId(proposalId: string): CoordinationTicket | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM coordination_tickets
+         WHERE proposal_id = ?
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(proposalId) as Record<string, unknown> | undefined;
+    return row ? this.mapCoordinationTicketRow(row) : undefined;
+  }
+
+  listCoordinationTicketsForProject(
+    projectId: string,
+    options: { statuses?: CoordinationTicketStatus[]; limit?: number } = {},
+  ): CoordinationTicket[] {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const clauses = ["project_id = ?"];
+    const params: Array<string | number> = [projectId];
+    if (options.statuses && options.statuses.length > 0) {
+      clauses.push(`status IN (${options.statuses.map(() => "?").join(", ")})`);
+      params.push(...options.statuses);
+    }
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM coordination_tickets
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCoordinationTicketRow(r));
+  }
+
+  listOpenCoordinationTicketsForRecovery(limit = 200): CoordinationTicket[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM coordination_tickets
+         WHERE status = 'open'
+         ORDER BY deadline_at ASC LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCoordinationTicketRow(r));
+  }
+
+  listOpenCoordinationTicketsForMember(
+    memberId: string,
+    options: { projectId?: string; limit?: number } = {},
+  ): CoordinationTicket[] {
+    const limit = Math.max(1, Math.min(50, options.limit ?? 20));
+    const clauses = ["status = 'open'"];
+    const params: Array<string | number> = [];
+    if (options.projectId) {
+      clauses.push("project_id = ?");
+      params.push(options.projectId);
+    }
+    params.push(limit * 4);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM coordination_tickets
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY deadline_at ASC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows
+      .map((r) => this.mapCoordinationTicketRow(r))
+      .filter((t) => {
+        if (!t.requestedMemberIds.includes(memberId)) return false;
+        // Hide tickets this member's Agent has already assessed unless still awaiting
+        return !t.assessments.some((a) => a.memberId === memberId);
+      })
+      .slice(0, limit);
   }
 }

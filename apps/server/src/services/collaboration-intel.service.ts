@@ -433,6 +433,9 @@ export class CollaborationIntelService {
     currentStep?: string;
     planSummary?: string;
     plannedFiles?: string[];
+    contractHighlights?: string[];
+    upstreamAssumptions?: string[];
+    blockerReason?: string;
     agentId?: string;
   }): {
     session: AgentSession;
@@ -471,6 +474,28 @@ export class CollaborationIntelService {
       : existing?.plannedFiles ?? [];
     const planSummary =
       input.planSummary !== undefined ? input.planSummary.trim().slice(0, 2000) : existing?.planSummary;
+    const contractHighlights = Array.isArray(input.contractHighlights)
+      ? Array.from(
+          new Set(
+            input.contractHighlights
+              .map((c) => String(c ?? "").trim().slice(0, 240))
+              .filter(Boolean),
+          ),
+        ).slice(0, 12)
+      : existing?.contractHighlights;
+    const upstreamAssumptions = Array.isArray(input.upstreamAssumptions)
+      ? Array.from(
+          new Set(
+            input.upstreamAssumptions
+              .map((a) => String(a ?? "").trim().slice(0, 240))
+              .filter(Boolean),
+          ),
+        ).slice(0, 10)
+      : existing?.upstreamAssumptions;
+    const blockerReason =
+      input.blockerReason !== undefined
+        ? input.blockerReason.trim().slice(0, 300) || undefined
+        : existing?.blockerReason;
     const planStatus: AgentPlanReviewStatus =
       input.planSummary && input.planSummary.trim().length > 0
         ? "proposed"
@@ -487,6 +512,9 @@ export class CollaborationIntelService {
       currentStep: String(input.currentStep ?? existing?.currentStep ?? "").trim().slice(0, 240),
       ...(planSummary ? { planSummary } : {}),
       plannedFiles,
+      ...(contractHighlights && contractHighlights.length > 0 ? { contractHighlights } : {}),
+      ...(upstreamAssumptions && upstreamAssumptions.length > 0 ? { upstreamAssumptions } : {}),
+      ...(blockerReason ? { blockerReason } : {}),
       planStatus,
       ...(existing?.planReviewNote && planStatus !== "proposed"
         ? { planReviewNote: existing.planReviewNote }
