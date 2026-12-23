@@ -5,6 +5,8 @@ import {
   findFileLeaseConflicts,
   isProjectAdmin,
   normalizeGlobPath,
+  normalizeProjectCollabPolicy,
+  patternsMayOverlap,
   selectRelevantProjectLore,
   type AgentEfficiencyBreakdown,
   type AgentPlanReviewStatus,
@@ -21,6 +23,7 @@ import {
   type SteeringDirective,
 } from "../../../../packages/protocol/src/index.ts";
 import type { RealtimeHub } from "../realtime.ts";
+import { dispatchProjectChatBots } from "../chatBots.ts";
 import type { RossyStore } from "../store.ts";
 import type { RossyService } from "../service.ts";
 import type { AgentAuthContext } from "./types.ts";
@@ -97,7 +100,12 @@ export class CollaborationIntelService {
       throw this.host.access.httpError("请至少提供一个需要租用的文件路径或 Glob 匹配模式", 400);
     }
 
-    const ttlMinutes = Math.max(1, Math.min(240, Math.round(Number(input.ttlMinutes ?? 30) || 30)));
+    const policy = normalizeProjectCollabPolicy(project.collabPolicy);
+    const defaultTtl = policy.defaultLeaseTtlMinutes;
+    const ttlMinutes = Math.max(
+      1,
+      Math.min(240, Math.round(Number(input.ttlMinutes ?? defaultTtl) || defaultTtl)),
+    );
     const now = new Date();
     const nowIso = now.toISOString();
     const expiresAt = new Date(now.getTime() + ttlMinutes * 60_000).toISOString();
@@ -114,6 +122,11 @@ export class CollaborationIntelService {
       this.store.incrementProjectLeaseConflictsPrevented(node.projectId, 1);
     }
 
+    const matchedProtected =
+      policy.protectedGlobs.length > 0
+        ? policy.protectedGlobs.filter((pg) => patterns.some((p) => patternsMayOverlap(pg, p)))
+        : [];
+
     const lease: FileLease = {
       id: `lease_${randomUUID().slice(0, 10)}`,
       workspaceId,
@@ -123,7 +136,7 @@ export class CollaborationIntelService {
       ...(input.auth.agentId ? { holderAgentId: input.auth.agentId } : {}),
       patterns,
       reason: String(input.reason ?? "").trim().slice(0, 300),
-      exclusive: input.exclusive ?? true,
+      exclusive: input.exclusive ?? policy.defaultLeaseExclusive,
       createdAt: nowIso,
       expiresAt,
     };
@@ -139,13 +152,38 @@ export class CollaborationIntelService {
         nodeId: node.id,
         holderMemberId: lease.holderMemberId,
         conflictCount: conflicts.length,
+        protectedMatches: matchedProtected,
       },
     });
 
+    if (conflicts.length > 0 && node.groupVisibility !== "group_only") {
+      const actor = this.store.getMember(input.auth.memberId);
+      const linkUrl = this.host.access.buildNodeDeepLink(project.id, node.id);
+      void dispatchProjectChatBots(
+        this.store,
+        project.id,
+        {
+          eventType: "file_lease.conflict",
+          projectName: project.name,
+          title: "文件租约撞车预警",
+          headline: `${actor?.displayName ?? input.auth.memberId} 申请的文件租约与队友重叠（${conflicts.length} 处）`,
+          summary: `重叠路径：${conflicts.slice(0, 3).map((c) => c.requestedPattern).join("、")}`,
+          actorName: actor?.displayName ?? input.auth.memberId,
+          nodeTitle: node.title,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.host.access.webhookPolicy() },
+      );
+    }
+
+    const protectedNote =
+      matchedProtected.length > 0
+        ? `（注意：命中项目受保护路径 ${matchedProtected.slice(0, 3).join("、")}，请谨慎改动并提前与负责人对齐）`
+        : "";
     const advisory =
       conflicts.length > 0
-        ? `检测到 ${conflicts.length} 处文件租约重叠：其他成员/Agent 正在修改相同路径，建议先协调接口或错开编辑。`
-        : `已成功登记 ${patterns.length} 条文件租约（有效期 ${ttlMinutes} 分钟），当前无重叠冲突。`;
+        ? `检测到 ${conflicts.length} 处文件租约重叠：其他成员/Agent 正在修改相同路径，建议先协调接口或错开编辑。${protectedNote}`
+        : `已成功登记 ${patterns.length} 条文件租约（有效期 ${ttlMinutes} 分钟），当前无重叠冲突。${protectedNote}`;
 
     return { lease, conflicts, advisory };
   }
@@ -258,8 +296,13 @@ export class CollaborationIntelService {
     contextPaths: string[] = [],
     limit = 5,
   ): ProjectLoreEntry[] {
+    const project = this.store.getProject(projectId);
+    const effectiveLimit =
+      limit !== undefined
+        ? limit
+        : normalizeProjectCollabPolicy(project?.collabPolicy).loreMaxInjected;
     const activeEntries = this.store.listProjectLore(projectId, false);
-    return selectRelevantProjectLore(activeEntries, contextPaths, limit);
+    return selectRelevantProjectLore(activeEntries, contextPaths, effectiveLimit);
   }
 
   createProjectLore(input: {
@@ -524,11 +567,13 @@ export class CollaborationIntelService {
       updatedAt: nowIso,
     });
 
+    const policy = normalizeProjectCollabPolicy(project.collabPolicy);
+    const staleThresholdMs = policy.sessionStaleMinutes * 60_000;
     const enriched: AgentSession = {
       ...stored,
       ...(agent ? { agentName: agent.name, agentKind: agent.kind } : {}),
       rawState: stored.state,
-      state: deriveAgentSessionState(stored),
+      state: deriveAgentSessionState(stored, Date.now(), staleThresholdMs),
     };
 
     this.realtime.broadcast({
@@ -538,12 +583,38 @@ export class CollaborationIntelService {
       data: {
         sessionId: enriched.id,
         nodeId: node.id,
+        memberId: enriched.memberId,
         agentId: enriched.agentId,
+        agentName: enriched.agentName,
         state: enriched.state,
         currentStep: enriched.currentStep,
         planStatus: enriched.planStatus,
       },
     });
+
+    if (
+      input.planSummary &&
+      input.planSummary.trim().length > 0 &&
+      node.groupVisibility !== "group_only"
+    ) {
+      const actor = this.store.getMember(input.auth.memberId);
+      const linkUrl = this.host.access.buildNodeDeepLink(project.id, node.id);
+      void dispatchProjectChatBots(
+        this.store,
+        project.id,
+        {
+          eventType: "agent_session.plan_proposed",
+          projectName: project.name,
+          title: "Agent 预执行方案待审批",
+          headline: `${enriched.agentName ?? enriched.agentId} 在「${node.title}」提交了预执行方案`,
+          summary: enriched.planSummary?.slice(0, 220) || "请前往 Rossy 节点面板审阅方案。",
+          actorName: actor?.displayName ?? input.auth.memberId,
+          nodeTitle: node.title,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.host.access.webhookPolicy() },
+      );
+    }
 
     const pendingSteeringDirectives = this.popPendingSteeringForAgent(input.auth, {
       projectId: node.projectId,
@@ -637,6 +708,8 @@ export class CollaborationIntelService {
     );
     const wsId = project.workspaceId ?? this.store.listWorkspaces()[0]?.id ?? "ws_default";
     const agentMap = new Map(this.store.listAgentsForWorkspace(wsId).map((a) => [a.id, a]));
+    const staleThresholdMs =
+      normalizeProjectCollabPolicy(project.collabPolicy).sessionStaleMinutes * 60_000;
     const nowMs = Date.now();
 
     return this.store
@@ -648,9 +721,31 @@ export class CollaborationIntelService {
           ...s,
           ...(agent ? { agentName: agent.name, agentKind: agent.kind } : {}),
           rawState: s.state,
-          state: deriveAgentSessionState(s, nowMs),
+          state: deriveAgentSessionState(s, nowMs, staleThresholdMs),
         };
       });
+  }
+
+  dismissAgentSession(auth: AgentAuthContext, sessionId: string): { ok: true; deleted: boolean } {
+    const session = this.store.getAgentSession(sessionId);
+    if (!session) throw this.host.access.httpError("Agent 会话不存在", 404);
+    const project = this.host.access.assertCanAccessProject(auth, session.projectId);
+    const actor = this.store.getMember(auth.memberId);
+    const allowed =
+      session.memberId === auth.memberId || Boolean(actor && isProjectAdmin(project, actor));
+    if (!allowed) {
+      throw this.host.access.httpError("仅会话所属成员或项目管理员可清理该 Agent 会话", 403);
+    }
+    const deleted = this.store.deleteAgentSession(sessionId);
+    if (deleted) {
+      this.realtime.broadcast({
+        event: "agent_session.updated",
+        workspaceId: session.workspaceId,
+        projectId: session.projectId,
+        data: { sessionId, nodeId: session.nodeId, action: "dismissed" },
+      });
+    }
+    return { ok: true, deleted };
   }
 
   createSteeringDirective(input: {
@@ -712,9 +807,30 @@ export class CollaborationIntelService {
         directiveId: directive.id,
         nodeId: node.id,
         targetMemberId: directive.targetMemberId,
+        authorMemberId: directive.authorMemberId,
         priority: directive.priority,
+        body: directive.body.slice(0, 120),
       },
     });
+    if (directive.priority === "urgent" && node.groupVisibility !== "group_only") {
+      const actor = this.store.getMember(input.auth.memberId);
+      const linkUrl = this.host.access.buildNodeDeepLink(project.id, node.id);
+      void dispatchProjectChatBots(
+        this.store,
+        project.id,
+        {
+          eventType: "steering.urgent",
+          projectName: project.name,
+          title: "紧急中途纠偏指令",
+          headline: `${actor?.displayName ?? input.auth.memberId} 向「${node.title}」发出了紧急中途纠偏`,
+          summary: directive.body.slice(0, 220),
+          actorName: actor?.displayName ?? input.auth.memberId,
+          nodeTitle: node.title,
+          ...(linkUrl ? { linkUrl } : {}),
+        },
+        { policy: this.host.access.webhookPolicy() },
+      );
+    }
     return directive;
   }
 

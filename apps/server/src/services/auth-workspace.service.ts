@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { isProjectAdmin, isWorkspaceAdmin, type AuthenticatedUser, type AutonomyLevel, type Member, type Project, type ProjectTrack, type Workspace, type WorkspaceInvite, type WorkspaceRole } from "../../../../packages/protocol/src/index.ts";
+import { isProjectAdmin, isWorkspaceAdmin, normalizeProjectCollabPolicy, type AuthenticatedUser, type AutonomyLevel, type Member, type Project, type ProjectCollabPolicy, type ProjectTrack, type UserSessionInfo, type Workspace, type WorkspaceInvite, type WorkspaceRole } from "../../../../packages/protocol/src/index.ts";
 import { createSignedAuthChallenge, generateInviteCode, generateNumericOtpCode, generateUserSessionToken, hashPassword, hashPasswordAsync, hashSessionToken, hashVerificationCode, normalizeEmail, verifyAuthChallengeProof, verifyPassword, verifyPasswordAsync, verifyVerificationCodeHash, type AuthChallenge, type AuthChallengeProof } from "../auth.ts";
 import { normalizeLocale, type EmailVerificationPurpose, type RossyLocale } from "../email.ts";
 import type { GitHubOAuthStatePayload } from "../githubOAuth.ts";
@@ -1770,6 +1770,96 @@ export class AuthWorkspaceService {
   }
 
 
+  updateWorkspaceSettings(
+    actorMemberId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      autonomyCap?: AutonomyLevel | null;
+    },
+  ): Workspace {
+    const actor = this.store.getMember(actorMemberId);
+    if (!isWorkspaceAdmin(actor)) {
+      throw this.host.access.httpError("仅工作空间管理员可修改空间设置", 403);
+    }
+    const ws = this.host.access.resolveWorkspaceForMember(actorMemberId);
+    if (!ws) {
+      throw this.host.access.httpError("工作空间尚未初始化", 404);
+    }
+    const nextName = patch.name !== undefined ? patch.name.trim().slice(0, 80) : ws.name;
+    if (!nextName) {
+      throw this.host.access.httpError("工作空间名称不能为空", 400);
+    }
+    const nextDesc =
+      patch.description !== undefined ? patch.description.trim().slice(0, 300) : ws.description;
+    const validCaps: AutonomyLevel[] = ["L1_STRICT_DRAFT", "L2_SEMI_AUTO", "L3_AUTONOMOUS"];
+    let nextCap: AutonomyLevel | undefined = ws.autonomyCap;
+    if (patch.autonomyCap === null) {
+      nextCap = undefined;
+    } else if (patch.autonomyCap && validCaps.includes(patch.autonomyCap)) {
+      nextCap = patch.autonomyCap;
+    }
+    const updated: Workspace = {
+      ...ws,
+      name: nextName,
+      description: nextDesc,
+      ...(nextCap ? { autonomyCap: nextCap } : {}),
+    };
+    if (!nextCap) delete updated.autonomyCap;
+    this.store.upsertWorkspace(updated);
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      workspaceId: updated.id,
+      data: { reason: "workspace.updated", workspaceId: updated.id },
+    });
+    return updated;
+  }
+
+
+  listMyUserSessions(memberId: string, currentSessionId?: string): UserSessionInfo[] {
+    const nowIso = new Date().toISOString();
+    const rows = this.store.listActiveUserSessionsForMember(memberId, nowIso);
+    return rows.map((s) => ({
+      id: s.id,
+      deviceLabel: s.deviceLabel?.trim() || "Rossy 客户端",
+      createdAt: s.createdAt,
+      lastUsedAt: s.lastUsedAt,
+      expiresAt: s.expiresAt,
+      isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
+    }));
+  }
+
+
+  revokeMyUserSession(
+    memberId: string,
+    targetSessionId: string,
+    currentSessionId?: string,
+  ): { ok: true; revoked: boolean } {
+    if (currentSessionId && targetSessionId === currentSessionId) {
+      throw this.host.access.httpError("不能在此处下线当前正在使用的会话，请使用退出登录", 400);
+    }
+    const revoked = this.store.revokeUserSessionForMember(
+      memberId,
+      targetSessionId,
+      new Date().toISOString(),
+    );
+    return { ok: true, revoked };
+  }
+
+
+  revokeOtherUserSessions(
+    memberId: string,
+    currentSessionId?: string,
+  ): { ok: true; revokedCount: number } {
+    const revokedCount = this.store.revokeAllUserSessionsForMember(
+      memberId,
+      new Date().toISOString(),
+      currentSessionId,
+    );
+    return { ok: true, revokedCount };
+  }
+
+
   updateProjectSettings(
     actorMemberId: string,
     projectId: string,
@@ -1779,6 +1869,8 @@ export class AuthWorkspaceService {
       defaultTrack?: ProjectTrack;
       maxAutoHops?: number;
       autoGraphFromBlockingRequest?: boolean;
+      repoUrls?: string[];
+      collabPolicy?: Partial<ProjectCollabPolicy>;
     },
   ): Project {
     const actor = this.store.getMember(actorMemberId);
@@ -1795,6 +1887,23 @@ export class AuthWorkspaceService {
       patch.maxAutoHops !== undefined && Number.isFinite(patch.maxAutoHops)
         ? Math.max(0, Math.min(5, Math.round(patch.maxAutoHops)))
         : project.maxAutoHops;
+    const nextRepoUrls =
+      patch.repoUrls !== undefined
+        ? Array.from(
+            new Set(
+              patch.repoUrls
+                .map((u) => String(u ?? "").trim())
+                .filter((u) => u.length > 0 && u.length <= 260),
+            ),
+          ).slice(0, 12)
+        : project.repoUrls;
+    const nextCollabPolicy =
+      patch.collabPolicy !== undefined
+        ? normalizeProjectCollabPolicy({
+            ...(project.collabPolicy ?? {}),
+            ...patch.collabPolicy,
+          })
+        : project.collabPolicy;
     const updated: Project = {
       ...project,
       name: nextName,
@@ -1802,10 +1911,12 @@ export class AuthWorkspaceService {
         patch.description !== undefined ? patch.description.trim() : project.description,
       defaultTrack: patch.defaultTrack ?? project.defaultTrack,
       maxAutoHops: nextHops,
+      repoUrls: nextRepoUrls,
       autoGraphFromBlockingRequest:
         patch.autoGraphFromBlockingRequest !== undefined
           ? patch.autoGraphFromBlockingRequest
           : (project.autoGraphFromBlockingRequest ?? true),
+      ...(nextCollabPolicy ? { collabPolicy: nextCollabPolicy } : {}),
     };
     this.store.upsertProject(updated);
     this.realtime.broadcast({

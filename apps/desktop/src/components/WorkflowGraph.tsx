@@ -174,15 +174,18 @@ function isLaneNodeData(data: unknown): data is LaneFlowNodeData {
 
 const LAYOUT_MODE_STORAGE_KEY = "rossy_canvas_layout_v1";
 
-function loadSavedLayoutMode(projectId: string): CanvasLayoutMode {
+function loadSavedLayoutMode(
+  projectId: string,
+  fallback: CanvasLayoutMode = "free",
+): CanvasLayoutMode {
   try {
     const raw = localStorage.getItem(LAYOUT_MODE_STORAGE_KEY);
-    if (!raw) return "free";
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const mode = parsed[projectId];
-    return mode === "member" || mode === "track" || mode === "free" ? mode : "free";
+    return mode === "member" || mode === "track" || mode === "free" ? mode : fallback;
   } catch {
-    return "free";
+    return fallback;
   }
 }
 
@@ -1141,6 +1144,8 @@ function SpatialWorkflowCanvas({
   onFlagWrongEdge,
   livePresence,
   onCursorMove,
+  defaultLayoutMode = "free",
+  canvasOverlays,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -1171,6 +1176,12 @@ function SpatialWorkflowCanvas({
   onFlagWrongEdge?: (nodeId: string, depNodeId: string) => void | Promise<void>;
   livePresence?: ProjectPresenceMember[];
   onCursorMove?: (flowX: number, flowY: number) => void;
+  defaultLayoutMode?: CanvasLayoutMode;
+  canvasOverlays?: {
+    showLeases: boolean;
+    showPresence: boolean;
+    showCoordinatorBadges: boolean;
+  };
 }) {
   const { isEn, t } = useI18n();
   const reactFlow = useReactFlow();
@@ -1185,7 +1196,7 @@ function SpatialWorkflowCanvas({
   const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
   const [layoutMode, setLayoutMode] = useState<CanvasLayoutMode>(() =>
-    loadSavedLayoutMode(snapshot.project.id),
+    loadSavedLayoutMode(snapshot.project.id, defaultLayoutMode),
   );
   const [swimlaneHintDismissed, setSwimlaneHintDismissed] = useState(false);
   const prevLayoutModeRef = useRef<CanvasLayoutMode>(layoutMode);
@@ -1819,19 +1830,28 @@ function SpatialWorkflowCanvas({
       const conflict = snapshot.conflicts.find((c: FileConflictAdvisory) =>
         c.participants.some((p) => p.nodeId === wn.id),
       );
-      const activeLeases = (snapshot.fileLeases ?? []).filter((l) => l.nodeId === wn.id);
+      const activeLeases =
+        canvasOverlays?.showLeases === false
+          ? []
+          : (snapshot.fileLeases ?? []).filter((l) => l.nodeId === wn.id);
       const activeSession = (snapshot.agentSessions ?? []).find(
         (s) => s.nodeId === wn.id && s.state !== "complete",
       );
       const pendingSteeringCount = (snapshot.steeringDirectives ?? []).filter(
         (d) => d.nodeId === wn.id && (d.status === "pending" || d.status === "delivered"),
       ).length;
-      const pendingStewardCount = (snapshot.coordinatorProposals ?? []).filter(
-        (p) => p.status === "pending" && p.relatedNodeIds.includes(wn.id),
-      ).length;
-      const presentMembers = effectivePresence.filter(
-        (p) => p.focusedNodeId === wn.id && p.memberId !== currentMemberId,
-      );
+      const pendingStewardCount =
+        canvasOverlays?.showCoordinatorBadges === false
+          ? 0
+          : (snapshot.coordinatorProposals ?? []).filter(
+              (p) => p.status === "pending" && p.relatedNodeIds.includes(wn.id),
+            ).length;
+      const presentMembers =
+        canvasOverlays?.showPresence === false
+          ? []
+          : effectivePresence.filter(
+              (p) => p.focusedNodeId === wn.id && p.memberId !== currentMemberId,
+            );
       const childSub = isSubNode(wn);
       const parentIds = getAllParentIds(wn);
       const vis = visibilityMap.get(wn.id);
@@ -2247,6 +2267,9 @@ function SpatialWorkflowCanvas({
     contextIds,
     lodMode,
     effectivePresence,
+    canvasOverlays?.showLeases,
+    canvasOverlays?.showPresence,
+    canvasOverlays?.showCoordinatorBadges,
     myAssignedCount,
     assigneeAnchor?.nodeId,
     selectedEdgeId,

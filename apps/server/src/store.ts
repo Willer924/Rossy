@@ -7,6 +7,7 @@ import {
   ALL_COORDINATOR_SCENARIOS,
   DEFAULT_AGENT_SCOPES,
   DEFAULT_COORDINATOR_QUIET_HOURS,
+  normalizeProjectCollabPolicy,
   type AgentDispatchItem,
   type AgentDispatchStatus,
   type AgentDispatchTargetKind,
@@ -68,6 +69,7 @@ import {
   type NodeGroupVisibility,
   type OwnershipVote,
   type PriorityLevel,
+  type ProjectCollabPolicy,
   type PrivateDraft,
   type Project,
   type ProjectGroup,
@@ -239,6 +241,7 @@ export interface StoredCoordinatorSettings {
   mode: CoordinatorMode;
   fallbackPolicy: CoordinatorFallbackPolicy;
   federatedTimeoutSeconds: number;
+  allowMemberAgentReview: boolean;
   llmProvider: string;
   apiBaseUrl: string;
   model: string;
@@ -984,6 +987,8 @@ export class RossyStore {
     this.ensureColumn("projects", "lease_conflicts_prevented", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("projects", "auto_graph_from_blocking_request", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("projects", "archived_at", "TEXT");
+    this.ensureColumn("projects", "collab_policy_json", "TEXT");
+    this.ensureColumn("workspaces", "autonomy_cap", "TEXT");
     this.ensureColumn("members", "workspace_id", "TEXT NOT NULL DEFAULT 'ws_default'");
     this.ensureColumn("members", "email", "TEXT");
     this.ensureColumn("members", "workspace_role", "TEXT NOT NULL DEFAULT 'member'");
@@ -1026,12 +1031,14 @@ export class RossyStore {
     this.ensureColumn("agents", "revoked_at", "TEXT");
     this.ensureColumn("agents", "token_issued_at", "TEXT");
     this.ensureColumn("agents", "token_hash", "TEXT");
+    this.ensureColumn("agents", "federated_review_enabled", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("webhook_deliveries", "project_id", "TEXT");
     this.ensureColumn("agent_sessions", "contract_highlights_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("agent_sessions", "upstream_assumptions_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("agent_sessions", "blocker_reason", "TEXT");
     this.ensureColumn("coordinator_settings", "fallback_policy", "TEXT NOT NULL DEFAULT 'cloud_then_rules'");
     this.ensureColumn("coordinator_settings", "federated_timeout_seconds", "INTEGER NOT NULL DEFAULT 120");
+    this.ensureColumn("coordinator_settings", "allow_member_agent_review", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("coordinator_proposals", "source_tier", "TEXT");
     this.ensureColumn("coordinator_proposals", "ticket_id", "TEXT");
     this.ensureColumn("coordinator_proposals", "needs_local_verification", "INTEGER NOT NULL DEFAULT 0");
@@ -1143,58 +1150,55 @@ export class RossyStore {
 
   // ---- Workspaces ----
 
-  listWorkspaces(): Workspace[] {
-    const rows = this.db
-      .prepare("SELECT * FROM workspaces ORDER BY created_at ASC")
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+  private mapWorkspace(r: Record<string, unknown>): Workspace {
+    const cap = r.autonomy_cap ? String(r.autonomy_cap) : "";
+    const validCap =
+      cap === "L1_STRICT_DRAFT" || cap === "L2_SEMI_AUTO" || cap === "L3_AUTONOMOUS"
+        ? (cap as AutonomyLevel)
+        : undefined;
+    return {
       id: String(r.id),
       name: String(r.name),
       slug: String(r.slug),
       description: String(r.description ?? ""),
+      ...(validCap ? { autonomyCap: validCap } : {}),
       createdAt: String(r.created_at),
-    }));
+    };
+  }
+
+  listWorkspaces(): Workspace[] {
+    const rows = this.db
+      .prepare("SELECT * FROM workspaces ORDER BY created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkspace(r));
   }
 
   getWorkspace(id: string): Workspace | undefined {
     const r = this.db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
-    if (!r) return undefined;
-    return {
-      id: String(r.id),
-      name: String(r.name),
-      slug: String(r.slug),
-      description: String(r.description ?? ""),
-      createdAt: String(r.created_at),
-    };
+    return r ? this.mapWorkspace(r) : undefined;
   }
 
   getWorkspaceBySlug(slug: string): Workspace | undefined {
     const r = this.db
       .prepare("SELECT * FROM workspaces WHERE slug = ?")
       .get(slug) as Record<string, unknown> | undefined;
-    if (!r) return undefined;
-    return {
-      id: String(r.id),
-      name: String(r.name),
-      slug: String(r.slug),
-      description: String(r.description ?? ""),
-      createdAt: String(r.created_at),
-    };
+    return r ? this.mapWorkspace(r) : undefined;
   }
 
   upsertWorkspace(ws: Workspace): void {
     this.db
       .prepare(
-        `INSERT INTO workspaces (id, name, slug, description, created_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO workspaces (id, name, slug, description, autonomy_cap, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            slug = excluded.slug,
-           description = excluded.description`,
+           description = excluded.description,
+           autonomy_cap = excluded.autonomy_cap`,
       )
-      .run(ws.id, ws.name, ws.slug, ws.description, ws.createdAt);
+      .run(ws.id, ws.name, ws.slug, ws.description, ws.autonomyCap ?? null, ws.createdAt);
   }
 
   // ---- Projects ----
@@ -1220,6 +1224,11 @@ export class RossyStore {
           ? true
           : Boolean(r.auto_graph_from_blocking_request),
       ...(r.archived_at ? { archivedAt: String(r.archived_at) } : {}),
+      collabPolicy: normalizeProjectCollabPolicy(
+        r.collab_policy_json
+          ? this.parseJson<Partial<ProjectCollabPolicy>>(r.collab_policy_json, {})
+          : undefined,
+      ),
       createdAt: String(r.created_at),
     };
   }
@@ -1253,8 +1262,8 @@ export class RossyStore {
         `INSERT INTO projects (
            id, workspace_id, name, description, default_track, max_auto_hops,
            repo_urls_json, admin_member_ids_json, member_ids_json,
-           graph_version, auto_graph_from_blocking_request, archived_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           graph_version, auto_graph_from_blocking_request, archived_at, collab_policy_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            workspace_id = excluded.workspace_id,
            name = excluded.name,
@@ -1265,7 +1274,8 @@ export class RossyStore {
            admin_member_ids_json = excluded.admin_member_ids_json,
            member_ids_json = excluded.member_ids_json,
            auto_graph_from_blocking_request = excluded.auto_graph_from_blocking_request,
-           archived_at = excluded.archived_at`,
+           archived_at = excluded.archived_at,
+           collab_policy_json = excluded.collab_policy_json`,
       )
       .run(
         project.id,
@@ -1280,6 +1290,7 @@ export class RossyStore {
         project.graphVersion ?? 1,
         project.autoGraphFromBlockingRequest === false ? 0 : 1,
         project.archivedAt ?? null,
+        project.collabPolicy ? JSON.stringify(normalizeProjectCollabPolicy(project.collabPolicy)) : null,
         project.createdAt,
       );
   }
@@ -1541,6 +1552,28 @@ export class RossyStore {
     this.db
       .prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ?")
       .run(nowIso, sessionId);
+  }
+
+  listActiveUserSessionsForMember(memberId: string, nowIso: string): StoredUserSession[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM user_sessions
+         WHERE member_id = ? AND revoked_at IS NULL AND expires_at > ?
+         ORDER BY last_used_at DESC`,
+      )
+      .all(memberId, nowIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapUserSession(r));
+  }
+
+  revokeUserSessionForMember(memberId: string, sessionId: string, nowIso: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE user_sessions
+         SET revoked_at = ?
+         WHERE id = ? AND member_id = ? AND revoked_at IS NULL`,
+      )
+      .run(nowIso, sessionId, memberId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   revokeAllUserSessionsForMember(
@@ -2093,6 +2126,10 @@ export class RossyStore {
       ...(r.token_issued_at ? { tokenIssuedAt: String(r.token_issued_at) } : {}),
       ...(r.webhook_url ? { webhookUrl: String(r.webhook_url) } : {}),
       ...(r.webhook_secret ? { webhookSecret: String(r.webhook_secret) } : {}),
+      federatedReviewEnabled:
+        r.federated_review_enabled === undefined || r.federated_review_enabled === null
+          ? true
+          : Number(r.federated_review_enabled) !== 0,
       ...(r.last_heartbeat_at ? { lastHeartbeatAt: String(r.last_heartbeat_at) } : {}),
       tokenHash: String(r.token_hash ?? ""),
     };
@@ -2144,8 +2181,8 @@ export class RossyStore {
         `INSERT INTO agents (
            id, name, owner_member_id, kind, transport, autonomy_cap, presence,
            scopes_json, allowed_project_ids_json, revoked_at, token_issued_at,
-           webhook_url, webhook_secret, token, token_hash, last_heartbeat_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+           webhook_url, webhook_secret, token, token_hash, federated_review_enabled, last_heartbeat_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            owner_member_id = excluded.owner_member_id,
@@ -2161,6 +2198,7 @@ export class RossyStore {
            webhook_secret = excluded.webhook_secret,
            token = '',
            token_hash = CASE WHEN excluded.token_hash <> '' THEN excluded.token_hash ELSE agents.token_hash END,
+           federated_review_enabled = excluded.federated_review_enabled,
            last_heartbeat_at = excluded.last_heartbeat_at`,
       )
       .run(
@@ -2178,6 +2216,7 @@ export class RossyStore {
         agent.webhookUrl ?? null,
         agent.webhookSecret ?? null,
         resolvedHash,
+        agent.federatedReviewEnabled === false ? 0 : 1,
         agent.lastHeartbeatAt ?? null,
       );
   }
@@ -4285,6 +4324,11 @@ export class RossyStore {
     return rows.map((r) => this.mapAgentSession(r));
   }
 
+  deleteAgentSession(sessionId: string): boolean {
+    const res = this.db.prepare("DELETE FROM agent_sessions WHERE id = ?").run(sessionId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   // ---- Mid-Flight Steering Directives ----
 
   private mapSteeringDirective(r: Record<string, unknown>): SteeringDirective {
@@ -4519,6 +4563,10 @@ export class RossyStore {
         5,
         Math.min(900, Math.round(Number(r.federated_timeout_seconds ?? 120) || 120)),
       ),
+      allowMemberAgentReview:
+        r.allow_member_agent_review === undefined || r.allow_member_agent_review === null
+          ? true
+          : Number(r.allow_member_agent_review) !== 0,
       llmProvider: String(r.llm_provider || "openai_compat"),
       apiBaseUrl: String(r.api_base_url || ""),
       model: String(r.model || ""),
@@ -4554,17 +4602,19 @@ export class RossyStore {
       .prepare(
         `INSERT INTO coordinator_settings (
            project_id, workspace_id, enabled, mode, fallback_policy, federated_timeout_seconds,
+           allow_member_agent_review,
            llm_provider, api_base_url, model,
            compat_mode, encrypted_api_key, api_key_hint, enabled_scenarios_json,
            daily_token_limit, max_proactive_cards_per_day, quiet_hours_json,
            updated_by_member_id, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id) DO UPDATE SET
            workspace_id = excluded.workspace_id,
            enabled = excluded.enabled,
            mode = excluded.mode,
            fallback_policy = excluded.fallback_policy,
            federated_timeout_seconds = excluded.federated_timeout_seconds,
+           allow_member_agent_review = excluded.allow_member_agent_review,
            llm_provider = excluded.llm_provider,
            api_base_url = excluded.api_base_url,
            model = excluded.model,
@@ -4585,6 +4635,7 @@ export class RossyStore {
         settings.mode,
         settings.fallbackPolicy,
         settings.federatedTimeoutSeconds,
+        settings.allowMemberAgentReview ? 1 : 0,
         settings.llmProvider,
         settings.apiBaseUrl,
         settings.model,

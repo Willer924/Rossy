@@ -1200,6 +1200,7 @@ export class ProjectNodeService {
       scopes?: AgentScope[];
       allowedProjectIds?: string[];
       autonomyCap?: AutonomyLevel;
+      federatedReviewEnabled?: boolean;
     },
   ): Omit<StoredAgentIdentity, "token" | "tokenHash" | "webhookSecret"> {
     const existing = this.store.getAgent(agentId);
@@ -1211,6 +1212,9 @@ export class ProjectNodeService {
         ? { allowedProjectIds: Array.from(new Set(patch.allowedProjectIds)) }
         : {}),
       ...(patch.autonomyCap ? { autonomyCap: patch.autonomyCap } : {}),
+      ...(typeof patch.federatedReviewEnabled === "boolean"
+        ? { federatedReviewEnabled: patch.federatedReviewEnabled }
+        : {}),
     };
     this.store.upsertAgent(updated);
     this.realtime.broadcast({

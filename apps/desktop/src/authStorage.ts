@@ -316,15 +316,28 @@ export async function deleteSecretValue(key: string): Promise<boolean> {
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
   version: 2,
   repoPath: "",
+  repoPathsByProject: {},
   autoWatchEnabled: false,
   autoWatchTargetNodeId: "",
+  autoWatchIntervalSec: 12,
   tier1Enabled: true,
   tier1ApiBase: "",
   tier1Model: "gpt-4o-mini",
   tier1HasKeychainKey: false,
   preferredRunner: "auto",
+  customRunnerPaths: {},
+  preferredReviewAgentId: "",
   canvasInputMode: "auto",
   themeMode: "light",
+  uiDensity: "comfortable",
+  defaultCanvasLayout: "free",
+  defaultUnmatchedDisplay: "dim",
+  canvasOverlays: {
+    showLeases: true,
+    showPresence: true,
+    showCoordinatorBadges: true,
+  },
+  presencePrivacy: "full",
   sidebarPinned: false,
   notifications: {
     desktopEnabled: true,
@@ -332,6 +345,17 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
     elicitations: true,
     drafts: true,
     conflicts: true,
+    handoffs: true,
+    annotations: true,
+    coordinatorProposals: true,
+    coordinationTickets: true,
+    planReviews: true,
+    agentErrors: true,
+    leaseConflicts: true,
+    steering: true,
+    soundMode: "subtle",
+    allowUrgentBypassDnd: true,
+    mutedProjectIds: [],
     dndEnabled: false,
     dndStart: "22:00",
     dndEnd: "09:00",
@@ -348,9 +372,25 @@ export function loadDeviceSettings(): DeviceSettingsV2 {
         ...DEFAULT_DEVICE_SETTINGS,
         ...parsed,
         version: 2,
+        repoPathsByProject: {
+          ...(DEFAULT_DEVICE_SETTINGS.repoPathsByProject ?? {}),
+          ...(parsed.repoPathsByProject ?? {}),
+        },
+        customRunnerPaths: {
+          ...(DEFAULT_DEVICE_SETTINGS.customRunnerPaths ?? {}),
+          ...(parsed.customRunnerPaths ?? {}),
+        },
+        canvasOverlays: {
+          showLeases: parsed.canvasOverlays?.showLeases ?? true,
+          showPresence: parsed.canvasOverlays?.showPresence ?? true,
+          showCoordinatorBadges: parsed.canvasOverlays?.showCoordinatorBadges ?? true,
+        },
         notifications: {
           ...DEFAULT_DEVICE_SETTINGS.notifications,
           ...(parsed.notifications ?? {}),
+          mutedProjectIds: Array.isArray(parsed.notifications?.mutedProjectIds)
+            ? parsed.notifications.mutedProjectIds
+            : [],
         },
       };
     }

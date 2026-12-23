@@ -20,6 +20,16 @@ import {
 import { computeSwimlaneLayout } from "../src/utils/swimlaneLayout.ts";
 import { buildWeeklyReport } from "../src/utils/weeklyReport.ts";
 import {
+  buildAgentsMdFromLore,
+  buildCursorMdcFromLore,
+  buildEfficiencyCsv,
+} from "../src/utils/exportFiles.ts";
+import {
+  normalizeSettingsSectionId,
+  SETTINGS_GROUPS,
+  SETTINGS_SECTIONS,
+} from "../src/components/settings/types.ts";
+import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
@@ -1217,4 +1227,103 @@ test("buildWeeklyReport summarizes nodes, PRs, handoff artifacts, conflicts, and
   assert.ok(en.markdown.includes("OPEN · Approved"));
   assert.ok(en.fileName.startsWith("rossy-weekly-checkout-v2-2026-12-22"));
   assert.ok(en.chatBotPayload.summary.includes("PRs: 1"));
+});
+
+test("Settings 2.0: 4-group x 14-section IA, legacy deep-link aliases & Config-as-Code / CSV exporters", () => {
+  assert.equal(SETTINGS_GROUPS.length, 4);
+  assert.equal(SETTINGS_SECTIONS.length, 14);
+
+  // Legacy Settings 1.0 aliases resolve cleanly
+  assert.equal(normalizeSettingsSectionId("device"), "workbench");
+  assert.equal(normalizeSettingsSectionId("project_governance"), "project_general");
+  assert.equal(normalizeSettingsSectionId("leases_guardrails"), "leases_guardrails");
+  assert.equal(normalizeSettingsSectionId("unknown_tab"), null);
+
+  // AGENTS.md & Cursor .mdc exporters skip archived entries and include globs
+  const lore = [
+    {
+      id: "l1",
+      workspaceId: "ws1",
+      projectId: "p1",
+      title: "Mirror protocol types",
+      body: "Always update desktop types when changing packages/protocol.",
+      category: "pitfall" as const,
+      scopeGlobs: ["packages/protocol/**"],
+      createdByMemberId: "m1",
+      pinned: true,
+      status: "active" as const,
+      version: 2,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "l2",
+      workspaceId: "ws1",
+      projectId: "p1",
+      title: "Archived rule",
+      body: "Should not appear",
+      category: "convention" as const,
+      scopeGlobs: [],
+      createdByMemberId: "m1",
+      pinned: false,
+      status: "archived" as const,
+      version: 1,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+    },
+  ];
+  const agentsMd = buildAgentsMdFromLore("Rossy", lore);
+  assert.ok(agentsMd.includes("Mirror protocol types"));
+  assert.ok(agentsMd.includes("packages/protocol/**"));
+  assert.ok(!agentsMd.includes("Archived rule"));
+
+  const cursorMdc = buildCursorMdcFromLore("Rossy", lore);
+  assert.ok(cursorMdc.startsWith("---\n"));
+  assert.ok(cursorMdc.includes("globs: packages/protocol/**"));
+
+  const csv = buildEfficiencyCsv({
+    projectId: "p1",
+    generatedAt: "2026-12-23T00:00:00.000Z",
+    windowDays: 30,
+    summary: {
+      totalDrafts: 5,
+      approvedUnedited: 4,
+      editedAndSent: 1,
+      dismissedOrStale: 0,
+      firstPassApprovalRate: 0.8,
+      reworkRate: 0.2,
+      l3AutoPublishedCount: 2,
+      l2PreflightCount: 3,
+      l3AutonomousRatio: 0.4,
+      medianHandoffConsentMinutes: 5,
+      medianHandoffAgentReadMinutes: 2,
+      totalMcpCalls: 42,
+      steeringTotal: 2,
+      steeringAcknowledged: 2,
+      activeLeasesCount: 1,
+      leaseConflictsPrevented: 3,
+      activeLoreCount: 4,
+    },
+    byAgent: [
+      {
+        agentId: "ag1",
+        agentName: "Alice, Antigravity",
+        agentKind: "antigravity",
+        ownerMemberId: "m1",
+        ownerName: "Alice",
+        totalDrafts: 5,
+        approvedDrafts: 4,
+        editedDrafts: 1,
+        dismissedDrafts: 0,
+        firstPassApprovalRate: 0.8,
+        reworkRate: 0.2,
+        autoPublishedReplies: 2,
+        mcpCalls: 42,
+        steeringReceived: 2,
+        activeLeases: 1,
+      },
+    ],
+    bottleneckNodes: [],
+  });
+  assert.ok(csv.includes('"Alice, Antigravity",antigravity,Alice,5,4,1,0,80%,20%,2,42,2,1'));
 });

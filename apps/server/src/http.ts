@@ -32,6 +32,7 @@ import {
   type OwnershipVerdict,
   type PresenceActivityMode,
   type PriorityLevel,
+  type ProjectCollabPolicy,
   type ProjectLoreCategory,
   type ProjectTrack,
   type ProposedDownstreamRequest,
@@ -1042,6 +1043,29 @@ export function createRossyHttpServer(
         return;
       }
 
+      if (method === "GET" && path === "/api/v1/auth/sessions") {
+        const auth = resolveAuth(req, service);
+        const sessions = service.listMyUserSessions(auth.memberId, auth.sessionId);
+        reply(200, { sessions });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/auth/sessions/revoke-others") {
+        const auth = resolveAuth(req, service);
+        const result = service.revokeOtherUserSessions(auth.memberId, auth.sessionId);
+        reply(200, result);
+        return;
+      }
+
+      const revokeUserSessionMatch = /^\/api\/v1\/auth\/sessions\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && revokeUserSessionMatch) {
+        const auth = resolveAuth(req, service);
+        const sessionId = decodeURIComponent(revokeUserSessionMatch[1]!);
+        const result = service.revokeMyUserSession(auth.memberId, sessionId, auth.sessionId);
+        reply(200, result);
+        return;
+      }
+
       // ---- Workspace Governance & Invites ----
       if (method === "GET" && path === "/api/v1/workspace") {
         const auth = resolveAuth(req, service);
@@ -1057,7 +1081,24 @@ export function createRossyHttpServer(
           actor && isWorkspaceAdmin(actor) && workspace
             ? service.store.listInvites(workspace.id)
             : [];
-        reply(200, { workspace, members, projects, invites });
+        const securitySummary = service.getSecurityPosture();
+        reply(200, { workspace, members, projects, invites, securitySummary });
+        return;
+      }
+
+      if (method === "PATCH" && path === "/api/v1/workspace") {
+        const auth = resolveAuth(req, service);
+        const body = await readJsonBody(req);
+        const workspace = service.updateWorkspaceSettings(auth.memberId, {
+          ...(typeof body.name === "string" ? { name: body.name } : {}),
+          ...(typeof body.description === "string" ? { description: body.description } : {}),
+          ...(body.autonomyCap === null
+            ? { autonomyCap: null }
+            : typeof body.autonomyCap === "string"
+              ? { autonomyCap: body.autonomyCap as AutonomyLevel }
+              : {}),
+        });
+        reply(200, { workspace });
         return;
       }
 
@@ -1422,6 +1463,10 @@ export function createRossyHttpServer(
           ...(typeof body.maxAutoHops === "number" ? { maxAutoHops: body.maxAutoHops } : {}),
           ...(typeof body.autoGraphFromBlockingRequest === "boolean"
             ? { autoGraphFromBlockingRequest: body.autoGraphFromBlockingRequest }
+            : {}),
+          ...(Array.isArray(body.repoUrls) ? { repoUrls: body.repoUrls.map(String) } : {}),
+          ...(body.collabPolicy && typeof body.collabPolicy === "object"
+            ? { collabPolicy: body.collabPolicy as Partial<ProjectCollabPolicy> }
             : {}),
         });
         reply(200, { project });
@@ -2802,6 +2847,9 @@ export function createRossyHttpServer(
           ...(typeof body.autonomyCap === "string"
             ? { autonomyCap: body.autonomyCap as AutonomyLevel }
             : {}),
+          ...(typeof body.federatedReviewEnabled === "boolean"
+            ? { federatedReviewEnabled: body.federatedReviewEnabled }
+            : {}),
         });
         reply(200, { agent });
         return;
@@ -3192,6 +3240,9 @@ export function createRossyHttpServer(
             ...(typeof body.federatedTimeoutSeconds === "number"
               ? { federatedTimeoutSeconds: body.federatedTimeoutSeconds }
               : {}),
+            ...(typeof body.allowMemberAgentReview === "boolean"
+              ? { allowMemberAgentReview: body.allowMemberAgentReview }
+              : {}),
             ...(typeof body.llmProvider === "string" ? { llmProvider: body.llmProvider } : {}),
             ...(typeof body.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
             ...(typeof body.model === "string" ? { model: body.model } : {}),
@@ -3478,6 +3529,25 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service);
         const proposalId = decodeURIComponent(coordRequestReviewMatch[1]!);
         const result = service.requestCoordinatorAgentReview(auth, proposalId);
+        reply(200, result);
+        return;
+      }
+
+      const coordConvergeTicketMatch =
+        /^\/api\/v1\/coordinator\/tickets\/([^/]+)\/converge$/.exec(path);
+      if (method === "POST" && coordConvergeTicketMatch) {
+        const auth = resolveAuth(req, service);
+        const ticketId = decodeURIComponent(coordConvergeTicketMatch[1]!);
+        const result = await service.forceConvergeCoordinationTicket(auth, ticketId);
+        reply(200, result);
+        return;
+      }
+
+      const deleteAgentSessionMatch = /^\/api\/v1\/agent-sessions\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && deleteAgentSessionMatch) {
+        const auth = resolveAuth(req, service);
+        const sessionId = decodeURIComponent(deleteAgentSessionMatch[1]!);
+        const result = service.dismissAgentSession(auth, sessionId);
         reply(200, result);
         return;
       }

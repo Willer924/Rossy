@@ -73,11 +73,15 @@ export function buildChatBotRequest(
 
   if (platform === "feishu") {
     const headerTemplate =
-      message.eventType === "request.created"
+      message.eventType === "request.created" ||
+      message.eventType === "file_lease.conflict" ||
+      message.eventType === "steering.urgent"
         ? "red"
-        : message.eventType === "artifact.handoff_delivered"
+        : message.eventType === "artifact.handoff_delivered" ||
+            message.eventType === "coordinator.proposal_created"
           ? "orange"
-          : message.eventType === "graph_changeset.proposed"
+          : message.eventType === "graph_changeset.proposed" ||
+              message.eventType === "agent_session.plan_proposed"
             ? "purple"
             : "blue";
 
