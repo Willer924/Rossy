@@ -59,6 +59,7 @@ import type {
 } from "../types";
 import { formatRelativeTime } from "../utils/workflow";
 import { AgentConnectFlow } from "./AgentConnectWizard";
+import { CoordinatorSettingsSection } from "./CoordinatorSettingsSection";
 import { GroupSwatch, IdentityDot } from "./Identity";
 import { ConfirmDialog } from "./ui/Dialog";
 
@@ -69,6 +70,7 @@ export type SettingsSectionId =
   | "device"
   | "members_invites"
   | "groups"
+  | "steward"
   | "project_governance";
 
 const SECTION_META: Array<{
@@ -140,6 +142,16 @@ const SECTION_META: Array<{
     scopeHint: "对当前项目生效",
     scopeHintEn: "Applies to the current project",
     keywords: "小组 改名 成员 颜色 归档 恢复 groups archive",
+  },
+  {
+    id: "steward",
+    group: "工作空间与项目",
+    groupEn: "Workspace & Projects",
+    label: "协作助手",
+    labelEn: "Collab Assistant",
+    scopeHint: "跨人交接对齐、方案冲突预警与进度卡滞提醒",
+    scopeHintEn: "Handoff alignment, plan conflict alerts & blocker checks",
+    keywords: "协作助手 助手 steward coordinator 协调员 漂移 冲突 方案 阻塞 ai openrouter ollama 密钥 模型",
   },
   {
     id: "project_governance",
@@ -2800,6 +2812,17 @@ export function SettingsCenter({
                   })}
                 </div>
               </div>
+            )}
+
+            {/* 6.5 Built-in Lightweight Coordinator Agent (Rossy Steward) */}
+            {section === "steward" && snapshot && (
+              <CoordinatorSettingsSection
+                projectId={snapshot.project.id}
+                projectName={snapshot.project.name}
+                isAdmin={isProjectAdmin}
+                onRefreshSnapshot={onRefresh}
+                onToast={onToast}
+              />
             )}
 
             {/* 7. Project Settings & Workspace Agent Governance */}

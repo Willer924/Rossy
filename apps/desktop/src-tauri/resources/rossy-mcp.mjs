@@ -605,6 +605,11 @@ var ROSSY_MCP_TOOLS = [
           type: "string",
           description: "2-4 sentence executive summary or key changes for downstream members and Agents."
         },
+        contractHighlights: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional structured contract highlights (API paths, payload fields, error codes, exported types) so downstream & on-call coordination stays accurate even when offline."
+        },
         handoffToMemberIds: {
           type: "array",
           items: { type: "string" },
@@ -810,6 +815,20 @@ var ROSSY_MCP_TOOLS = [
           type: "array",
           items: { type: "string" },
           description: "Optional list of files the agent plans to modify."
+        },
+        contractHighlights: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional concise contract highlights exposed or modified by this node (API paths, fields, types, events)."
+        },
+        upstreamAssumptions: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit assumptions this work relies on from upstream nodes."
+        },
+        blockerReason: {
+          type: "string",
+          description: "Optional concise reason if currently blocked or waiting on external input."
         }
       },
       required: ["nodeId", "state"],
@@ -832,6 +851,100 @@ var ROSSY_MCP_TOOLS = [
         directiveId: { type: "string" }
       },
       required: ["directiveId"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_list_coordination_tickets",
+    description: "List open federated cross-member coordination tickets awaiting your local-code verification (handoff drift, cross-agent plan alignment, or manual review requests). Each ticket includes a pre-compiled multi-hop Task Chain Dossier.",
+    annotations: {
+      title: "List Federated Coordination Tickets",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        onlyMine: {
+          type: "boolean",
+          default: true,
+          description: "When true, returns only open tickets currently awaiting this member's Agent."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "rossy_submit_coordination_assessment",
+    description: "Submit a structured 1-round local-code-verified assessment for a Rossy coordination ticket (aligned / conflict / impacted / needs_human / abstain). Rossy deterministically converges all teammates' assessments into zero noise (if aligned) or ONE human-reviewable card, and enriches fallback cards in-place without duplicates.",
+    annotations: {
+      title: "Submit Coordination Assessment",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        ticketId: { type: "string", description: "Coordination ticket ID (e.g. ctkt_xxxxxxxxxx)." },
+        verdict: {
+          type: "string",
+          enum: ["aligned", "conflict", "impacted", "needs_human", "abstain"],
+          description: "Use 'aligned' if local code is unaffected/compatible; 'conflict' or 'impacted' if action is needed."
+        },
+        confidence: { type: "number", minimum: 0, maximum: 1 },
+        summary: {
+          type: "string",
+          description: "Concise, factual local-code-grounded assessment summary."
+        },
+        conflictKind: {
+          type: "string",
+          enum: ["file_overlap", "contract_mismatch", "lore_violation", "duplicate_work"]
+        },
+        evidence: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              sourceKind: {
+                type: "string",
+                enum: [
+                  "local_code",
+                  "artifact_diff",
+                  "plan_summary",
+                  "file_lease",
+                  "thread",
+                  "lore",
+                  "dag_blocker",
+                  "contract_snapshot"
+                ]
+              },
+              sourceId: { type: "string" },
+              label: { type: "string" },
+              quote: { type: "string" }
+            },
+            required: ["quote"],
+            additionalProperties: false
+          }
+        },
+        suggestedSteeringBody: {
+          type: "string",
+          description: "Optional actionable steering suggestion for the owner to approve for their own Agent."
+        },
+        suggestedTargetNodeId: { type: "string" },
+        suggestedPriority: { type: "string", enum: ["normal", "urgent"] },
+        suggestedCommentBody: { type: "string" },
+        localFilesInspected: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional local file paths inspected to reach this conclusion."
+        }
+      },
+      required: ["ticketId", "verdict", "confidence", "summary"],
       additionalProperties: false
     }
   }

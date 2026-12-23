@@ -139,6 +139,10 @@ import { applyThemeMode, resolveThemeMode } from "./utils/theme";
 import { selectPersonalAgentStatus } from "./utils/agentStatus";
 import { selectInboxSummary } from "./utils/inbox";
 import { selectPendingConsentDispatches } from "./utils/handoff";
+import {
+  clearPendingOpenRouterPkce,
+  readPendingOpenRouterPkce,
+} from "./utils/openrouterPkce";
 import { getShortcutHints } from "./utils/platform";
 import {
   canNavBack,
@@ -191,9 +195,23 @@ function readInitialQueryParams(): {
   settings: SettingsSectionId | null;
   demoTools: boolean;
   adminMetrics: boolean;
+  openRouterAuth: {
+    code: string;
+    codeVerifier: string;
+    projectId: string;
+    model: string;
+    mode?: "federated_agents" | "byok_llm";
+  } | null;
 } {
   if (typeof window === "undefined") {
-    return { view: "workflow", nodeId: null, settings: null, demoTools: false, adminMetrics: false };
+    return {
+      view: "workflow",
+      nodeId: null,
+      settings: null,
+      demoTools: false,
+      adminMetrics: false,
+      openRouterAuth: null,
+    };
   }
   try {
     const sp = new URLSearchParams(window.location.search);
@@ -208,16 +226,54 @@ function readInitialQueryParams(): {
       "device",
       "members_invites",
       "groups",
+      "steward",
       "project_governance",
     ];
-    const settings = s && validSettings.includes(s) ? s : null;
+    let settings = s && validSettings.includes(s) ? s : null;
     const demoTools = sp.get("demo") === "1";
     const adminMetrics =
       sp.get("admin") === "metrics" ||
       window.location.hash.toLowerCase() === "#admin-metrics";
-    return { view, nodeId, settings, demoTools, adminMetrics };
+
+    let openRouterAuth: {
+      code: string;
+      codeVerifier: string;
+      projectId: string;
+      model: string;
+      mode?: "federated_agents" | "byok_llm";
+    } | null = null;
+    const rawCode = sp.get("code")?.trim();
+    const pendingPkce = rawCode ? readPendingOpenRouterPkce() : null;
+    if (rawCode && pendingPkce) {
+      openRouterAuth = {
+        code: rawCode,
+        codeVerifier: pendingPkce.codeVerifier,
+        projectId: pendingPkce.projectId,
+        model: pendingPkce.model,
+        ...(pendingPkce.mode ? { mode: pendingPkce.mode } : {}),
+      };
+      settings = "steward";
+      // Strip one-time ?code=... from the address bar immediately so refresh never replays it.
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("code");
+        cleanUrl.searchParams.set("settings", "steward");
+        window.history.replaceState(window.history.state, "", cleanUrl.toString());
+      } catch {
+        // ignore history error
+      }
+    }
+
+    return { view, nodeId, settings, demoTools, adminMetrics, openRouterAuth };
   } catch {
-    return { view: "workflow", nodeId: null, settings: null, demoTools: false, adminMetrics: false };
+    return {
+      view: "workflow",
+      nodeId: null,
+      settings: null,
+      demoTools: false,
+      adminMetrics: false,
+      openRouterAuth: null,
+    };
   }
 }
 
@@ -244,6 +300,7 @@ export function App() {
   const prevHasLiveAgentRef = useRef<boolean | null>(null);
   const simAutoAdvancedRef = useRef(false);
   const simAutoAdvanceTimerRef = useRef<number | null>(null);
+  const openRouterAuthHandledRef = useRef(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialQuery.settings,
@@ -1818,6 +1875,65 @@ export function App() {
         showToast(trError(err instanceof Error ? err.message : String(err)));
       });
   }, [activeProfile, showToast, t, trError]);
+
+  // Complete OpenRouter OAuth PKCE callback seamlessly on the backend once signed in
+  useEffect(() => {
+    const pending = initialQuery.openRouterAuth;
+    if (
+      !pending ||
+      openRouterAuthHandledRef.current ||
+      !activeProfile ||
+      !isProfileSessionValid(activeProfile) ||
+      !projectsLoaded
+    ) {
+      return;
+    }
+    openRouterAuthHandledRef.current = true;
+    clearPendingOpenRouterPkce();
+
+    const targetProjectId = projects.some((p) => p.id === pending.projectId)
+      ? pending.projectId
+      : activeProjectId;
+    if (!targetProjectId) return;
+
+    if (targetProjectId !== activeProjectId) {
+      setActiveProjectId(targetProjectId);
+    }
+    setSettingsSection("steward");
+    showToast(t("正在完成 OpenRouter 授权连接…", "Completing OpenRouter connection…"));
+
+    void rossyApi
+      .exchangeCoordinatorOpenRouterPkce(targetProjectId, {
+        code: pending.code,
+        codeVerifier: pending.codeVerifier,
+        model: pending.model,
+        enabled: true,
+        ...(pending.mode ? { mode: pending.mode } : {}),
+      })
+      .then(() => {
+        showToast(
+          t(
+            "OpenRouter 一键授权成功，AI 深度理解已开启",
+            "OpenRouter connected — AI Deep Understanding is now active",
+          ),
+        );
+        window.dispatchEvent(new CustomEvent("rossy:coordinator-settings-updated"));
+        void refreshWorkspace();
+      })
+      .catch((err) => {
+        showToast(trError(err instanceof Error ? err.message : String(err)));
+      });
+  }, [
+    initialQuery.openRouterAuth,
+    activeProfile,
+    projectsLoaded,
+    projects,
+    activeProjectId,
+    refreshWorkspace,
+    showToast,
+    t,
+    trError,
+  ]);
 
   // Auto-advance from Stage 2B live canvas mission card to Stage 3 (Invite) once both
   // doc consumption by personal AI and AI draft node resolution are completed!

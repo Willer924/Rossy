@@ -42,6 +42,7 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
   const awaiting = (Array.isArray(payload.awaitingConsentItems) ? payload.awaitingConsentItems : []).filter((item) => !alreadyRemindedIds.has(item.dispatchId));
   const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
   const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
+  const coordTickets = (Array.isArray(payload.coordinationTickets) ? payload.coordinationTickets : []).filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
   const sections = [];
   const consumedIds = [];
   const newlyRemindedIds = [];
@@ -127,6 +128,25 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
         lines.push(
           `- [\u534F\u4F5C\u8BF7\u6C42] ${item.senderName} \u5728 ${item.nodeTitle} \u53D1\u8D77\u4E86\u8BF7\u6C42\uFF1A${item.summary || "\u65E0"}\uFF08\u82E5\u7528\u6237\u540C\u610F\uFF0C\u8BF7\u8C03\u7528 rossy_read_feed(nodeId="${item.nodeId}")\uFF09`
         );
+      }
+    }
+    sections.push(lines.join("\n"));
+  }
+  if (coordTickets.length > 0) {
+    const lines = [
+      "[Rossy \u8DE8\u6210\u5458\u534F\u540C\u8BC4\u4F30\u5DE5\u5355 \xB7 \u672C\u5730\u4EE3\u7801\u590D\u6838]",
+      "\u4EE5\u4E0B\u5DE5\u5355\u9700\u8981\u4F60\u7ED3\u5408\u5F53\u524D\u672C\u5730\u4EE3\u7801\u5E93\u8FDB\u884C 1 \u8F6E\u5FEB\u901F\u6838\u67E5\uFF0C\u6838\u67E5\u5B8C\u6210\u540E\u8C03\u7528 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) \u9759\u9ED8\u63D0\u4EA4\u7ED3\u8BBA\uFF08\u65E0\u9700\u5728\u516C\u5F00\u8BA8\u8BBA\u533A\u5237\u5C4F\uFF09\uFF1A"
+    ];
+    for (const tk of coordTickets.slice(0, 3)) {
+      newlyRemindedIds.push(`ticket:${tk.ticketId}`);
+      lines.push(
+        `- [\u5DE5\u5355 ${tk.ticketId}] (${tk.scenario}) ${tk.triggerSummary} | \u6D89\u53CA\u8282\u70B9: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | \u590D\u6838\u73B0\u6709\u5361\u7247 ${tk.proposalId}` : ""}`
+      );
+      if (tk.chainDossierText) {
+        lines.push("  \u94FE\u8DEF\u7B80\u62A5\u6458\u8981\uFF1A");
+        for (const dLine of tk.chainDossierText.split("\n").slice(0, 12)) {
+          lines.push(`    ${dLine}`);
+        }
       }
     }
     sections.push(lines.join("\n"));

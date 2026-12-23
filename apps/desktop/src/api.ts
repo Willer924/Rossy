@@ -20,6 +20,19 @@ import type {
   AutonomyLevel,
   ChatBotEventType,
   ChatBotPlatform,
+  CoordinationTicket,
+  CoordinationTicketStatus,
+  CoordinatorCompatMode,
+  CoordinatorFallbackPolicy,
+  CoordinatorHealthMetrics,
+  CoordinatorMode,
+  CoordinatorOllamaDetectResult,
+  CoordinatorProposal,
+  CoordinatorProposalStatus,
+  CoordinatorQuietHours,
+  CoordinatorRun,
+  CoordinatorScenario,
+  CoordinatorSettings,
   DetectedLocalAgent,
   ExecutionFinishEvent,
   ExecutionRunnerInfo,
@@ -59,6 +72,7 @@ import type {
   SimilarItemMatch,
   SteeringDirective,
   SimulateHandoffResult,
+  ThreadItem,
   WeeklyReportPushResult,
   Workspace,
   WorkspaceInvite,
@@ -1521,6 +1535,162 @@ export const rossyApi = {
     apiJson<{ metrics: ProjectEfficiencyMetrics }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/efficiency-metrics?days=${encodeURIComponent(String(days))}`,
     ),
+
+  // ---- Built-in Lightweight Coordinator Agent (Rossy Steward) ----
+
+  getCoordinatorSettings: (projectId: string) =>
+    apiJson<{ settings: CoordinatorSettings }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/settings`,
+    ),
+
+  updateCoordinatorSettings: (
+    projectId: string,
+    input: {
+      enabled?: boolean;
+      mode?: CoordinatorMode;
+      fallbackPolicy?: CoordinatorFallbackPolicy;
+      federatedTimeoutSeconds?: number;
+      llmProvider?: string;
+      apiBaseUrl?: string;
+      model?: string;
+      compatMode?: CoordinatorCompatMode;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      copyLlmFromProjectId?: string;
+      enabledScenarios?: CoordinatorScenario[];
+      dailyTokenLimit?: number;
+      maxProactiveCardsPerDay?: number;
+      quietHours?: Partial<CoordinatorQuietHours>;
+    },
+  ) =>
+    apiJson<{ settings: CoordinatorSettings }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/settings`,
+      { method: "PUT", body: JSON.stringify(input) },
+    ),
+
+  testCoordinatorConnection: (
+    projectId: string,
+    override?: {
+      apiBaseUrl?: string;
+      model?: string;
+      apiKey?: string;
+      compatMode?: CoordinatorCompatMode;
+    },
+  ) =>
+    apiJson<{
+      result: {
+        ok: boolean;
+        latencyMs: number;
+        supportsToolCalls: boolean;
+        resolvedCompatMode: "tool_calls" | "json_react";
+        error?: string;
+      };
+    }>(`/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/test-connection`, {
+      method: "POST",
+      body: JSON.stringify(override ?? {}),
+    }),
+
+  exchangeCoordinatorOpenRouterPkce: (
+    projectId: string,
+    input: {
+      code: string;
+      codeVerifier: string;
+      model?: string;
+      enabled?: boolean;
+      mode?: CoordinatorMode;
+    },
+  ) =>
+    apiJson<{ settings: CoordinatorSettings; keyHint: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/oauth/openrouter/exchange`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  detectCoordinatorLocalOllama: (projectId: string) =>
+    apiJson<{ result: CoordinatorOllamaDetectResult }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/detect-ollama`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  listCoordinatorProposals: (
+    projectId: string,
+    options?: { status?: CoordinatorProposalStatus[]; nodeId?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (options?.status && options.status.length > 0) {
+      qs.set("status", options.status.join(","));
+    }
+    if (options?.nodeId) qs.set("nodeId", options.nodeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiJson<{ proposals: CoordinatorProposal[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/proposals${suffix}`,
+    );
+  },
+
+  resolveCoordinatorProposal: (
+    proposalId: string,
+    input: {
+      decision: "accept" | "edit_and_accept" | "dismiss";
+      applySteerings?: Array<{
+        targetNodeId: string;
+        targetMemberId?: string;
+        targetAgentId?: string;
+        body: string;
+        priority?: "normal" | "urgent";
+      }>;
+      postComment?: boolean;
+      commentNodeId?: string;
+      commentBody?: string;
+      note?: string;
+    },
+  ) =>
+    apiJson<{
+      proposal: CoordinatorProposal;
+      createdSteerings: SteeringDirective[];
+      createdComment?: ThreadItem;
+    }>(`/api/v1/coordinator/proposals/${encodeURIComponent(proposalId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  listCoordinatorRuns: (projectId: string, limit = 30) =>
+    apiJson<{ runs: CoordinatorRun[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/runs?limit=${encodeURIComponent(String(limit))}`,
+    ),
+
+  getCoordinatorHealthMetrics: (projectId: string, days = 14) =>
+    apiJson<{ metrics: CoordinatorHealthMetrics }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/health?days=${encodeURIComponent(String(days))}`,
+    ),
+
+  triggerCoordinatorManualCheck: (
+    projectId: string,
+    input?: { scenario?: CoordinatorScenario; nodeId?: string; artifactId?: string },
+  ) =>
+    apiJson<{ run: CoordinatorRun | null; message: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/trigger-patrol`,
+      { method: "POST", body: JSON.stringify(input ?? {}) },
+    ),
+
+  listCoordinationTickets: (
+    projectId: string,
+    options?: { status?: CoordinationTicketStatus[]; onlyMine?: boolean },
+  ) => {
+    const qs = new URLSearchParams();
+    if (options?.status && options.status.length > 0) {
+      qs.set("status", options.status.join(","));
+    }
+    if (options?.onlyMine) qs.set("onlyMine", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiJson<{ tickets: CoordinationTicket[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/coordinator/tickets${suffix}`,
+    );
+  },
+
+  requestCoordinatorAgentReview: (proposalId: string) =>
+    apiJson<{ ticket: CoordinationTicket; proposal: CoordinatorProposal }>(
+      `/api/v1/coordinator/proposals/${encodeURIComponent(proposalId)}/request-agent-review`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
 };
 
 export function subscribeRossyEvents(
@@ -1558,6 +1728,10 @@ export function subscribeRossyEvents(
     "steering.created",
     "steering.updated",
     "presence.updated",
+    "coordinator.proposal_created",
+    "coordinator.proposal_updated",
+    "coordinator.proposal_resolved",
+    "coordinator.ticket_opened",
   ];
 
   const connect = async () => {

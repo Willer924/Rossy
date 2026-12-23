@@ -129,6 +129,7 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   activeLeases?: FileLease[];
   activeSession?: AgentSession;
   pendingSteeringCount?: number;
+  pendingStewardCount?: number;
   presentMembers?: ProjectPresenceMember[];
   microChildren: EnrichedWorkNode[];
   assigneePickerOpen: boolean;
@@ -562,6 +563,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     activeLeases = [],
     activeSession,
     pendingSteeringCount = 0,
+    pendingStewardCount = 0,
     presentMembers = [],
     microChildren,
     assigneePickerOpen,
@@ -661,7 +663,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
             )}
 
             {/* Live Agent Session, Advisory File Leases & Online Teammate Presence */}
-            {(activeSession || activeLeases.length > 0 || pendingSteeringCount > 0 || presentMembers.length > 0) && (
+            {(activeSession || activeLeases.length > 0 || pendingSteeringCount > 0 || pendingStewardCount > 0 || presentMembers.length > 0) && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
                 {activeSession && activeSession.state !== "complete" && (
                   <span
@@ -695,6 +697,14 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                 {pendingSteeringCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
                     {t(`纠偏 ${pendingSteeringCount}`, `Steer ${pendingSteeringCount}`)}
+                  </span>
+                )}
+                {pendingStewardCount > 0 && (
+                  <span
+                    title={t("协作助手发现需要关注的交接或冲突提醒", "Collab Assistant has alignment reminders")}
+                    className="inline-flex items-center gap-1 rounded-tag bg-warn-soft px-1.5 py-0.5 font-medium text-warn"
+                  >
+                    {t(`助手 ${pendingStewardCount}`, `Assist ${pendingStewardCount}`)}
                   </span>
                 )}
                 {presentMembers.slice(0, 3).map((pm) => (
@@ -1816,6 +1826,9 @@ function SpatialWorkflowCanvas({
       const pendingSteeringCount = (snapshot.steeringDirectives ?? []).filter(
         (d) => d.nodeId === wn.id && (d.status === "pending" || d.status === "delivered"),
       ).length;
+      const pendingStewardCount = (snapshot.coordinatorProposals ?? []).filter(
+        (p) => p.status === "pending" && p.relatedNodeIds.includes(wn.id),
+      ).length;
       const presentMembers = effectivePresence.filter(
         (p) => p.focusedNodeId === wn.id && p.memberId !== currentMemberId,
       );
@@ -1901,6 +1914,7 @@ function SpatialWorkflowCanvas({
           activeLeases,
           ...(activeSession ? { activeSession } : {}),
           pendingSteeringCount,
+          pendingStewardCount,
           presentMembers,
           microChildren,
           assigneePickerOpen: assigneeAnchor?.nodeId === wn.id,
