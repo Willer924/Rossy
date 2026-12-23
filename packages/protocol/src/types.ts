@@ -181,6 +181,8 @@ export interface ArtifactRef {
   version?: number;
   /** Concise executive summary / key changes for human & downstream Agent handoff. */
   summary?: string;
+  /** Structured contract highlights (endpoints, payload fields, error codes, exported types) for downstream & on-call coordination. */
+  contractHighlights?: string[];
   /** Optional explicit handoff target members (defaults to downstream node owners when omitted). */
   handoffToMemberIds?: string[];
   /** Per-member acknowledgment log for this artifact version. */
@@ -897,6 +899,12 @@ export interface AgentSession {
   currentStep: string;
   planSummary?: string;
   plannedFiles: string[];
+  /** Optional structured contract highlights exposed/modified in this node (endpoints, schemas, exported types). */
+  contractHighlights?: string[];
+  /** Optional assumptions this node depends on from upstream nodes. */
+  upstreamAssumptions?: string[];
+  /** Optional concise blocker reason when stuck or awaiting external input. */
+  blockerReason?: string;
   planStatus: AgentPlanReviewStatus;
   planReviewNote?: string;
   startedAt: string;

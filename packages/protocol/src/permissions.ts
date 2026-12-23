@@ -34,10 +34,12 @@ export function requiredScopeForMcpTool(
     case "rossy_read_artifact":
     case "rossy_list_file_leases":
     case "rossy_list_project_lore":
+    case "rossy_list_coordination_tickets":
       return "read";
     case "rossy_get_owner_drafts":
       return "owner_private";
     case "rossy_vote_ownership":
+    case "rossy_submit_coordination_assessment":
       return "triage";
     case "rossy_claim_or_assign":
       return args.mode === "recommend" ? "read" : "write_collab";
@@ -150,6 +152,13 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/steering$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/steering\/[^/]+\/dismiss$/.test(path)) ||
     (m === "DELETE" && /^\/api\/v1\/projects\/[^/]+\/lore\/[^/]+$/.test(path)) ||
+    (m === "PUT" && /^\/api\/v1\/projects\/[^/]+\/coordinator\/settings$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/coordinator\/test-connection$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/coordinator\/trigger-patrol$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/coordinator\/oauth\/openrouter\/exchange$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/coordinator\/detect-ollama$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/coordinator\/proposals\/[^/]+\/resolve$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/coordinator\/proposals\/[^/]+\/request-agent-review$/.test(path)) ||
     (m === "POST" && path === "/api/v1/projects")
   ) {
     return "human_only";
@@ -164,6 +173,7 @@ export function requiredScopeForRestRoute(
   }
 
   if (/^\/api\/v1\/requests\/[^/]+\/(votes|finalize-triage)$/.test(path)) return "triage";
+  if (/^\/api\/v1\/coordinator\/tickets\/[^/]+\/assessments$/.test(path)) return "triage";
   if (/^\/api\/v1\/demo\/requests\/[^/]+\/simulate-triage$/.test(path)) return "triage";
   if (
     path === "/api/v1/worktrees" ||

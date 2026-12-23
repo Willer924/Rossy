@@ -395,6 +395,10 @@ export class SnapshotService {
       viewerMemberId,
     );
     const presence = this.host.intel.listProjectPresence(projectId, viewerMemberId);
+    const coordinatorProposals = this.host.coordinator.listProposals(projectId, viewerMemberId, {
+      limit: 60,
+    });
+    const coordinatorStatus = this.host.coordinator.getStatusSummary(projectId, viewerMemberId);
 
     return {
       ...(workspace ? { workspace } : {}),
@@ -420,6 +424,8 @@ export class SnapshotService {
       agentSessions,
       steeringDirectives,
       presence,
+      coordinatorProposals,
+      coordinatorStatus,
     };
   }
 

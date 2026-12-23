@@ -18,6 +18,11 @@ import {
   type AutonomyLevel,
   type ChatBotEventType,
   type ChatBotPlatform,
+  type CoordinatorCompatMode,
+  type CoordinatorMode,
+  type CoordinatorProposalStatus,
+  type CoordinatorQuietHours,
+  type CoordinatorScenario,
   type GitHubPrInfo,
   type GroupColor,
   type InferredNodeStatus,
@@ -2013,6 +2018,9 @@ export function createRossyHttpServer(
           ...(role ? { role } : {}),
           ...(typeof body.logicalKey === "string" ? { logicalKey: body.logicalKey } : {}),
           ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          ...(Array.isArray(body.contractHighlights)
+            ? { contractHighlights: body.contractHighlights.map((c) => String(c)) }
+            : {}),
           ...(Array.isArray(body.handoffToMemberIds)
             ? { handoffToMemberIds: body.handoffToMemberIds.map(String) }
             : {}),
@@ -3037,6 +3045,13 @@ export function createRossyHttpServer(
           ...(Array.isArray(body.plannedFiles)
             ? { plannedFiles: body.plannedFiles.map((p) => String(p)) }
             : {}),
+          ...(Array.isArray(body.contractHighlights)
+            ? { contractHighlights: body.contractHighlights.map((c) => String(c)) }
+            : {}),
+          ...(Array.isArray(body.upstreamAssumptions)
+            ? { upstreamAssumptions: body.upstreamAssumptions.map((a) => String(a)) }
+            : {}),
+          ...(typeof body.blockerReason === "string" ? { blockerReason: body.blockerReason } : {}),
           ...(typeof body.agentId === "string" && body.agentId ? { agentId: body.agentId } : {}),
         });
         reply(200, result);
@@ -3148,6 +3163,322 @@ export function createRossyHttpServer(
         const rawDays = Number(url.searchParams.get("days") ?? "30");
         const metrics = service.getProjectEfficiencyMetrics(auth, projectId, rawDays);
         reply(200, { metrics });
+        return;
+      }
+
+      // ---- Built-in Lightweight Coordinator Agent (Rossy Steward) ----
+      const coordSettingsMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/settings$/.exec(path);
+      if (coordSettingsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordSettingsMatch[1]!);
+        if (method === "GET") {
+          const settings = service.getCoordinatorSettings(auth, projectId);
+          reply(200, { settings });
+          return;
+        }
+        if (method === "PUT") {
+          const body = await readJsonBody(req);
+          const settings = service.updateCoordinatorSettings(auth, projectId, {
+            ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+            ...(body.mode === "federated_agents" ||
+            body.mode === "rules_only" ||
+            body.mode === "byok_llm" ||
+            body.mode === "trial_llm"
+              ? { mode: body.mode as CoordinatorMode }
+              : {}),
+            ...(body.fallbackPolicy === "cloud_then_rules" || body.fallbackPolicy === "rules_only"
+              ? { fallbackPolicy: body.fallbackPolicy as "cloud_then_rules" | "rules_only" }
+              : {}),
+            ...(typeof body.federatedTimeoutSeconds === "number"
+              ? { federatedTimeoutSeconds: body.federatedTimeoutSeconds }
+              : {}),
+            ...(typeof body.llmProvider === "string" ? { llmProvider: body.llmProvider } : {}),
+            ...(typeof body.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
+            ...(typeof body.model === "string" ? { model: body.model } : {}),
+            ...(body.compatMode === "auto" || body.compatMode === "tool_calls" || body.compatMode === "json_react"
+              ? { compatMode: body.compatMode as CoordinatorCompatMode }
+              : {}),
+            ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+            ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+            ...(typeof body.copyLlmFromProjectId === "string"
+              ? { copyLlmFromProjectId: body.copyLlmFromProjectId }
+              : {}),
+            ...(Array.isArray(body.enabledScenarios)
+              ? { enabledScenarios: body.enabledScenarios.map(String) as CoordinatorScenario[] }
+              : {}),
+            ...(typeof body.dailyTokenLimit === "number"
+              ? { dailyTokenLimit: body.dailyTokenLimit }
+              : {}),
+            ...(typeof body.maxProactiveCardsPerDay === "number"
+              ? { maxProactiveCardsPerDay: body.maxProactiveCardsPerDay }
+              : {}),
+            ...(body.quietHours && typeof body.quietHours === "object"
+              ? { quietHours: body.quietHours as Partial<CoordinatorQuietHours> }
+              : {}),
+          });
+          reply(200, { settings });
+          return;
+        }
+      }
+
+      const coordTestMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/test-connection$/.exec(path);
+      if (method === "POST" && coordTestMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordTestMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = await service.testCoordinatorConnection(auth, projectId, {
+          ...(typeof body.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
+          ...(typeof body.model === "string" ? { model: body.model } : {}),
+          ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+          ...(body.compatMode === "auto" || body.compatMode === "tool_calls" || body.compatMode === "json_react"
+            ? { compatMode: body.compatMode as CoordinatorCompatMode }
+            : {}),
+        });
+        reply(200, { result });
+        return;
+      }
+
+      const coordOpenRouterExchangeMatch =
+        /^\/api\/v1\/projects\/([^/]+)\/coordinator\/oauth\/openrouter\/exchange$/.exec(path);
+      if (method === "POST" && coordOpenRouterExchangeMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordOpenRouterExchangeMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = await service.exchangeCoordinatorOpenRouterPkce(auth, projectId, {
+          code: typeof body.code === "string" ? body.code : "",
+          codeVerifier: typeof body.codeVerifier === "string" ? body.codeVerifier : "",
+          ...(typeof body.model === "string" ? { model: body.model } : {}),
+          ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+          ...(body.mode === "federated_agents" || body.mode === "byok_llm"
+            ? { mode: body.mode as CoordinatorMode }
+            : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const coordDetectOllamaMatch =
+        /^\/api\/v1\/projects\/([^/]+)\/coordinator\/detect-ollama$/.exec(path);
+      if (method === "POST" && coordDetectOllamaMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordDetectOllamaMatch[1]!);
+        const result = await service.detectCoordinatorLocalOllama(auth, projectId);
+        reply(200, { result });
+        return;
+      }
+
+      const coordProposalsMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/proposals$/.exec(path);
+      if (method === "GET" && coordProposalsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordProposalsMatch[1]!);
+        service.access.assertCanAccessProject(auth, projectId);
+        const statusParam = url.searchParams.get("status")?.trim();
+        const nodeId = url.searchParams.get("nodeId")?.trim() || undefined;
+        const allowedStatuses: CoordinatorProposalStatus[] = [
+          "pending",
+          "accepted",
+          "edited_and_accepted",
+          "dismissed",
+          "expired",
+        ];
+        const statuses = statusParam
+          ? statusParam
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s): s is CoordinatorProposalStatus =>
+                allowedStatuses.includes(s as CoordinatorProposalStatus),
+              )
+          : undefined;
+        const proposals = service.listCoordinatorProposals(projectId, auth.memberId, {
+          ...(statuses && statuses.length > 0 ? { statuses } : {}),
+          ...(nodeId ? { nodeId } : {}),
+        });
+        reply(200, { proposals });
+        return;
+      }
+
+      const coordResolveMatch = /^\/api\/v1\/coordinator\/proposals\/([^/]+)\/resolve$/.exec(path);
+      if (method === "POST" && coordResolveMatch) {
+        const auth = resolveAuth(req, service);
+        const proposalId = decodeURIComponent(coordResolveMatch[1]!);
+        const body = await readJsonBody(req);
+        const rawDecision = String(body.decision ?? "accept");
+        const decision: "accept" | "edit_and_accept" | "dismiss" =
+          rawDecision === "dismiss" || rawDecision === "edit_and_accept"
+            ? rawDecision
+            : "accept";
+        const applySteerings = Array.isArray(body.applySteerings)
+          ? (body.applySteerings as Array<Record<string, unknown>>).map((s) => ({
+              targetNodeId: String(s.targetNodeId ?? ""),
+              ...(typeof s.targetMemberId === "string" ? { targetMemberId: s.targetMemberId } : {}),
+              ...(typeof s.targetAgentId === "string" ? { targetAgentId: s.targetAgentId } : {}),
+              body: String(s.body ?? ""),
+              ...(s.priority === "urgent" || s.priority === "normal"
+                ? { priority: s.priority as "normal" | "urgent" }
+                : {}),
+            }))
+          : undefined;
+        const result = service.resolveCoordinatorProposal(auth, proposalId, {
+          decision,
+          ...(applySteerings !== undefined ? { applySteerings } : {}),
+          ...(body.postComment === true ? { postComment: true } : {}),
+          ...(typeof body.commentNodeId === "string" ? { commentNodeId: body.commentNodeId } : {}),
+          ...(typeof body.commentBody === "string" ? { commentBody: body.commentBody } : {}),
+          ...(typeof body.note === "string" ? { note: body.note } : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const coordRunsMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/runs$/.exec(path);
+      if (method === "GET" && coordRunsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordRunsMatch[1]!);
+        service.access.assertCanAccessProject(auth, projectId);
+        const limit = Number(url.searchParams.get("limit") ?? "30") || 30;
+        const runs = service.listCoordinatorRuns(projectId, auth.memberId, limit);
+        reply(200, { runs });
+        return;
+      }
+
+      const coordHealthMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/health$/.exec(path);
+      if (method === "GET" && coordHealthMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordHealthMatch[1]!);
+        const days = Number(url.searchParams.get("days") ?? "14") || 14;
+        const metrics = service.getCoordinatorHealthMetrics(auth, projectId, days);
+        reply(200, { metrics });
+        return;
+      }
+
+      const coordTriggerMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/trigger-patrol$/.exec(path);
+      if (method === "POST" && coordTriggerMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordTriggerMatch[1]!);
+        const body = await readJsonBody(req);
+        const scenario: CoordinatorScenario | undefined =
+          body.scenario === "handoff_drift" ||
+          body.scenario === "plan_alignment" ||
+          body.scenario === "blocker_cascade"
+            ? body.scenario
+            : undefined;
+        const resPayload = await service.triggerCoordinatorManualCheck(auth, projectId, {
+          ...(scenario ? { scenario } : {}),
+          ...(typeof body.nodeId === "string" && body.nodeId.trim()
+            ? { nodeId: body.nodeId.trim() }
+            : {}),
+          ...(typeof body.artifactId === "string" && body.artifactId.trim()
+            ? { artifactId: body.artifactId.trim() }
+            : {}),
+        });
+        reply(200, resPayload);
+        return;
+      }
+
+      const coordTicketsMatch = /^\/api\/v1\/projects\/([^/]+)\/coordinator\/tickets$/.exec(path);
+      if (method === "GET" && coordTicketsMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(coordTicketsMatch[1]!);
+        const onlyMine = url.searchParams.get("onlyMine") === "true";
+        const statusParam = url.searchParams.get("status")?.trim();
+        const allowedStatuses = [
+          "open",
+          "converged_noop",
+          "converged_proposed",
+          "fallback_cloud",
+          "fallback_rules",
+          "expired",
+        ] as const;
+        type AllowedTicketStatus = (typeof allowedStatuses)[number];
+        const statuses = statusParam
+          ? statusParam
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s): s is AllowedTicketStatus =>
+                (allowedStatuses as readonly string[]).includes(s),
+              )
+          : undefined;
+        const tickets = service.listCoordinationTickets(auth, projectId, {
+          ...(statuses && statuses.length > 0 ? { statuses } : {}),
+          onlyMine,
+        });
+        reply(200, { tickets });
+        return;
+      }
+
+      const coordAssessMatch = /^\/api\/v1\/coordinator\/tickets\/([^/]+)\/assessments$/.exec(path);
+      if (method === "POST" && coordAssessMatch) {
+        const auth = resolveAuth(req, service);
+        const ticketId = decodeURIComponent(coordAssessMatch[1]!);
+        const body = await readJsonBody(req);
+        const evidence = Array.isArray(body.evidence)
+          ? (body.evidence as Array<Record<string, unknown>>)
+              .filter((e) => e && typeof e.quote === "string")
+              .map((e) => ({
+                ...(typeof e.sourceKind === "string"
+                  ? {
+                      sourceKind: e.sourceKind as
+                        | "artifact_diff"
+                        | "plan_summary"
+                        | "file_lease"
+                        | "thread"
+                        | "lore"
+                        | "dag_blocker"
+                        | "local_code"
+                        | "contract_snapshot",
+                    }
+                  : {}),
+                ...(typeof e.sourceId === "string" ? { sourceId: e.sourceId } : {}),
+                ...(typeof e.label === "string" ? { label: e.label } : {}),
+                quote: String(e.quote),
+              }))
+          : undefined;
+        const result = service.submitCoordinationAssessment(auth, ticketId, {
+          verdict: String(body.verdict ?? "abstain") as
+            | "aligned"
+            | "conflict"
+            | "impacted"
+            | "needs_human"
+            | "abstain",
+          confidence: Number(body.confidence ?? 0.85),
+          summary: String(body.summary ?? ""),
+          ...(typeof body.conflictKind === "string"
+            ? {
+                conflictKind: body.conflictKind as
+                  | "file_overlap"
+                  | "contract_mismatch"
+                  | "lore_violation"
+                  | "duplicate_work",
+              }
+            : {}),
+          ...(evidence ? { evidence } : {}),
+          ...(typeof body.suggestedSteeringBody === "string"
+            ? { suggestedSteeringBody: body.suggestedSteeringBody }
+            : {}),
+          ...(typeof body.suggestedTargetNodeId === "string"
+            ? { suggestedTargetNodeId: body.suggestedTargetNodeId }
+            : {}),
+          ...(body.suggestedPriority === "urgent" || body.suggestedPriority === "normal"
+            ? { suggestedPriority: body.suggestedPriority as "normal" | "urgent" }
+            : {}),
+          ...(typeof body.suggestedCommentBody === "string"
+            ? { suggestedCommentBody: body.suggestedCommentBody }
+            : {}),
+          ...(Array.isArray(body.localFilesInspected)
+            ? { localFilesInspected: body.localFilesInspected.map((f) => String(f)) }
+            : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const coordRequestReviewMatch =
+        /^\/api\/v1\/coordinator\/proposals\/([^/]+)\/request-agent-review$/.exec(path);
+      if (method === "POST" && coordRequestReviewMatch) {
+        const auth = resolveAuth(req, service);
+        const proposalId = decodeURIComponent(coordRequestReviewMatch[1]!);
+        const result = service.requestCoordinatorAgentReview(auth, proposalId);
+        reply(200, result);
         return;
       }
 
