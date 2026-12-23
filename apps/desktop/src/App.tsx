@@ -63,7 +63,11 @@ import { Avatar, GroupSwatch } from "./components/Identity";
 import type { NodeCreatePreset } from "./components/NodeCreateDialog";
 import { OnboardingBar } from "./components/OnboardingBar";
 import type { OnboardingStage } from "./components/OnboardingSpotlightModal";
-import type { SettingsSectionId } from "./components/SettingsCenter";
+import {
+  normalizeSettingsSectionId,
+  type SettingsSectionId,
+} from "./components/settings/types";
+import { playNotificationChime } from "./utils/sound";
 import { ConfirmDialog, Dialog } from "./components/ui/Dialog";
 import { ToastStack, type ToastNotice } from "./components/ui/ToastStack";
 
@@ -218,18 +222,7 @@ function readInitialQueryParams(): {
     const v = sp.get("view");
     const view = v === "inbox" || v === "worktrees" ? v : "workflow";
     const nodeId = sp.get("node") || null;
-    const s = sp.get("settings") as SettingsSectionId | null;
-    const validSettings: SettingsSectionId[] = [
-      "profile",
-      "notifications",
-      "my_agents",
-      "device",
-      "members_invites",
-      "groups",
-      "steward",
-      "project_governance",
-    ];
-    let settings = s && validSettings.includes(s) ? s : null;
+    let settings = normalizeSettingsSectionId(sp.get("settings"));
     const demoTools = sp.get("demo") === "1";
     const adminMetrics =
       sp.get("admin") === "metrics" ||
@@ -318,7 +311,10 @@ export function App() {
     initialQuery.view,
   );
   const [workflowViewMode, setWorkflowViewMode] = useState<"map" | "list">("map");
-  const [filter, setFilter] = useState<WorkflowFilterState>(INITIAL_FILTER);
+  const [filter, setFilter] = useState<WorkflowFilterState>(() => ({
+    ...INITIAL_FILTER,
+    unmatchedDisplay: loadDeviceSettings().defaultUnmatchedDisplay ?? "dim",
+  }));
   const [expandAllSubNodes, setExpandAllSubNodes] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [sidebarHovered, setSidebarHovered] = useState(false);
@@ -424,6 +420,13 @@ export function App() {
 
   const resolvedTheme: "light" | "dark" =
     themeMode === "system" ? (systemDark ? "dark" : "light") : resolveThemeMode(themeMode);
+
+  const uiDensity = deviceSettings.uiDensity ?? "comfortable";
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.density = uiDensity;
+    }
+  }, [uiDensity]);
 
   // Close filter popover on outside click or Escape
   useEffect(() => {
@@ -1045,13 +1048,23 @@ export function App() {
       setFollowingMemberId(null);
       return;
     }
+    const privacy = deviceSettings.presencePrivacy ?? "full";
+    if (privacy === "invisible") {
+      void rossyApi.heartbeatPresence(activeProjectId, { leaving: true }).catch(() => {});
+      return;
+    }
     const projectId = activeProjectId;
     const sendBeat = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void rossyApi
         .heartbeatPresence(projectId, {
-          focusedNodeId: selectedNodeIdRef.current,
-          mode: selectedNodeIdRef.current ? "reviewing" : "viewing",
+          focusedNodeId: privacy === "online_only" ? null : selectedNodeIdRef.current,
+          mode:
+            privacy === "online_only"
+              ? "viewing"
+              : selectedNodeIdRef.current
+                ? "reviewing"
+                : "viewing",
         })
         .then((res) => {
           if (Array.isArray(res.presence)) setLivePresence(res.presence);
@@ -1066,11 +1079,14 @@ export function App() {
       clearInterval(timer);
       void rossyApi.heartbeatPresence(projectId, { leaving: true }).catch(() => {});
     };
-  }, [activeProfile, activeProjectId, serverOnline, selectedNodeId]);
+  }, [activeProfile, activeProjectId, serverOnline, selectedNodeId, deviceSettings.presencePrivacy]);
 
   const handleCanvasCursorMove = useCallback(
     (flowX: number, flowY: number) => {
       if (!activeProfile || !isProfileSessionValid(activeProfile) || !activeProjectId || !serverOnline) {
+        return;
+      }
+      if ((deviceSettingsRef.current.presencePrivacy ?? "full") !== "full") {
         return;
       }
       void rossyApi
@@ -1099,16 +1115,32 @@ export function App() {
     let pendingConflictBranch = "";
 
     const notify = (
-      category: "requests" | "elicitations" | "drafts" | "conflicts",
+      category:
+        | "requests"
+        | "elicitations"
+        | "drafts"
+        | "conflicts"
+        | "handoffs"
+        | "annotations"
+        | "coordinatorProposals"
+        | "coordinationTickets"
+        | "planReviews"
+        | "agentErrors"
+        | "leaseConflicts"
+        | "steering",
       title: string,
       body: string,
       forceBlocking = false,
     ) => {
       const prefs = deviceSettingsRef.current.notifications;
-      if (!prefs.desktopEnabled || !prefs[category]) return;
-      if (prefs.dndEnabled && !forceBlocking && isInsideDndWindow(prefs.dndStart, prefs.dndEnd)) {
+      if (!prefs.desktopEnabled) return;
+      if (prefs[category] === false) return;
+      if ((prefs.mutedProjectIds ?? []).includes(projectId)) return;
+      const canBypass = forceBlocking && (prefs.allowUrgentBypassDnd ?? true);
+      if (prefs.dndEnabled && !canBypass && isInsideDndWindow(prefs.dndStart, prefs.dndEnd)) {
         return;
       }
+      playNotificationChime(prefs.soundMode);
       nativeBridge.sendDesktopNotification(title, body).catch((err: unknown) => {
         console.warn("[rossy] desktop notification failed", err);
       });
@@ -1288,12 +1320,78 @@ export function App() {
             const ver = typeof data.version === "number" ? ` v${data.version}` : "";
             const sum = typeof data.summary === "string" ? data.summary : "";
             notify(
-              "requests",
+              "handoffs",
               "Rossy：收到新交接文档（待同意直读）",
               `${sender} 交付了 ${docTitle}${ver}${sum ? `：${sum.slice(0, 60)}` : ""}`,
               true,
             );
             showToast(`${sender} 交付了 ${docTitle}${ver}，可一键同意推给个人 Agent`);
+          }
+        } else if (eventType === "coordinator.proposal_created") {
+          const targets = Array.isArray(data.targetMemberIds)
+            ? (data.targetMemberIds as string[])
+            : [];
+          if (targets.length === 0 || targets.includes(memberId)) {
+            const propTitle = typeof data.title === "string" ? data.title : "跨人协同建议待确认";
+            notify(
+              "coordinatorProposals",
+              "Rossy 协作助手：新建议待确认",
+              propTitle,
+              data.severity === "urgent",
+            );
+          }
+        } else if (eventType === "coordinator.ticket_opened") {
+          const reqMembers = Array.isArray(data.requestedMemberIds)
+            ? (data.requestedMemberIds as string[])
+            : [];
+          if (reqMembers.includes(memberId)) {
+            notify(
+              "coordinationTickets",
+              "Rossy：跨成员联合评估工单",
+              "你的个人 Agent 收到一份新的跨节点协同评估工单",
+            );
+          }
+        } else if (eventType === "agent_session.updated") {
+          const st = typeof data.state === "string" ? data.state : "";
+          const planStatus = typeof data.planStatus === "string" ? data.planStatus : "";
+          const agentLabel = typeof data.agentName === "string" ? data.agentName : "Agent";
+          if (planStatus === "proposed") {
+            notify(
+              "planReviews",
+              "Rossy：Agent 预执行方案待审批",
+              `${agentLabel} 提交了新的执行方案，请确认后继续推进`,
+            );
+          } else if (st === "error" || st === "awaiting_input") {
+            notify(
+              "agentErrors",
+              st === "error" ? "Rossy：Agent 会话异常中断" : "Rossy：Agent 正在等待你的输入",
+              `${agentLabel} 需要关注`,
+              st === "error",
+            );
+          }
+        } else if (eventType === "steering.created") {
+          const targetMember = typeof data.targetMemberId === "string" ? data.targetMemberId : "";
+          const authorId = typeof data.authorMemberId === "string" ? data.authorMemberId : "";
+          const isUrgent = data.priority === "urgent";
+          if (targetMember === memberId && authorId !== memberId) {
+            const steerBody = typeof data.body === "string" ? data.body : "收到新的中途纠偏指令";
+            notify(
+              "steering",
+              isUrgent ? "Rossy：紧急中途纠偏" : "Rossy：中途纠偏指令",
+              steerBody.slice(0, 80),
+              isUrgent,
+            );
+          }
+        } else if (eventType === "file_lease.updated") {
+          const conflictCount = Number(data.conflictCount ?? 0);
+          const holder = typeof data.holderMemberId === "string" ? data.holderMemberId : "";
+          if (conflictCount > 0 && holder !== memberId) {
+            notify(
+              "leaseConflicts",
+              "Rossy：文件租约重叠预警",
+              `检测到 ${conflictCount} 处文件租约与队友编辑区域重叠`,
+              true,
+            );
           }
         } else if (eventType === "agent_dispatch.updated") {
           const reason = typeof data.reason === "string" ? data.reason : "";
@@ -1333,13 +1431,18 @@ export function App() {
   }, [activeProfile, activeProjectId, serverOnline, sseEpoch, loadProjectsAndSnapshot, showToast]);
 
   // B-14 fix: check `disposed` after EVERY await so stopping auto-watch never leaks listeners or restarts watcher
+  const activeProjectRepoPath =
+    (activeProjectId && deviceSettings.repoPathsByProject?.[activeProjectId]) ||
+    deviceSettings.repoPath;
+  const activeWatchInterval = deviceSettings.autoWatchIntervalSec ?? 12;
+
   useEffect(() => {
     if (
       !isTauriRuntime() ||
       !activeProfile ||
       !isProfileSessionValid(activeProfile) ||
       !deviceSettings.autoWatchEnabled ||
-      !deviceSettings.repoPath
+      !activeProjectRepoPath
     ) {
       return;
     }
@@ -1385,7 +1488,10 @@ export function App() {
       }
       unlisten = fn;
 
-      const msg = await nativeBridge.startWorktreeWatcher(deviceSettings.repoPath, 12);
+      const msg = await nativeBridge.startWorktreeWatcher(
+        activeProjectRepoPath,
+        activeWatchInterval,
+      );
       if (disposed) {
         void nativeBridge.stopWorktreeWatcher();
         return;
@@ -1407,7 +1513,8 @@ export function App() {
   }, [
     activeProfile,
     deviceSettings.autoWatchEnabled,
-    deviceSettings.repoPath,
+    activeProjectRepoPath,
+    activeWatchInterval,
     deviceSettings.autoWatchTargetNodeId,
     loadProjectsAndSnapshot,
     showToast,
@@ -2877,7 +2984,7 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSettingsSection("device")}
+              onClick={() => setSettingsSection("workbench")}
               className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink hover:bg-sunken"
             >
               {t("检查服务器设置", "Server Settings")}
@@ -3505,6 +3612,10 @@ export function App() {
                       onFlagWrongEdge={handleFlagWrongEdge}
                       livePresence={livePresence}
                       onCursorMove={handleCanvasCursorMove}
+                      defaultLayoutMode={deviceSettings.defaultCanvasLayout ?? "free"}
+                      {...(deviceSettings.canvasOverlays
+                        ? { canvasOverlays: deviceSettings.canvasOverlays }
+                        : {})}
                     />
                   ) : (
                     <MultiFacetSearchView
@@ -3578,17 +3689,21 @@ export function App() {
                     <WorktreeRadarView
                       snapshot={snapshot}
                       currentMemberId={currentMemberId}
-                      repoPath={deviceSettings.repoPath}
+                      repoPath={activeProjectRepoPath}
                       autoWatchEnabled={deviceSettings.autoWatchEnabled}
                       onConfigureAutoWatch={(cfg) =>
                         handleUpdateDeviceSettings({
                           ...deviceSettings,
                           autoWatchEnabled: cfg.enabled,
                           repoPath: cfg.repoPath,
+                          repoPathsByProject: {
+                            ...(deviceSettings.repoPathsByProject ?? {}),
+                            ...(activeProjectId ? { [activeProjectId]: cfg.repoPath } : {}),
+                          },
                           autoWatchTargetNodeId: cfg.targetNodeId,
                         })
                       }
-                      onOpenSettingsDevice={() => setSettingsSection("device")}
+                      onOpenSettingsDevice={() => setSettingsSection("workbench")}
                       onOpenNode={(nodeId) => handleSelectNode(nodeId)}
                       onRefresh={refreshWorkspace}
                       onToast={showToast}
@@ -3857,6 +3972,12 @@ export function App() {
             open={settingsSection !== null}
             initialSection={settingsSection ?? "my_agents"}
             snapshot={snapshot}
+            projects={projects}
+            onSelectProject={(pid) => {
+              setSelectedNodeId(null);
+              setReviewingChangeSetId(null);
+              void loadProjectsAndSnapshot(pid, currentMemberId);
+            }}
             activeProfile={activeProfile}
             serverOnline={serverOnline}
             deviceSettings={deviceSettings}

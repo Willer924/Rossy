@@ -295,3 +295,11 @@
     animation: none;
   }
 }
+
+/* Compact interface density: tighten typography line-height & surface radii cleanly */
+:root[data-density="compact"] {
+  --text-body--line-height: 18px;
+  --text-section--line-height: 20px;
+  --radius-card: 10px;
+  --radius-btn: 7px;
+}

@@ -19,7 +19,41 @@ export interface Workspace {
   name: string;
   slug: string;
   description: string;
+  autonomyCap?: AutonomyLevel;
   createdAt: string;
+}
+
+export interface UserSessionInfo {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface WorkspaceSecuritySummary {
+  authMode: "strict" | "demo";
+  publicSignupEnabled: boolean;
+  githubOAuthEnabled: boolean;
+  githubWebhookConfigured: boolean;
+  secretEncryptionKeyConfigured: boolean;
+  allowPrivateLlmHosts: boolean;
+  trialLlmAvailable: boolean;
+}
+
+export interface ProjectCollabPolicy {
+  defaultLeaseTtlMinutes: number;
+  defaultLeaseExclusive: boolean;
+  protectedGlobs: string[];
+  sessionStaleMinutes: number;
+  requirePlanReviewForHighPriority: boolean;
+  defaultHandoffRequireAck: boolean;
+  defaultNodeVisibility: NodeGroupVisibility;
+  loreMaxInjected: number;
+  dossierMaxHops: number;
+  dossierMaxNodes: number;
+  dossierMaxChars: number;
 }
 
 export interface ProjectGroup {
@@ -243,6 +277,7 @@ export interface Project {
   graphVersion?: number;
   autoGraphFromBlockingRequest?: boolean;
   archivedAt?: string;
+  collabPolicy?: ProjectCollabPolicy;
   createdAt: string;
 }
 
@@ -276,6 +311,7 @@ export interface AgentInfo {
   revokedAt?: string;
   tokenIssuedAt?: string;
   webhookUrl?: string;
+  federatedReviewEnabled?: boolean;
   lastHeartbeatAt?: string;
 }
 
@@ -735,7 +771,11 @@ export type ChatBotPlatform = "feishu" | "dingtalk" | "wecom" | "slack";
 export type ChatBotEventType =
   | "request.created"
   | "artifact.handoff_delivered"
-  | "graph_changeset.proposed";
+  | "graph_changeset.proposed"
+  | "coordinator.proposal_created"
+  | "file_lease.conflict"
+  | "agent_session.plan_proposed"
+  | "steering.urgent";
 
 export interface ProjectChatBotChannel {
   id: string;
@@ -863,12 +903,29 @@ export interface WorkflowFilterState {
   unmatchedDisplay?: "dim" | "hide";
 }
 
+export type NotificationSoundMode = "off" | "subtle" | "crisp";
+
+export type PresencePrivacyMode = "full" | "online_only" | "invisible";
+
+export type UiDensityMode = "comfortable" | "compact";
+
 export interface NotificationPrefs {
   desktopEnabled: boolean;
   requests: boolean;
   elicitations: boolean;
   drafts: boolean;
   conflicts: boolean;
+  handoffs?: boolean;
+  annotations?: boolean;
+  coordinatorProposals?: boolean;
+  coordinationTickets?: boolean;
+  planReviews?: boolean;
+  agentErrors?: boolean;
+  leaseConflicts?: boolean;
+  steering?: boolean;
+  soundMode?: NotificationSoundMode;
+  allowUrgentBypassDnd?: boolean;
+  mutedProjectIds?: string[];
   dndEnabled: boolean;
   dndStart: string;
   dndEnd: string;
@@ -977,15 +1034,29 @@ export interface DeletedWorkNodeSummary {
 export interface DeviceSettingsV2 {
   version: 2;
   repoPath: string;
+  /** Per-project local Git repository paths; takes precedence over legacy repoPath when set. */
+  repoPathsByProject?: Record<string, string>;
   autoWatchEnabled: boolean;
   autoWatchTargetNodeId: string;
+  autoWatchIntervalSec?: number;
   tier1Enabled: boolean;
   tier1ApiBase: string;
   tier1Model: string;
   tier1HasKeychainKey: boolean;
   preferredRunner: "auto" | "codex" | "claude" | "agy";
+  customRunnerPaths?: Partial<Record<"agy" | "codex" | "claude", string>>;
+  preferredReviewAgentId?: string;
   canvasInputMode: CanvasInputMode;
   themeMode?: ThemeMode;
+  uiDensity?: UiDensityMode;
+  defaultCanvasLayout?: CanvasLayoutMode;
+  defaultUnmatchedDisplay?: "dim" | "hide";
+  canvasOverlays?: {
+    showLeases: boolean;
+    showPresence: boolean;
+    showCoordinatorBadges: boolean;
+  };
+  presencePrivacy?: PresencePrivacyMode;
   sidebarPinned?: boolean;
   notifications: NotificationPrefs;
 }
@@ -1221,6 +1292,7 @@ export interface CoordinatorSettings {
   mode: CoordinatorMode;
   fallbackPolicy: CoordinatorFallbackPolicy;
   federatedTimeoutSeconds: number;
+  allowMemberAgentReview?: boolean;
   llmProvider: string;
   apiBaseUrl: string;
   model: string;

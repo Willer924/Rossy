@@ -61,6 +61,7 @@ import type {
   PriorityLevel,
   Project,
   ProjectChatBotChannel,
+  ProjectCollabPolicy,
   ProjectEfficiencyMetrics,
   ProjectGroup,
   ProjectLoreCategory,
@@ -74,9 +75,11 @@ import type {
   SimulateHandoffResult,
   ThreadItem,
   WeeklyReportPushResult,
+  UserSessionInfo,
   Workspace,
   WorkspaceInvite,
   WorkspaceRole,
+  WorkspaceSecuritySummary,
 } from "./types";
 
 export function getServerUrl(): string {
@@ -387,6 +390,21 @@ export const rossyApi = {
       body: JSON.stringify(patch),
     }),
 
+  // ---- Account Sessions ----
+  listMySessions: () => apiJson<{ sessions: UserSessionInfo[] }>("/api/v1/auth/sessions"),
+
+  revokeMySession: (sessionId: string) =>
+    apiJson<{ ok: true; revoked: boolean }>(
+      `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
+
+  revokeOtherSessions: () =>
+    apiJson<{ ok: true; revokedCount: number }>("/api/v1/auth/sessions/revoke-others", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+
   // ---- Workspace Governance & Invites ----
   getWorkspaceOverview: () =>
     apiJson<{
@@ -394,7 +412,18 @@ export const rossyApi = {
       members: Member[];
       projects: Project[];
       invites: WorkspaceInvite[];
+      securitySummary?: WorkspaceSecuritySummary;
     }>("/api/v1/workspace"),
+
+  updateWorkspaceSettings: (patch: {
+    name?: string;
+    description?: string;
+    autonomyCap?: AutonomyLevel | null;
+  }) =>
+    apiJson<{ workspace: Workspace }>("/api/v1/workspace", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
 
   createInvite: (input: {
     role: WorkspaceRole;
@@ -436,6 +465,8 @@ export const rossyApi = {
       defaultTrack?: ProjectTrack;
       maxAutoHops?: number;
       autoGraphFromBlockingRequest?: boolean;
+      repoUrls?: string[];
+      collabPolicy?: Partial<ProjectCollabPolicy>;
     },
   ) =>
     apiJson<{ project: Project }>(
@@ -1098,6 +1129,7 @@ export const rossyApi = {
       scopes?: AgentScope[];
       allowedProjectIds?: string[];
       autonomyCap?: AutonomyLevel;
+      federatedReviewEnabled?: boolean;
     },
   ) =>
     apiJson(`/api/v1/agents/${encodeURIComponent(agentId)}/permissions`, {
@@ -1482,6 +1514,12 @@ export const rossyApi = {
       { method: "POST", body: JSON.stringify(input) },
     ),
 
+  dismissAgentSession: (sessionId: string) =>
+    apiJson<{ ok: true; deleted: boolean }>(
+      `/api/v1/agent-sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
+
   createSteeringDirective: (
     nodeId: string,
     input: {
@@ -1550,6 +1588,7 @@ export const rossyApi = {
       mode?: CoordinatorMode;
       fallbackPolicy?: CoordinatorFallbackPolicy;
       federatedTimeoutSeconds?: number;
+      allowMemberAgentReview?: boolean;
       llmProvider?: string;
       apiBaseUrl?: string;
       model?: string;
@@ -1691,6 +1730,16 @@ export const rossyApi = {
       `/api/v1/coordinator/proposals/${encodeURIComponent(proposalId)}/request-agent-review`,
       { method: "POST", body: JSON.stringify({}) },
     ),
+
+  forceConvergeCoordinationTicket: (ticketId: string) =>
+    apiJson<{
+      ticket: CoordinationTicket;
+      run?: CoordinatorRun;
+      proposal?: CoordinatorProposal;
+    }>(`/api/v1/coordinator/tickets/${encodeURIComponent(ticketId)}/converge`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
 };
 
 export function subscribeRossyEvents(
