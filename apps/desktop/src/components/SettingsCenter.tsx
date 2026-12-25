@@ -26,10 +26,10 @@ import { StewardFederationPanel } from "./settings/StewardFederationPanel";
 import { TeamLoreSettingsSection } from "./settings/TeamLoreSettingsSection";
 import {
   normalizeSettingsSectionId,
-  SETTINGS_GROUPS,
   SETTINGS_SECTIONS,
   type AnySettingsSectionId,
   type ConfirmActionSpec,
+  type SettingsGroupId,
   type SettingsSectionId,
   type SettingsSharedContext,
   type WorkspaceOverviewState,
@@ -40,6 +40,41 @@ import { ConfirmDialog } from "./ui/Dialog";
 
 export type { SettingsSectionId, AnySettingsSectionId };
 export { normalizeSettingsSectionId };
+
+/**
+ * 3-Group Atelier Navigation Presentation:
+ * Consolidates the 4 underlying scopes into 3 crisp logical groups while keeping
+ * every single one of the 14 settings pages 100% accessible and searchable.
+ */
+const NAV_GROUPS: Array<{
+  id: "personal" | "agents" | "governance";
+  code: string;
+  zh: string;
+  en: string;
+  sourceGroups: SettingsGroupId[];
+}> = [
+  {
+    id: "personal",
+    code: "01",
+    zh: "个人与外观",
+    en: "Personal & Appearance",
+    sourceGroups: ["account"],
+  },
+  {
+    id: "agents",
+    code: "02",
+    zh: "我的 Agent 与本机",
+    en: "My Agents & Workbench",
+    sourceGroups: ["agents_device"],
+  },
+  {
+    id: "governance",
+    code: "03",
+    zh: "项目与治理",
+    en: "Project & Governance",
+    sourceGroups: ["project", "workspace"],
+  },
+];
 
 const FALLBACK_AGENTS: DetectedLocalAgent[] = [
   {
@@ -284,6 +319,43 @@ export function SettingsCenter({
     ...(onProjectsChanged ? { onProjectsChanged } : {}),
   };
 
+  const renderNavItem = (item: (typeof SETTINGS_SECTIONS)[number]) => {
+    const active = section === item.id;
+    const badge = badgeForSection(item.id);
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setSection(item.id)}
+        className={`relative flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-body transition-colors ${
+          active
+            ? "bg-paper font-semibold text-ink"
+            : "text-ink-2 hover:bg-paper/60 hover:text-ink"
+        }`}
+      >
+        {/* Crisp 2px Atelier active left cursor */}
+        {active && (
+          <span
+            aria-hidden
+            className="absolute bottom-0 left-0 top-0 w-0.5 bg-accent"
+          />
+        )}
+        <span className="truncate">{isEn ? item.labelEn : item.labelZh}</span>
+        {badge !== null && (
+          <span
+            className={`shrink-0 rounded-tag px-1.5 py-0.5 font-mono text-caption tabular-nums ${
+              active
+                ? "bg-accent-soft text-accent"
+                : "bg-sunken text-ink-2"
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <div
       role="dialog"
@@ -292,11 +364,13 @@ export function SettingsCenter({
       data-allow-swipe-nav="true"
       className="fixed inset-0 z-50 flex flex-col bg-paper"
     >
-      {/* Top bar */}
+      {/* Top Instrument Bar */}
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-rule bg-surface px-6 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <h2 className="text-title font-semibold text-ink">{t("设置中心", "Settings")}</h2>
-          <span className="truncate text-caption text-ink-3">
+        <div className="flex min-w-0 items-baseline gap-3">
+          <h2 className="text-title font-semibold tracking-tight text-ink">
+            {t("设置中心", "Settings")}
+          </h2>
+          <span className="truncate font-mono text-caption text-ink-3">
             {wsOverview?.workspace?.name || activeProfile.workspaceName} · {activeProfile.displayName}
           </span>
         </div>
@@ -310,114 +384,121 @@ export function SettingsCenter({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("搜索设置项、租约、记忆、工单…", "Search settings, leases, lore…")}
               aria-label={t("搜索设置项", "Search settings")}
-              className="w-full rounded-tag border border-rule bg-paper py-1 pl-8 pr-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink focus:bg-surface"
+              className="w-full rounded-btn border border-rule bg-paper py-1 pl-8 pr-2.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink focus:bg-surface"
             />
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={t("关闭设置", "Close settings")}
-            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+            className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
+            <span className="hardware-keycap">Esc</span>
             <X className="h-3.5 w-3.5" />
-            {t("关闭", "Close")}
           </button>
         </div>
       </div>
 
-      {/* Main split */}
+      {/* Main Split */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left 4-group scope navigation */}
-        <nav className="w-[248px] shrink-0 overflow-y-auto border-r border-rule bg-paper px-3 py-4">
-          {SETTINGS_GROUPS.map((grp) => {
-            const items = filteredSections.filter((s) => s.group === grp.id);
+        {/* Left 3-Group Hairline Scope Navigation */}
+        <nav className="w-[260px] shrink-0 overflow-y-auto border-r border-rule bg-surface">
+          {NAV_GROUPS.map((grp, grpIdx) => {
+            const items = filteredSections.filter((s) => grp.sourceGroups.includes(s.group));
             if (items.length === 0) return null;
+
+            const projectItems =
+              grp.id === "governance" ? items.filter((s) => s.group === "project") : items;
+            const workspaceItems =
+              grp.id === "governance" ? items.filter((s) => s.group === "workspace") : [];
+
             return (
-              <div key={grp.id} className="mb-5">
-                <div className="mb-1.5 flex items-center justify-between gap-1.5 px-2.5 text-caption font-medium text-ink-3">
-                  <span>{isEn ? grp.en : grp.zh}</span>
-                  {grp.id === "workspace" && !isWorkspaceAdmin && <Lock className="h-3 w-3" />}
+              <div
+                key={grp.id}
+                className={grpIdx > 0 ? "border-t border-rule py-3.5" : "py-3.5"}
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-3.5 text-caption">
+                  <div className="flex items-center gap-2 font-semibold text-ink-2">
+                    <span className="font-mono text-ink-3 tabular-nums">{grp.code}</span>
+                    <span>{isEn ? grp.en : grp.zh}</span>
+                  </div>
                 </div>
 
-                {/* Inline Project Switcher for Group C ("Current Project") */}
-                {grp.id === "project" && snapshot && activeSwitcherProjects.length > 0 && (
-                  <div className="mb-2 px-1.5">
-                    <div className="flex items-center gap-1.5 rounded-tag border border-rule bg-surface px-2 py-1 text-caption">
-                      <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent" />
-                      {activeSwitcherProjects.length > 1 && onSelectProject ? (
-                        <select
-                          aria-label={t("切换设置所属项目", "Switch project in settings")}
-                          value={snapshot.project.id}
-                          onChange={(e) => onSelectProject(e.target.value)}
-                          className="min-w-0 flex-1 bg-transparent font-medium text-ink outline-none"
-                        >
-                          {activeSwitcherProjects.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="truncate font-medium text-ink">{snapshot.project.name}</span>
-                      )}
+                {/* Inline Project Switcher inside Group 03 ("Project & Governance") */}
+                {grp.id === "governance" &&
+                  projectItems.length > 0 &&
+                  snapshot &&
+                  activeSwitcherProjects.length > 0 && (
+                    <div className="mb-2 px-3">
+                      <div className="flex items-center gap-1.5 rounded-btn border border-rule bg-paper px-2 py-1 text-caption">
+                        <FolderKanban className="h-3.5 w-3.5 shrink-0 text-accent" />
+                        {activeSwitcherProjects.length > 1 && onSelectProject ? (
+                          <select
+                            aria-label={t("切换设置所属项目", "Switch project in settings")}
+                            value={snapshot.project.id}
+                            onChange={(e) => onSelectProject(e.target.value)}
+                            className="min-w-0 flex-1 bg-transparent font-medium text-ink outline-none"
+                          >
+                            {activeSwitcherProjects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="truncate font-medium text-ink">
+                            {snapshot.project.name}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                <div className="divide-y divide-rule/40">
+                  {projectItems.map(renderNavItem)}
+                </div>
+
+                {/* Sub-divider for Workspace Admin pages inside Group 03 */}
+                {workspaceItems.length > 0 && (
+                  <div className="mt-3 border-t border-rule/70 pt-2.5">
+                    <div className="mb-1 flex items-center justify-between px-3.5 text-caption text-ink-3">
+                      <span>{t("空间治理", "Workspace Admin")}</span>
+                      {!isWorkspaceAdmin && <Lock className="h-3 w-3" />}
+                    </div>
+                    <div className="divide-y divide-rule/40">
+                      {workspaceItems.map(renderNavItem)}
                     </div>
                   </div>
                 )}
-
-                <div className="space-y-0.5">
-                  {items.map((item) => {
-                    const active = section === item.id;
-                    const badge = badgeForSection(item.id);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setSection(item.id)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-btn px-2.5 py-1.5 text-left text-body transition-colors ${
-                          active
-                            ? "bg-surface font-medium text-ink shadow-xs"
-                            : "text-ink-2 hover:bg-hover hover:text-ink"
-                        }`}
-                      >
-                        <span className="truncate">{isEn ? item.labelEn : item.labelZh}</span>
-                        {badge !== null && (
-                          <span className="shrink-0 rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
             );
           })}
         </nav>
 
-        {/* Right content */}
+        {/* Right Content Canvas */}
         <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
           <div className="mx-auto max-w-3xl space-y-6">
-            <div className="border-b border-rule pb-3">
+            <div className="border-b border-rule pb-4">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-display font-semibold text-ink">
+                <h3 className="text-display font-semibold tracking-tight text-ink">
                   {isEn ? activeMeta.labelEn : activeMeta.labelZh}
                 </h3>
-                <span className="rounded-tag border border-rule bg-surface px-2 py-0.5 text-caption text-ink-3">
+                <span className="rounded-tag border border-rule bg-surface px-2 py-0.5 font-mono text-caption text-ink-3">
                   {isEn ? activeMeta.groupEn : activeMeta.groupZh}
                   {activeMeta.group === "project" && snapshot ? ` · ${snapshot.project.name}` : ""}
                 </span>
               </div>
-              <p className="mt-1 text-caption text-ink-3">
+              <p className="mt-1.5 text-body text-ink-2">
                 {isEn ? activeMeta.scopeHintEn : activeMeta.scopeHintZh}
               </p>
             </div>
 
-            {/* Group A: Personal & Preferences */}
+            {/* Group 01: Personal & Appearance */}
             {section === "profile" && <ProfileSecuritySection ctx={sharedCtx} />}
             {section === "preferences" && <AppearancePreferencesSection ctx={sharedCtx} />}
             {section === "notifications" && <NotificationsSection ctx={sharedCtx} />}
 
-            {/* Group B: My Agents & Workbench */}
+            {/* Group 02: My Agents & Workbench */}
             {section === "my_agents" && (
               <MyAgentsSection
                 ctx={sharedCtx}
@@ -437,7 +518,7 @@ export function SettingsCenter({
               />
             )}
 
-            {/* Group C: Current Project */}
+            {/* Group 03: Project & Workspace Governance */}
             {section === "project_general" && <ProjectGeneralSection ctx={sharedCtx} />}
             {section === "steward" && snapshot && (
               <div className="space-y-5">
@@ -457,8 +538,6 @@ export function SettingsCenter({
             {section === "integrations" && (
               <IntegrationsBotsSection ctx={sharedCtx} ghStatus={ghStatus} />
             )}
-
-            {/* Group D: Workspace Governance */}
             {section === "workspace_general" && <WorkspaceGeneralSection ctx={sharedCtx} />}
             {section === "members_invites" && <MembersInvitesSection ctx={sharedCtx} />}
             {section === "security_audit" && <SecurityAuditSection ctx={sharedCtx} />}

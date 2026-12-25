@@ -1,4 +1,4 @@
-import { Check, Search, Sparkles, UserCheck, UserMinus } from "lucide-react";
+import { Check, Cpu, Search, UserCheck, UserMinus } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { rossyApi } from "../api";
@@ -423,7 +423,7 @@ export function AssigneePickerPopover({
           className="flex w-full items-center justify-between gap-2 rounded-btn px-2 py-1.5 text-left text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink disabled:opacity-50"
         >
           <span className="inline-flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-wait" />
+            <Cpu className="h-3.5 w-3.5 text-wait" />
             交给 Agent 静默判断
           </span>
           <span className="text-ink-3">自动研判</span>

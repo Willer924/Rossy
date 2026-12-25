@@ -12,31 +12,41 @@ import {
 import { useMemo, useState } from "react";
 import { rossyApi } from "../api";
 import { useI18n } from "../i18n";
-import type { ProjectLoreCategory, ProjectLoreEntry, ProjectSnapshot } from "../types";
+import type {
+  AgentInfo,
+  ProjectLoreCategory,
+  ProjectLoreEntry,
+  ProjectSnapshot,
+} from "../types";
+import { DyadBadge } from "./DyadBadge";
 
 const CATEGORY_META: Record<
   ProjectLoreCategory,
-  { zh: string; en: string; badgeClass: string }
+  { zh: string; en: string; code: string; badgeClass: string }
 > = {
   architecture: {
     zh: "架构决策",
     en: "Architecture",
-    badgeClass: "bg-accent-soft text-accent border-rule",
+    code: "ARCH",
+    badgeClass: "bg-accent-soft text-accent border-accent/30",
   },
   convention: {
     zh: "团队规范",
     en: "Convention",
+    code: "CONV",
     badgeClass: "bg-sunken text-ink-2 border-rule",
   },
   decision: {
     zh: "业务共识",
     en: "Decision",
-    badgeClass: "bg-ok-soft text-ok border-rule",
+    code: "CONSENSUS",
+    badgeClass: "bg-done-soft text-done border-done/30",
   },
   pitfall: {
     zh: "避坑红线",
     en: "Pitfall",
-    badgeClass: "bg-warn-soft text-warn border-rule",
+    code: "REDLINE",
+    badgeClass: "bg-wait-soft text-wait border-wait/30",
   },
 };
 
@@ -72,6 +82,12 @@ export function TeamLoreModal({
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
   const nodeTitle = (id?: string) =>
     id ? snapshot.nodes.find((n) => n.id === id)?.title ?? id : undefined;
+  const primaryAgentOf = (memberId: string): AgentInfo | null => {
+    const active = snapshot.agents.filter(
+      (a) => a.ownerMemberId === memberId && !a.revokedAt,
+    );
+    return active.find((a) => a.presence === "online") ?? active[0] ?? null;
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -88,6 +104,7 @@ export function TeamLoreModal({
   }, [entries, showArchived, categoryFilter, search]);
 
   const activeCount = entries.filter((e) => e.status === "active").length;
+  const pinnedCount = entries.filter((e) => e.status === "active" && e.pinned).length;
 
   if (!open) return null;
 
@@ -170,33 +187,37 @@ export function TeamLoreModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-panel border border-rule bg-paper shadow-modal"
+        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-modal border border-rule bg-surface shadow-modal"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <BookOpen className="h-4 w-4 text-accent" />
-            <div>
-              <h2 className="text-body font-semibold text-ink">
-                {t("团队记忆与决策账本 (Team Lore)", "Team Lore & Decision Memory")}
-              </h2>
-              <p className="text-caption text-ink-3">
-                {t(
-                  `当前生效 ${activeCount} 条 · 通过 MCP 与 Hook 自动对齐每位队友的异构 Agent`,
-                  `${activeCount} active rules · synced to every teammate's heterogeneous Agents via MCP & Hook`,
-                )}
-              </p>
+        {/* Editorial Modal Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-rule bg-paper/60 px-6 py-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 font-mono text-caption text-ink-3 tabular-nums">
+              <BookOpen className="h-3.5 w-3.5 text-accent" />
+              <span>
+                TEAM LORE LEDGER · {activeCount} ACTIVE · {pinnedCount} PINNED
+              </span>
             </div>
+            <h2 className="mt-1 text-title font-semibold tracking-tight text-ink">
+              {t("团队记忆与决策账本", "Team Lore & Decision Ledger")}
+            </h2>
+            <p className="mt-0.5 text-caption text-ink-2">
+              {t(
+                "通过 MCP 与本机 Hook 自动同步给每位队友的异构个人 Agent，确保跨端零漂移。",
+                "Synced automatically to every teammate's personal Agents via MCP & local Hooks.",
+              )}
+            </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setCreating((v) => !v)}
-              className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-3 text-caption font-medium text-ink-fg hover:bg-ink-hover"
+              className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-ink px-3 text-caption font-medium text-ink-fg transition-colors hover:bg-ink-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("新增约定", "New Rule")}
@@ -205,24 +226,26 @@ export function TeamLoreModal({
               type="button"
               onClick={onClose}
               aria-label={t("关闭", "Close")}
-              className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-ink-2 hover:text-ink"
+              className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-b border-rule bg-surface px-5 py-2.5 text-caption">
-          <div className="relative flex-1 min-w-[180px]">
+        {/* Filter & Search Toolbar */}
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-rule bg-surface px-6 py-2.5 text-caption">
+          <div className="relative min-w-[180px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={t("搜索规则、路径范围或关键词...", "Search rules, scope paths...")}
-              className="h-7 w-full rounded-input border border-rule bg-paper pl-8 pr-2.5 text-caption text-ink focus:border-ink focus:outline-none"
+              placeholder={t("搜索约定标题、正文或生效路径 Glob…", "Search rules, scope globs…")}
+              className="h-7 w-full rounded-btn border border-rule bg-paper pl-8 pr-2.5 text-caption text-ink outline-none focus:border-ink focus:bg-surface"
             />
           </div>
+
           <div className="flex flex-wrap items-center gap-1">
             {(["all", "architecture", "convention", "decision", "pitfall"] as const).map((cat) => (
               <button
@@ -241,201 +264,243 @@ export function TeamLoreModal({
               </button>
             ))}
           </div>
+
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-3">
             <input
               type="checkbox"
               checked={showArchived}
               onChange={(e) => setShowArchived(e.target.checked)}
-              className="rounded border-rule"
+              className="accent-ink"
             />
-            {t("含已归档", "Show archived")}
+            {t("含已归档", "Archived")}
           </label>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto p-5">
-          {creating && (
-            <div className="space-y-2.5 rounded-card border border-rule-strong bg-surface p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={t("简短标题，例如：Agent Token 禁止明文落库", "Rule title...")}
-                  className="h-8 flex-1 rounded-input border border-rule bg-paper px-2.5 text-body text-ink focus:border-ink focus:outline-none"
-                />
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as ProjectLoreCategory)}
-                  className="h-8 rounded-input border border-rule bg-paper px-2 text-caption text-ink"
-                >
-                  {(["convention", "architecture", "decision", "pitfall"] as const).map((c) => (
-                    <option key={c} value={c}>
-                      {t(CATEGORY_META[c].zh, CATEGORY_META[c].en)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <textarea
-                rows={3}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder={t(
-                  "写明具体要求与原因，异构 Agent 执行该范围任务时会自动读取对齐...",
-                  "Write clear actionable convention or decision...",
-                )}
-                className="w-full rounded-input border border-rule bg-paper p-2.5 text-body text-ink focus:border-ink focus:outline-none"
+        {/* Hairline Creation Drawer */}
+        {creating && (
+          <div className="space-y-2.5 border-b border-rule bg-paper px-6 py-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t("简短标题，例如：Agent Token 禁止明文落库", "Rule title…")}
+                className="h-8 flex-1 rounded-btn border border-rule bg-surface px-2.5 text-body text-ink outline-none focus:border-ink"
               />
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as ProjectLoreCategory)}
+                className="h-8 rounded-btn border border-rule bg-surface px-2.5 text-caption text-ink outline-none focus:border-ink"
+              >
+                {(["convention", "architecture", "decision", "pitfall"] as const).map((c) => (
+                  <option key={c} value={c}>
+                    {t(CATEGORY_META[c].zh, CATEGORY_META[c].en)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              rows={3}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={t(
+                "写明具体约定与原因，异构 Agent 执行该范围任务时会自动读取对齐…",
+                "Write clear actionable convention or ratified decision…",
+              )}
+              className="w-full rounded-btn border border-rule bg-surface p-2.5 text-body text-ink outline-none focus:border-ink"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <input
+                type="text"
+                value={scopeInput}
+                onChange={(e) => setScopeInput(e.target.value)}
+                placeholder={t(
+                  "生效路径 Glob（逗号分隔，留空全项目生效），如 apps/server/**",
+                  "Optional scope globs (empty = project-wide)",
+                )}
+                className="h-8 min-w-[220px] flex-1 rounded-btn border border-rule bg-surface px-2.5 font-mono text-caption text-ink outline-none focus:border-ink"
+              />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-caption text-ink-2">
                 <input
-                  type="text"
-                  value={scopeInput}
-                  onChange={(e) => setScopeInput(e.target.value)}
-                  placeholder={t(
-                    "可选生效路径 Glob（逗号分隔，留空为全项目生效），如 apps/server/**, packages/protocol/**",
-                    "Optional path globs (comma-separated, empty = project-wide)",
-                  )}
-                  className="h-8 flex-1 min-w-[240px] rounded-input border border-rule bg-paper px-2.5 font-mono text-caption text-ink focus:border-ink focus:outline-none"
+                  type="checkbox"
+                  checked={pinned}
+                  onChange={(e) => setPinned(e.target.checked)}
+                  className="accent-ink"
                 />
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-caption text-ink-2">
-                  <input
-                    type="checkbox"
-                    checked={pinned}
-                    onChange={(e) => setPinned(e.target.checked)}
-                  />
-                  {t("置顶优先注入", "Pin priority")}
-                </label>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCreating(false)}
-                    className="h-8 rounded-btn border border-rule bg-paper px-3 text-caption text-ink-2 hover:text-ink"
-                  >
-                    {t("取消", "Cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleCreate()}
-                    className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-3 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    {t("保存并生效", "Save Rule")}
-                  </button>
-                </div>
+                {t("置顶优先注入", "Pin priority")}
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreating(false)}
+                  className="h-8 rounded-btn border border-rule bg-surface px-3 text-caption text-ink-2 hover:text-ink"
+                >
+                  {t("取消", "Cancel")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCreate()}
+                  className="inline-flex h-8 items-center gap-1 rounded-btn bg-ink px-3 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {t("保存并生效", "Save Rule")}
+                </button>
               </div>
             </div>
-          )}
+          </div>
+        )}
 
+        {/* Hairline Editorial Ledger (Zero Nested Boxes) */}
+        <div className="flex-1 overflow-y-auto bg-surface">
           {filtered.length === 0 ? (
-            <div className="rounded-card border border-dashed border-rule bg-surface p-8 text-center">
-              <p className="text-body font-medium text-ink-2">
+            <div className="px-6 py-14 text-center">
+              <p className="text-section font-semibold text-ink">
                 {t("暂无匹配的团队约定", "No matching Team Lore entries")}
               </p>
-              <p className="mt-1 text-caption text-ink-3">
+              <p className="mt-1.5 text-caption text-ink-3">
                 {t(
-                  "点击右上角新增约定，或在节点讨论、草稿审批时一键将关键决策沉淀至此，避免不同队友的 AI 反复踩坑。",
-                  "Add project conventions here or promote discussions & draft corrections with one click.",
+                  "点击右上角新增约定，或在多 Agent 协商裁决与草稿审批时一键沉淀至此。",
+                  "Add conventions here or ratify them directly from Steward Diplomacy decisions.",
                 )}
               </p>
             </div>
           ) : (
-            filtered.map((entry) => {
-              const meta = CATEGORY_META[entry.category] ?? CATEGORY_META.convention;
-              const srcNode = nodeTitle(entry.sourceNodeId);
-              const isOwnerOrAdmin =
-                entry.createdByMemberId === currentMemberId ||
-                (snapshot.project.adminMemberIds ?? []).includes(currentMemberId);
-              return (
-                <div
-                  key={entry.id}
-                  className={`rounded-card border bg-surface p-3.5 ${
-                    entry.status === "archived" ? "border-rule opacity-65" : "border-rule"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {entry.pinned && (
-                          <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent">
-                            <Pin className="h-3 w-3" />
-                            {t("置顶", "Pinned")}
+            <div className="divide-y divide-rule">
+              {filtered.map((entry, idx) => {
+                const meta = CATEGORY_META[entry.category] ?? CATEGORY_META.convention;
+                const srcNode = nodeTitle(entry.sourceNodeId);
+                const isOwnerOrAdmin =
+                  entry.createdByMemberId === currentMemberId ||
+                  (snapshot.project.adminMemberIds ?? []).includes(currentMemberId);
+                const rowNum = String(idx + 1).padStart(2, "0");
+
+                return (
+                  <div
+                    key={entry.id}
+                    className={`relative px-6 py-4 transition-colors hover:bg-paper/60 ${
+                      entry.status === "archived" ? "opacity-60" : ""
+                    }`}
+                  >
+                    {entry.pinned && (
+                      <span
+                        aria-hidden
+                        className="absolute bottom-0 left-0 top-0 w-0.5 bg-accent"
+                      />
+                    )}
+
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-caption">
+                          <span className="font-mono font-semibold text-ink-3 tabular-nums">
+                            {rowNum}
                           </span>
-                        )}
-                        <span
-                          className={`rounded-tag border px-1.5 py-0.5 text-caption font-medium ${meta.badgeClass}`}
-                        >
-                          {t(meta.zh, meta.en)}
-                        </span>
-                        <span className="text-body font-semibold text-ink">{entry.title}</span>
-                        <span className="font-mono text-caption text-ink-3">v{entry.version}</span>
-                      </div>
-                      <p className="mt-1.5 whitespace-pre-wrap text-body text-ink-2">{entry.body}</p>
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption text-ink-3">
-                        {entry.scopeGlobs.length > 0 ? (
-                          entry.scopeGlobs.map((g) => (
-                            <span
-                              key={g}
-                              className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-caption text-ink-2"
-                            >
-                              {g}
+                          <span
+                            className={`rounded-tag border px-1.5 py-0.5 font-mono text-caption font-medium ${meta.badgeClass}`}
+                          >
+                            {t(meta.zh, meta.en)}
+                          </span>
+                          {entry.pinned && (
+                            <span className="inline-flex items-center gap-1 font-mono text-accent">
+                              <Pin className="h-3 w-3" />
+                              PINNED
                             </span>
-                          ))
-                        ) : (
-                          <span className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 text-caption text-ink-3">
-                            {t("全项目生效", "Project-wide")}
+                          )}
+                          <span className="font-mono text-ink-3 tabular-nums">
+                            v{entry.version}
                           </span>
-                        )}
-                        <span>
-                          · {memberName(entry.createdByMemberId)}
-                          {srcNode ? ` · 源自 ${srcNode}` : ""}
-                        </span>
+                          {entry.status === "archived" && (
+                            <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-3">
+                              ARCHIVED
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-1.5 text-section font-semibold text-ink">
+                          {entry.title}
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap text-body leading-relaxed text-ink-2">
+                          {entry.body}
+                        </p>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-caption text-ink-3">
+                          <DyadBadge
+                            memberId={entry.createdByMemberId}
+                            memberName={memberName(entry.createdByMemberId)}
+                            agent={primaryAgentOf(entry.createdByMemberId)}
+                            size="xs"
+                            showLabel
+                          />
+                          {entry.scopeGlobs.length > 0 ? (
+                            entry.scopeGlobs.map((g) => (
+                              <code
+                                key={g}
+                                className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-ink-2"
+                              >
+                                {g}
+                              </code>
+                            ))
+                          ) : (
+                            <span className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-ink-3">
+                              * ({t("全项目", "Project-wide")})
+                            </span>
+                          )}
+                          {srcNode && (
+                            <span className="truncate text-ink-3">
+                              {t(`源自 ${srcNode}`, `From ${srcNode}`)}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleTogglePin(entry)}
-                        title={entry.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}
-                        className={`flex h-7 w-7 items-center justify-center rounded-btn border border-rule ${
-                          entry.pinned
-                            ? "bg-accent-soft text-accent"
-                            : "bg-paper text-ink-3 hover:text-ink"
-                        }`}
-                      >
-                        <Pin className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleToggleArchive(entry)}
-                        title={
-                          entry.status === "active" ? t("归档停用", "Archive") : t("恢复生效", "Restore")
-                        }
-                        className="flex h-7 w-7 items-center justify-center rounded-btn border border-rule bg-paper text-ink-3 hover:text-ink"
-                      >
-                        {entry.status === "active" ? (
-                          <Archive className="h-3.5 w-3.5" />
-                        ) : (
-                          <RotateCcw className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {isOwnerOrAdmin && (
+
+                      <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleDelete(entry)}
-                          title={t("删除", "Delete")}
-                          className="flex h-7 w-7 items-center justify-center rounded-btn border border-rule bg-paper text-ink-3 hover:text-danger"
+                          onClick={() => void handleTogglePin(entry)}
+                          title={entry.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}
+                          className={`flex h-7 w-7 items-center justify-center rounded-btn border border-rule transition-colors ${
+                            entry.pinned
+                              ? "border-accent/40 bg-accent-soft text-accent"
+                              : "bg-paper text-ink-3 hover:text-ink"
+                          }`}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Pin className="h-3.5 w-3.5" />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleArchive(entry)}
+                          title={
+                            entry.status === "active"
+                              ? t("归档停用", "Archive")
+                              : t("恢复生效", "Restore")
+                          }
+                          className="flex h-7 w-7 items-center justify-center rounded-btn border border-rule bg-paper text-ink-3 transition-colors hover:text-ink"
+                        >
+                          {entry.status === "active" ? (
+                            <Archive className="h-3.5 w-3.5" />
+                          ) : (
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {isOwnerOrAdmin && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDelete(entry)}
+                            title={t("删除", "Delete")}
+                            className="flex h-7 w-7 items-center justify-center rounded-btn border border-rule bg-paper text-ink-3 transition-colors hover:border-collide/40 hover:text-collide"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
         </div>
       </div>

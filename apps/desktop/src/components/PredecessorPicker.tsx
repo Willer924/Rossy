@@ -1,4 +1,4 @@
-import { Link2, Plus, Sparkles, X } from "lucide-react";
+import { GitCommitHorizontal, Link2, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { EnrichedWorkNode, ProjectGroup } from "../types";
 import { GROUP_COLOR_TOKENS, type PredecessorSuggestion } from "../utils/workflow";
@@ -101,7 +101,7 @@ export function PredecessorPicker({
                   isAuto ? "border-ink bg-surface" : "border-rule bg-paper"
                 }`}
               >
-                {isAuto && <Sparkles className="h-3 w-3 shrink-0 text-wait" />}
+                {isAuto && <GitCommitHorizontal className="h-3 w-3 shrink-0 text-wait" />}
                 <span className="truncate">{target.title}</span>
                 {isAuto && <span className="shrink-0 text-ink-3">自动</span>}
                 <button

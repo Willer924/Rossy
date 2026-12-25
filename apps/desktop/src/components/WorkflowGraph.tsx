@@ -1,5 +1,6 @@
 import {
   Background,
+  BackgroundVariant,
   Handle,
   MarkerType,
   MiniMap,
@@ -21,6 +22,7 @@ import {
   Check,
   Clock,
   Code2,
+  Compass,
   Crosshair,
   FileText,
   Flag,
@@ -31,17 +33,19 @@ import {
   LayoutGrid,
   Loader2,
   Lock,
+  Map as MapIcon,
   Minus,
   MousePointer2,
   Plus,
   Radio,
   Save,
-  Sparkles,
+  ShieldCheck,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -97,6 +101,7 @@ import {
   AssigneePickerPopover,
   type AssigneePickerAnchor,
 } from "./AssigneePickerPopover";
+import { DyadBadge } from "./DyadBadge";
 import { Avatar, GroupSwatch } from "./Identity";
 import {
   NodeContextMenu,
@@ -128,6 +133,9 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   conflictFile?: string;
   activeLeases?: FileLease[];
   activeSession?: AgentSession;
+  pendingConsentCount?: number;
+  pendingPrivateDraftCount?: number;
+  acceptanceProgress?: { passed: number; total: number; status: string } | null;
   pendingSteeringCount?: number;
   pendingStewardCount?: number;
   presentMembers?: ProjectPresenceMember[];
@@ -200,7 +208,9 @@ function saveLayoutMode(projectId: string, mode: CanvasLayoutMode): void {
   }
 }
 
-function RossySwimlaneBackdrop({ data }: NodeProps<Node<LaneFlowNodeData>>) {
+const RossySwimlaneBackdrop = memo(function RossySwimlaneBackdrop({
+  data,
+}: NodeProps<Node<LaneFlowNodeData>>) {
   const { t } = useI18n();
   const { lane } = data;
   const headerColor =
@@ -293,7 +303,7 @@ function RossySwimlaneBackdrop({ data }: NodeProps<Node<LaneFlowNodeData>>) {
       <div className="flex-1 bg-paper/30" />
     </div>
   );
-}
+});
 
 function edgeOriginLabel(origin: EdgeOriginRecord | undefined, isEn: boolean): string | null {
   if (!origin) return null;
@@ -337,19 +347,22 @@ function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean,
         : "opacity-100";
 }
 
-/** Card Style B frame: airy paper card with soft elevation; selected gets refined accent ring. */
+/** Atelier Instrument node plate frame: crisp hairline plate, signal-accent ring when selected. */
 function cardFrame({
   selected,
   unowned,
+  isGeneral = false,
 }: {
   selected: boolean;
   unowned: boolean;
+  isGeneral?: boolean;
 }) {
+  const trackHint = isGeneral ? "border-t-2 border-t-rule-strong" : "";
   const base = unowned
-    ? "border border-dashed border-rule-strong shadow-card"
-    : "border border-rule shadow-card";
+    ? `border border-dashed border-rule-strong ${trackHint}`
+    : `surface-plate ${trackHint}`;
   return selected
-    ? "border border-accent ring-2 ring-accent/20 shadow-pop"
+    ? `border border-accent ring-2 ring-accent/25 shadow-paper ${trackHint}`
     : `${base} transition-[border-color,box-shadow] hover:border-rule-strong`;
 }
 
@@ -439,6 +452,14 @@ function OwnerCluster({
     );
   }
 
+  const primaryOwner = people[0];
+  const primaryAgent = primaryOwner
+    ? bots.find((a) => a.ownerMemberId === primaryOwner.id && a.presence === "online") ??
+      bots.find((a) => a.ownerMemberId === primaryOwner.id) ??
+      null
+    : null;
+  const extraPeople = people.slice(1);
+
   return (
     <button
       type="button"
@@ -450,54 +471,43 @@ function OwnerCluster({
         e.stopPropagation();
         onTogglePicker(e.currentTarget.getBoundingClientRect());
       }}
-      className={`nodrag nopan inline-flex shrink-0 items-center rounded-full px-1 py-0.5 transition-colors ${
+      className={`nodrag nopan inline-flex shrink-0 items-center gap-1 rounded-full transition-colors ${
         pickerOpen
           ? "bg-sunken ring-1 ring-rule-strong"
-          : "hover:bg-sunken"
+          : "hover:opacity-90"
       }`}
     >
-      <span className="flex items-center [&>*+*]:-ml-1.5">
-        {people.map((o) => (
-          <span key={o.id} className="rounded-full border-2 border-surface">
-            <Avatar
-              memberId={o.id}
-              name={o.displayName}
-              isMe={o.id === currentMemberId}
-              size={18}
-            />
-          </span>
-        ))}
-        {bots.map((a) => (
-          <span key={a.id} className="rounded-full border-2 border-surface">
-            <Avatar
-              memberId={a.ownerMemberId}
-              name={AGENT_SHORT[a.kind] ?? a.name}
-              title={`${a.name}（Agent）`}
-              agent
-              size={18}
-            />
-          </span>
-        ))}
-        {owners.length > people.length && (
-          <span className="pl-2 pr-0.5 text-caption text-ink-3">
-            +{owners.length - people.length}
-          </span>
-        )}
-      </span>
+      {primaryOwner && (
+        <DyadBadge
+          memberId={primaryOwner.id}
+          memberName={primaryOwner.displayName}
+          agent={showAgents ? primaryAgent : null}
+          isMe={primaryOwner.id === currentMemberId}
+          size="sm"
+        />
+      )}
+      {extraPeople.length > 0 && (
+        <span className="flex items-center [&>*+*]:-ml-1.5">
+          {extraPeople.map((o) => (
+            <span key={o.id} className="rounded-full border border-surface">
+              <Avatar
+                memberId={o.id}
+                name={o.displayName}
+                isMe={o.id === currentMemberId}
+                size={18}
+              />
+            </span>
+          ))}
+        </span>
+      )}
+      {owners.length > people.length && (
+        <span className="pr-0.5 font-mono text-caption text-ink-3 tabular-nums">
+          +{owners.length - people.length}
+        </span>
+      )}
     </button>
   );
 }
-
-const AGENT_SHORT: Record<string, string> = {
-  codex: "Codex",
-  claude_code: "Claude",
-  cursor: "Cursor",
-  antigravity: "Antigravity",
-  workbuddy: "WorkBuddy",
-  openclaw: "OpenClaw",
-  langgraph: "LangGraph",
-  custom: "Agent",
-};
 
 function worktreeSignal(worktree: WorktreeSnapshot, isEn: boolean): { label: string; tone: string } {
   const pr = worktree.githubPr;
@@ -545,7 +555,9 @@ function GroupMeta({
   );
 }
 
-function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
+const RossyMainNodeCard = memo(function RossyMainNodeCard({
+  data,
+}: NodeProps<Node<RossyFlowNodeData>>) {
   const { isEn, t, trReason } = useI18n();
   const {
     workNode,
@@ -563,11 +575,11 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
     reusedInPreview,
     worktree,
     conflictFile,
-    activeLeases = [],
     activeSession,
-    pendingSteeringCount = 0,
+    pendingConsentCount = 0,
+    pendingPrivateDraftCount = 0,
+    acceptanceProgress,
     pendingStewardCount = 0,
-    presentMembers = [],
     microChildren,
     assigneePickerOpen,
     onSelectSubNode,
@@ -578,16 +590,21 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
 
   const opacityClass = lensOpacity(lensState, dimmed, "opacity-[0.30]");
   const isStale = isNodeStale48h(workNode);
-  const showMicroList = lodMode === "closeup" || selected;
+  const showMicroList = (lodMode === "closeup" || selected) && microChildren.length > 0;
   const completedMicro = microChildren.filter((c) => c.derivedState.status === "completed").length;
   const bird = lodMode === "bird";
+  const isGeneral = workNode.track !== "engineering";
+  const latestDeliverable =
+    [...workNode.artifactRefs].reverse().find((a) => a.status !== "superseded") ??
+    workNode.artifactRefs[0];
 
   return (
     <div
       style={lensStyle(lensState, activeLensColor, activeLensHalo)}
-      className={`group w-[282px] overflow-hidden rounded-card bg-surface ${cardFrame({
+      className={`group w-[276px] overflow-hidden rounded-card bg-surface ${cardFrame({
         selected,
         unowned: owners.length === 0,
+        isGeneral,
       })} ${opacityClass}`}
     >
       <Handle
@@ -604,9 +621,9 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
         className="!pointer-events-none !h-1.5 !w-1.5 !border-0 !bg-transparent"
       />
 
-      {/* Airy white/surface upper body (Card Style B) */}
-      <div className={bird ? "p-3.5" : "px-3.5 pb-2.5 pt-3"}>
-        {/* Top row: status + priority (left) + owners (right) */}
+      {/* Bands 1-3: Quiet machined surface body */}
+      <div className={bird ? "p-3" : "px-3.5 pb-2.5 pt-3"}>
+        {/* Band 1: Status + Priority (left) | Human x Agent DyadBadge (right) */}
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <InferredStatusBadge
@@ -614,9 +631,11 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
               isManualOverride={derivedState.isManualOverride}
               waitingOnPredecessor={isWaitingOnPredecessorsOnly(workNode)}
             />
-            {!bird && <PriorityBadge priority={workNode.priority} />}
+            {!bird && (workNode.priority === "P0" || workNode.priority === "P1") && (
+              <PriorityBadge priority={workNode.priority} />
+            )}
             {reusedInPreview && (
-              <span className="shrink-0 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait">
+              <span className="shrink-0 rounded-tag bg-ghost-soft px-1.5 py-0.5 text-caption font-medium text-ghost">
                 {t("拟复用", "Reused")}
               </span>
             )}
@@ -633,7 +652,7 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
           />
         </div>
 
-        {/* Title */}
+        {/* Band 2: Crisp 1-2 line title */}
         <div
           className={`font-semibold leading-snug tracking-tight text-ink ${
             bird ? "mb-2 text-section" : "line-clamp-2 text-body"
@@ -652,187 +671,144 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                 style={{ width: `${derivedState.completionPercent}%` }}
               />
             </div>
-            <span className="font-mono text-caption text-ink-2">
+            <span className="font-mono text-caption text-ink-2 tabular-nums">
               {derivedState.completionPercent}%
             </span>
           </div>
         ) : (
           <>
-            {/* Concise status rationale / summary */}
-            {(derivedState.reasons[0] || workNode.description) && (
-              <div className="mt-1 line-clamp-2 text-caption text-ink-2">
-                {derivedState.reasons[0] ? trReason(derivedState.reasons[0]) : workNode.description}
-              </div>
-            )}
-
-            {/* Live Agent Session, Advisory File Leases & Online Teammate Presence */}
-            {(activeSession || activeLeases.length > 0 || pendingSteeringCount > 0 || pendingStewardCount > 0 || presentMembers.length > 0) && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
-                {activeSession && activeSession.state !== "complete" && (
-                  <span
-                    title={`${activeSession.agentName ?? activeSession.agentId}: ${activeSession.currentStep || activeSession.state}`}
-                    className={`inline-flex max-w-[238px] items-center gap-1 rounded-tag px-1.5 py-0.5 font-medium ${
-                      activeSession.state === "error"
-                        ? "bg-danger-soft text-danger"
-                        : activeSession.state === "awaiting_input" || activeSession.state === "stale"
-                          ? "bg-warn-soft text-warn"
-                          : "bg-ok-soft text-ok"
-                    }`}
-                  >
-                    <Radio className="h-3 w-3 shrink-0" />
-                    <span className="truncate">
-                      {activeSession.agentName ?? activeSession.agentId}
-                      {activeSession.currentStep ? ` · ${activeSession.currentStep}` : ""}
-                    </span>
+            {/* Band 3: Single highest-priority live signal (never 8 stacked pill rows!) */}
+            <div className="mt-1.5 min-h-[18px]">
+              {conflictFile ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-collide">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {t("文件冲突", "Conflict")}{" "}
+                    <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
                   </span>
-                )}
-                {activeLeases.length > 0 && (
-                  <span
-                    title={activeLeases
-                      .map((l) => `${l.patterns.join(", ")}${l.reason ? ` (${l.reason})` : ""}`)
-                      .join(" | ")}
-                    className="inline-flex items-center gap-1 rounded-tag bg-warn-soft px-1.5 py-0.5 font-mono font-medium text-warn"
-                  >
-                    <Lock className="h-3 w-3 shrink-0" />
-                    {activeLeases.reduce((acc, l) => acc + l.patterns.length, 0)}
-                  </span>
-                )}
-                {pendingSteeringCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
-                    {t(`纠偏 ${pendingSteeringCount}`, `Steer ${pendingSteeringCount}`)}
-                  </span>
-                )}
-                {pendingStewardCount > 0 && (
-                  <span
-                    title={t("协作助手发现需要关注的交接或冲突提醒", "Collab Assistant has alignment reminders")}
-                    className="inline-flex items-center gap-1 rounded-tag bg-warn-soft px-1.5 py-0.5 font-medium text-warn"
-                  >
-                    {t(`助手 ${pendingStewardCount}`, `Assist ${pendingStewardCount}`)}
-                  </span>
-                )}
-                {presentMembers.slice(0, 3).map((pm) => (
-                  <span
-                    key={pm.memberId}
-                    title={t(`${pm.displayName} 正在查看此节点`, `${pm.displayName} is viewing this node`)}
-                    className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-medium text-ink-2"
-                  >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: identityColor(pm.memberId) }}
-                    />
-                    <span className="max-w-[68px] truncate">{pm.displayName}</span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* One state alert at most */}
-            {conflictFile ? (
-              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-collide">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {t("文件冲突", "Conflict")}{" "}
-                  <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
-                </span>
-              </div>
-            ) : derivedState.openElicitationIds.length > 0 ? (
-              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
-                <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-                {derivedState.openElicitationIds.length === 1
-                  ? t("待确认负责人", "Owner confirmation needed")
-                  : t(
-                      `${derivedState.openElicitationIds.length} 项分工待确认`,
-                      `${derivedState.openElicitationIds.length} items need owner confirmation`,
+                </div>
+              ) : pendingConsentCount > 0 ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-accent">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {t(
+                      `${pendingConsentCount} 份交接待批准直读`,
+                      `${pendingConsentCount} handoff awaiting consent`,
                     )}
-              </div>
-            ) : isStale ? (
-              <div className="mt-2 flex items-center gap-1.5 text-caption font-medium text-wait">
-                <Clock className="h-3.5 w-3.5 shrink-0" />
-                {t("超过 48 小时无更新", "No updates in 48h")}
-              </div>
-            ) : null}
-
-            {/* Group chips & visibility (only when present) */}
-            {(nodeGroups.length > 0 || workNode.groupVisibility === "group_only") && (
-              <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-ink-3">
-                <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
-                {workNode.groupVisibility === "group_only" && (
-                  <span
-                    title={t("只有小组成员和管理员能看到", "Visible only to group members & admins")}
-                    className="inline-flex items-center gap-1"
-                  >
-                    <Lock className="h-3 w-3" />
-                    {t("组内可见", "Group only")}
                   </span>
-                )}
-              </div>
-            )}
-
-            {/* Same-owner internal steps */}
-            {microChildren.length > 0 && (
-              <div className="mt-2 border-t border-rule/70 pt-2">
-                <div className="flex items-center justify-between text-caption text-ink-2">
-                  <span className="inline-flex items-center gap-1.5">
-                    {t("内部步骤", "Steps")}
-                    <span className="inline-flex items-center gap-1">
-                      {microChildren.map((mc) => (
-                        <span
-                          key={mc.id}
-                          title={`${mc.title} (${mc.derivedState.completionPercent}%)`}
-                          className={`h-1.5 w-1.5 rounded-full ${statusDotColor(mc.derivedState.status)}`}
-                        />
-                      ))}
-                    </span>
+                </div>
+              ) : pendingPrivateDraftCount > 0 ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-wait">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {t(
+                      `${pendingPrivateDraftCount} 份私密草稿待你放行`,
+                      `${pendingPrivateDraftCount} private draft pending`,
+                    )}
                   </span>
-                  <span className="font-mono text-ink-3">
+                </div>
+              ) : activeSession && activeSession.state !== "complete" ? (
+                <span
+                  title={`${activeSession.agentName ?? activeSession.agentId}: ${activeSession.currentStep || activeSession.state}`}
+                  className={`inline-flex max-w-full items-center gap-1 rounded-tag px-1.5 py-0.5 text-caption font-medium ${
+                    activeSession.state === "error"
+                      ? "bg-collide-soft text-collide"
+                      : activeSession.state === "awaiting_input" || activeSession.state === "stale"
+                        ? "bg-wait-soft text-wait"
+                        : "bg-done-soft text-done"
+                  }`}
+                >
+                  <Radio className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {activeSession.agentName ?? activeSession.agentId}
+                    {activeSession.currentStep ? ` · ${activeSession.currentStep}` : ""}
+                  </span>
+                </span>
+              ) : pendingStewardCount > 0 ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-wait">
+                  <Compass className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {t(`协商待拍板 (${pendingStewardCount})`, `Steward pending (${pendingStewardCount})`)}
+                  </span>
+                </div>
+              ) : derivedState.openElicitationIds.length > 0 ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-wait">
+                  <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {derivedState.openElicitationIds.length === 1
+                      ? t("待确认负责人", "Owner confirmation needed")
+                      : t(`${derivedState.openElicitationIds.length} 项分工待确认`, `${derivedState.openElicitationIds.length} triage items`)}
+                  </span>
+                </div>
+              ) : isStale ? (
+                <div className="flex items-center gap-1.5 text-caption font-medium text-wait">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("超过 48 小时无更新", "Stale >48h")}</span>
+                </div>
+              ) : derivedState.reasons[0] || workNode.description ? (
+                <div className="line-clamp-1 text-caption text-ink-2">
+                  {derivedState.reasons[0] ? trReason(derivedState.reasons[0]) : workNode.description}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Expandable same-owner micro-steps ONLY in closeup or selected state */}
+            {showMicroList && (
+              <div className="mt-2 border-t border-rule pt-1.5">
+                <div className="mb-1 flex items-center justify-between text-caption text-ink-3">
+                  <span>{t("内部步骤", "Steps")}</span>
+                  <span className="font-mono tabular-nums">
                     {completedMicro}/{microChildren.length}
                   </span>
                 </div>
-                {showMicroList && (
-                  <div className="mt-1 space-y-0.5">
-                    {microChildren.map((mc) => (
-                      <button
-                        key={mc.id}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectSubNode(mc.id);
-                        }}
-                        className="nodrag flex w-full items-center justify-between rounded-tag px-1 py-0.5 text-left text-caption text-ink-2 hover:bg-sunken hover:text-ink"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
-                              mc.derivedState.status,
-                            )}`}
-                          />
-                          <span className="truncate">{mc.title}</span>
-                        </span>
-                        <span className="shrink-0 pl-1 font-mono text-ink-3">
-                          {mc.derivedState.completionPercent}%
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <div className="space-y-0.5">
+                  {microChildren.map((mc) => (
+                    <button
+                      key={mc.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSubNode(mc.id);
+                      }}
+                      className="nodrag flex w-full items-center justify-between rounded-tag px-1 py-0.5 text-left text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
+                            mc.derivedState.status,
+                          )}`}
+                        />
+                        <span className="truncate">{mc.title}</span>
+                      </span>
+                      <span className="shrink-0 pl-1 font-mono text-ink-3 tabular-nums">
+                        {mc.derivedState.completionPercent}%
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </>
         )}
       </div>
 
-      {/* Card Style B signature footer: crisp 1px hairline + airy dual-track micro-pill on pure surface */}
+      {/* Band 4: Hairline bottom telemetry strip (distinct dev plate vs general archival deliverable) */}
       {!bird && (
-        <div className="flex items-center justify-between gap-2 border-t border-rule/75 bg-surface px-3.5 py-2 text-caption">
+        <div className="flex items-center justify-between gap-2 border-t border-rule bg-sunken/40 px-3.5 py-2 text-caption">
           {workNode.track === "engineering" ? (
             <>
-              <span className="inline-flex min-w-0 max-w-[178px] items-center gap-1.5 rounded-tag bg-pill-eng px-2 py-0.5 font-mono text-pill-eng-ink">
-                <GitBranch className="h-3 w-3 shrink-0 opacity-75" />
+              <span className="inline-flex min-w-0 max-w-[172px] items-center gap-1.5 font-mono text-ink-2">
+                {nodeGroups[0] && (
+                  <GroupSwatch
+                    color={(GROUP_COLOR_TOKENS[nodeGroups[0].color] ?? GROUP_COLOR_TOKENS.terracotta).spine}
+                  />
+                )}
+                <GitBranch className="h-3 w-3 shrink-0 text-ink-3" />
                 {worktree?.githubPr && (
-                  <span className="shrink-0 font-semibold">#{worktree.githubPr.number}</span>
+                  <span className="shrink-0 font-semibold text-ink">#{worktree.githubPr.number}</span>
                 )}
                 <span className="truncate">
-                  {worktree ? worktree.branch : t("研发分支", "Eng branch")}
+                  {worktree ? worktree.branch : t("研发分支", "dev branch")}
                 </span>
               </span>
               {worktree ? (
@@ -840,26 +816,48 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
                   {worktreeSignal(worktree, isEn).label}
                 </span>
               ) : (
-                <span className="shrink-0 font-mono text-ink-3">
+                <span className="shrink-0 font-mono text-ink-3 tabular-nums">
                   {derivedState.completionPercent}%
                 </span>
               )}
             </>
           ) : (
             <>
-              <span className="inline-flex min-w-0 max-w-[186px] items-center gap-1.5 rounded-tag bg-pill-doc px-2 py-0.5 text-pill-doc-ink">
-                <FileText className="h-3 w-3 shrink-0 opacity-75" />
+              <span className="inline-flex min-w-0 max-w-[168px] items-center gap-1.5 text-ink-2">
+                {nodeGroups[0] && (
+                  <GroupSwatch
+                    color={(GROUP_COLOR_TOKENS[nodeGroups[0].color] ?? GROUP_COLOR_TOKENS.terracotta).spine}
+                  />
+                )}
+                <FileText className="h-3 w-3 shrink-0 text-ink-3" />
                 <span className="truncate">
-                  {([...workNode.artifactRefs]
-                    .reverse()
-                    .find((a) => a.status !== "superseded") ?? workNode.artifactRefs[0])?.title ??
-                    t("非研发交付", "General deliverable")}
+                  {latestDeliverable?.title ?? t("非研发交付", "Deliverable")}
                 </span>
               </span>
-              <span className="shrink-0 font-mono text-ink-3">
-                {derivedState.completionPercent}%
-              </span>
+              {acceptanceProgress && acceptanceProgress.total > 0 ? (
+                <span
+                  className={`shrink-0 font-mono font-medium tabular-nums ${
+                    acceptanceProgress.status === "accepted" ||
+                    acceptanceProgress.passed === acceptanceProgress.total
+                      ? "text-done"
+                      : acceptanceProgress.status === "changes_requested"
+                        ? "text-collide"
+                        : "text-ink-2"
+                  }`}
+                >
+                  {acceptanceProgress.passed}/{acceptanceProgress.total} {t("验收", "chk")}
+                </span>
+              ) : (
+                <span className="shrink-0 font-mono text-ink-3 tabular-nums">
+                  {derivedState.completionPercent}%
+                </span>
+              )}
             </>
+          )}
+          {nodeGroups.length > 0 && (
+            <span className="sr-only">
+              <GroupMeta groups={nodeGroups} onSelectGroup={onSelectGroup} />
+            </span>
           )}
         </div>
       )}
@@ -879,9 +877,11 @@ function RossyMainNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       />
     </div>
   );
-}
+});
 
-function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
+const RossySatelliteNodeCard = memo(function RossySatelliteNodeCard({
+  data,
+}: NodeProps<Node<RossyFlowNodeData>>) {
   const { t } = useI18n();
   const {
     workNode,
@@ -977,31 +977,33 @@ function RossySatelliteNodeCard({ data }: NodeProps<Node<RossyFlowNodeData>>) {
       />
     </div>
   );
-}
+});
 
-function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
+const RossyGhostNodeCard = memo(function RossyGhostNodeCard({
+  data,
+}: NodeProps<Node<GhostFlowNodeData>>) {
   const { t } = useI18n();
   return (
     <div
       data-testid="rossy-ghost-node"
       onClick={() => data.onInspect()}
-      className={`w-[292px] cursor-pointer overflow-hidden rounded-card border-[1.5px] border-dashed bg-surface/95 shadow-pop transition-shadow hover:shadow-modal ${
+      className={`w-[286px] cursor-pointer overflow-hidden rounded-card border-[1.5px] border-dashed bg-ghost-soft/45 shadow-paper transition-shadow hover:shadow-pop ${
         data.isReviewing
-          ? "border-accent ring-4 ring-accent-soft"
-          : "border-accent/70 ring-2 ring-accent-soft/50"
+          ? "border-ghost ring-2 ring-ghost/30"
+          : "border-ghost/75"
       }`}
     >
       <Handle
         type="target"
         position={Position.Left}
         isConnectable={false}
-        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-accent"
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-ghost"
       />
       <div className="px-3.5 pb-2.5 pt-3">
         <div className="mb-1.5 flex items-center justify-between gap-2 text-caption">
-          <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-1.5 py-0.5 font-medium text-accent">
-            <Sparkles className="h-3 w-3" />
-            {t("AI 拟新建", "AI Draft")}
+          <span className="inline-flex items-center gap-1 rounded-tag bg-ghost-soft px-1.5 py-0.5 font-medium text-ghost">
+            <Layers className="h-3 w-3" />
+            {t("AI 建图提案", "AI Graph Proposal")}
           </span>
           {data.suggestedOwnerNames.length > 0 ? (
             <span className="truncate rounded-full bg-wait-soft px-2 py-0.5 font-medium text-wait">
@@ -1015,7 +1017,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
           {data.title}
         </div>
         {data.quote && (
-          <div className="mt-1 line-clamp-2 text-caption text-ink-3">
+          <div className="mt-1 line-clamp-2 text-caption text-ink-2">
             {t(`依据：${data.quote}`, `Basis: ${data.quote}`)}
           </div>
         )}
@@ -1025,7 +1027,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
             <TrackBadge track={data.track} />
           </span>
           {data.attachedEdgeCount > 0 && (
-            <span className="text-ink-3">
+            <span className="font-mono text-ink-3 tabular-nums">
               {t(`含 ${data.attachedEdgeCount} 条连线`, `${data.attachedEdgeCount} link(s)`)}
             </span>
           )}
@@ -1034,7 +1036,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
 
       {/* Inline Human Confirmation Action Bar (Accept / Ignore directly on canvas!) */}
       <div
-        className="nodrag nopan flex items-center gap-1.5 border-t border-dashed border-accent/35 bg-accent-soft/35 px-3 py-2 text-caption"
+        className="nodrag nopan flex items-center gap-1.5 border-t border-dashed border-ghost/35 bg-ghost-soft/35 px-3 py-2 text-caption"
         onClick={(e) => e.stopPropagation()}
       >
         {data.canApprove ? (
@@ -1047,14 +1049,14 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
                 e.stopPropagation();
                 data.onConfirm();
               }}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-btn bg-ink px-2.5 py-1.5 font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover disabled:opacity-50"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-btn bg-ink px-2.5 py-1.5 font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
             >
               {data.busy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Check className="h-3.5 w-3.5" />
               )}
-              <span>{data.busy ? t("处理中…", "Saving…") : t("确认新建", "Confirm Node")}</span>
+              <span>{data.busy ? t("处理中…", "Saving…") : t("确认落图", "Confirm Node")}</span>
             </button>
             <button
               type="button"
@@ -1084,7 +1086,7 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
           </>
         ) : (
           <div className="flex w-full items-center justify-between gap-2">
-            <span className="font-medium text-accent">
+            <span className="font-medium text-ghost">
               {t("待相关负责人确认", "Awaiting owner approval")}
             </span>
             <button
@@ -1104,11 +1106,11 @@ function RossyGhostNodeCard({ data }: NodeProps<Node<GhostFlowNodeData>>) {
         type="source"
         position={Position.Right}
         isConnectable={false}
-        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-accent"
+        className="!pointer-events-none !h-2 !w-2 !border !border-surface !bg-ghost"
       />
     </div>
   );
-}
+});
 
 const nodeTypes = {
   rossyNode: RossyMainNodeCard,
@@ -1146,6 +1148,9 @@ function SpatialWorkflowCanvas({
   onCursorMove,
   defaultLayoutMode = "free",
   canvasOverlays,
+  collisionLensActive,
+  onToggleCollisionLens,
+  onOpenWorktrees,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -1182,6 +1187,9 @@ function SpatialWorkflowCanvas({
     showPresence: boolean;
     showCoordinatorBadges: boolean;
   };
+  collisionLensActive?: boolean;
+  onToggleCollisionLens?: () => void;
+  onOpenWorktrees?: () => void;
 }) {
   const { isEn, t } = useI18n();
   const reactFlow = useReactFlow();
@@ -1195,9 +1203,21 @@ function SpatialWorkflowCanvas({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [edgeBusy, setEdgeBusy] = useState(false);
   const [layoutBusy, setLayoutBusy] = useState(false);
+  const [minimapOverride, setMinimapOverride] = useState<boolean | null>(null);
+  const [internalCollisionLens, setInternalCollisionLens] = useState<boolean | null>(null);
   const [layoutMode, setLayoutMode] = useState<CanvasLayoutMode>(() =>
     loadSavedLayoutMode(snapshot.project.id, defaultLayoutMode),
   );
+
+  const collisionLensEffective =
+    collisionLensActive ?? internalCollisionLens ?? snapshot.conflicts.length > 0;
+  const handleToggleCollisionLens = useCallback(() => {
+    if (onToggleCollisionLens) {
+      onToggleCollisionLens();
+    } else {
+      setInternalCollisionLens((prev) => !(prev ?? snapshot.conflicts.length > 0));
+    }
+  }, [onToggleCollisionLens, snapshot.conflicts.length]);
   const [swimlaneHintDismissed, setSwimlaneHintDismissed] = useState(false);
   const prevLayoutModeRef = useRef<CanvasLayoutMode>(layoutMode);
   const lastSwimlanePositionsRef = useRef<Record<string, { x: number; y: number }>>({});
@@ -1525,6 +1545,24 @@ function SpatialWorkflowCanvas({
     return { sourceNode, targetNode, origin };
   }, [selectedEdgeId, snapshot.nodes, edgeOriginMap]);
 
+  const selectedConflictEdge = useMemo(() => {
+    if (!selectedEdgeId || !selectedEdgeId.startsWith("conflict_")) return null;
+    const raw = selectedEdgeId.slice("conflict_".length);
+    const sep = raw.indexOf("__");
+    if (sep <= 0) return null;
+    const nodeAId = raw.slice(0, sep);
+    const nodeBId = raw.slice(sep + 2);
+    const nodeA = snapshot.nodes.find((n) => n.id === nodeAId);
+    const nodeB = snapshot.nodes.find((n) => n.id === nodeBId);
+    if (!nodeA || !nodeB) return null;
+    const matching = snapshot.conflicts.filter((c) => {
+      const ids = new Set(c.participants.map((p) => p.nodeId));
+      return ids.has(nodeAId) && ids.has(nodeBId);
+    });
+    if (matching.length === 0) return null;
+    return { nodeA, nodeB, files: matching.map((c) => c.filePath) };
+  }, [selectedEdgeId, snapshot.nodes, snapshot.conflicts]);
+
   const handleConnectDependency = useCallback(
     async (connection: Connection) => {
       if (!connection.source || !connection.target) return;
@@ -1837,6 +1875,25 @@ function SpatialWorkflowCanvas({
       const activeSession = (snapshot.agentSessions ?? []).find(
         (s) => s.nodeId === wn.id && s.state !== "complete",
       );
+      const pendingConsentCount = (snapshot.agentDispatches ?? []).filter(
+        (d) =>
+          d.nodeId === wn.id &&
+          d.status === "awaiting_consent" &&
+          (d.recipientMemberId === currentMemberId || wn.ownerMemberIds.includes(d.recipientMemberId)),
+      ).length;
+      const pendingPrivateDraftCount = (snapshot.ownerDrafts ?? []).filter(
+        (d) => d.nodeId === wn.id && d.status === "pending_owner",
+      ).length;
+      const relatedBrief = (snapshot.acceptanceBriefs ?? [])
+        .filter((b) => b.sourceNodeId === wn.id || b.targetNodeIds.includes(wn.id))
+        .sort((a, b) => b.version - a.version)[0];
+      const acceptanceProgress = relatedBrief
+        ? {
+            passed: relatedBrief.checklist.filter((item) => item.status === "passed").length,
+            total: relatedBrief.checklist.length,
+            status: relatedBrief.status,
+          }
+        : null;
       const pendingSteeringCount = (snapshot.steeringDirectives ?? []).filter(
         (d) => d.nodeId === wn.id && (d.status === "pending" || d.status === "delivered"),
       ).length;
@@ -1933,6 +1990,9 @@ function SpatialWorkflowCanvas({
           ...(conflict ? { conflictFile: conflict.filePath } : {}),
           activeLeases,
           ...(activeSession ? { activeSession } : {}),
+          pendingConsentCount,
+          pendingPrivateDraftCount,
+          acceptanceProgress,
           pendingSteeringCount,
           pendingStewardCount,
           presentMembers,
@@ -1947,7 +2007,22 @@ function SpatialWorkflowCanvas({
     flowNodes.push(...mappedWorkNodes);
 
     const flowEdges: Edge[] = [];
-    // 1. Primary workflow dependency edges
+    // Handoff state map across edges (sourceNodeId -> nodeId): awaiting_consent > verified
+    const edgeHandoffMap = new Map<string, "awaiting_consent" | "verified">();
+    for (const d of snapshot.agentDispatches ?? []) {
+      if (!d.sourceNodeId || !d.nodeId || d.sourceNodeId === d.nodeId) continue;
+      const key = `${d.sourceNodeId}->${d.nodeId}`;
+      if (d.status === "awaiting_consent") {
+        edgeHandoffMap.set(key, "awaiting_consent");
+      } else if (
+        (d.status === "consumed_by_agent" || d.status === "approved_for_agent") &&
+        edgeHandoffMap.get(key) !== "awaiting_consent"
+      ) {
+        edgeHandoffMap.set(key, "verified");
+      }
+    }
+
+    // 1. Primary workflow dependency edges (with handoff consent / verified SVG semantics)
     for (const wn of visibleCanvasNodes) {
       for (const depId of wn.dependsOn) {
         if (!visibleIdSet.has(depId)) continue;
@@ -1955,6 +2030,7 @@ function SpatialWorkflowCanvas({
         const isDone = sourceStatus === "completed";
         const isPending =
           sourceStatus === "pending_owner_confirm" || sourceStatus === "active";
+        const handoffState = edgeHandoffMap.get(`${depId}->${wn.id}`);
         const touchesGroup =
           Boolean(activeGroupId) &&
           (groupLens.primaryIds.has(depId) || groupLens.primaryIds.has(wn.id));
@@ -1963,13 +2039,17 @@ function SpatialWorkflowCanvas({
           groupLens.primaryIds.has(depId) &&
           groupLens.primaryIds.has(wn.id);
         const stroke =
-          bothInGroup && activeGroupTokens
-            ? activeGroupTokens.spine
-            : isDone
+          handoffState === "awaiting_consent"
+            ? COLOR.accent
+            : handoffState === "verified"
               ? COLOR.done
-              : isPending
-                ? COLOR.ink2
-                : COLOR.ruleStrong;
+              : bothInGroup && activeGroupTokens
+                ? activeGroupTokens.spine
+                : isDone
+                  ? COLOR.done
+                  : isPending
+                    ? COLOR.ink2
+                    : COLOR.ruleStrong;
         const inCtxEdge = selectedNodeId
           ? contextIds.has(depId) && contextIds.has(wn.id)
           : activeGroupId
@@ -1981,24 +2061,51 @@ function SpatialWorkflowCanvas({
         const origin = edgeOriginMap.get(`blocks:${depId}->${wn.id}`);
         const autoOriginLabel =
           origin && origin.originType !== "manual" ? edgeOriginLabel(origin, isEn) : null;
-        const showOriginLabel =
-          Boolean(autoOriginLabel) &&
-          (isEdgeSelected || selectedNodeId === wn.id || selectedNodeId === depId);
+        const handoffLabel =
+          handoffState === "awaiting_consent"
+            ? isEn
+              ? "Awaiting consent"
+              : "待批准直读"
+            : handoffState === "verified" && isEdgeSelected
+              ? isEn
+                ? "Read verified"
+                : "已直读"
+              : null;
+        const resolvedLabel =
+          handoffLabel ??
+          (Boolean(autoOriginLabel) &&
+          (isEdgeSelected || selectedNodeId === wn.id || selectedNodeId === depId)
+            ? autoOriginLabel
+            : null);
+        const isDashed =
+          handoffState === "awaiting_consent"
+            ? true
+            : handoffState === "verified"
+              ? false
+              : !(isDone && !(activeGroupId && !bothInGroup));
+
         flowEdges.push({
           id: edgeId,
           source: depId,
           target: wn.id,
-          animated: !isDone && isPending && inCtxEdge,
+          animated:
+            handoffState === "awaiting_consent"
+              ? inCtxEdge
+              : !isDone && isPending && inCtxEdge,
           interactionWidth: 22,
           style: {
             stroke: effectiveStroke,
             strokeWidth: isEdgeSelected
               ? 2.8
-              : (selectedNodeId || bothInGroup) && inCtxEdge
-                ? 2.3
-                : isDone
-                  ? 1.8
-                  : 1.6,
+              : handoffState === "awaiting_consent"
+                ? 2.1
+                : handoffState === "verified"
+                  ? 1.9
+                  : (selectedNodeId || bothInGroup) && inCtxEdge
+                    ? 2.2
+                    : isDone
+                      ? 1.7
+                      : 1.5,
             opacity: isEdgeSelected
               ? 1
               : inCtxEdge
@@ -2006,17 +2113,22 @@ function SpatialWorkflowCanvas({
                   ? 0.72
                   : 1
                 : 0.14,
-            ...(isDone && !(activeGroupId && !bothInGroup) ? {} : { strokeDasharray: "5 4" }),
+            ...(isDashed ? { strokeDasharray: handoffState === "awaiting_consent" ? "6 4" : "5 4" } : {}),
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
             color: effectiveStroke,
           },
-          ...(showOriginLabel && autoOriginLabel
+          ...(resolvedLabel
             ? {
-                label: autoOriginLabel,
-                labelStyle: { fill: COLOR.ink3, fontSize: 12, fontFamily: "var(--font-sans)" },
-                labelBgStyle: { fill: COLOR.surface, fillOpacity: 0.94 },
+                label: resolvedLabel,
+                labelStyle: {
+                  fill: handoffState === "awaiting_consent" ? COLOR.accent : handoffState === "verified" ? COLOR.done : COLOR.ink3,
+                  fontSize: 12,
+                  fontWeight: handoffState === "awaiting_consent" ? 600 : 400,
+                  fontFamily: "var(--font-sans)",
+                },
+                labelBgStyle: { fill: COLOR.surface, fillOpacity: 0.96 },
               }
             : {}),
         });
@@ -2199,15 +2311,71 @@ function SpatialWorkflowCanvas({
             target: dst,
             animated: effectiveKind === "blocks",
             style: {
-              stroke: effectiveKind === "blocks" ? COLOR.accent : COLOR.ink3,
-              strokeWidth: effectiveKind === "blocks" ? 2 : 1.5,
+              stroke: effectiveKind === "blocks" ? COLOR.ghost : COLOR.ink3,
+              strokeWidth: effectiveKind === "blocks" ? 1.9 : 1.5,
               strokeDasharray: effectiveKind === "blocks" ? "6 4" : "3 4",
               opacity: 0.92,
             },
             ...(effectiveKind === "blocks"
-              ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.accent } }
+              ? { markerEnd: { type: MarkerType.ArrowClosed, color: COLOR.ghost } }
               : {}),
           });
+        });
+      }
+    }
+
+    // 4. Collision Lens: Hazard Crimson dashed SVG tension edges between nodes with overlapping uncommitted files
+    if (collisionLensEffective && snapshot.conflicts.length > 0) {
+      const pairFiles = new Map<string, { a: string; b: string; files: Set<string> }>();
+      for (const c of snapshot.conflicts) {
+        const nodeIds = Array.from(
+          new Set(c.participants.map((p) => p.nodeId).filter((id) => visibleIdSet.has(id))),
+        );
+        for (let i = 0; i < nodeIds.length; i += 1) {
+          for (let j = i + 1; j < nodeIds.length; j += 1) {
+            const [a, b] = [nodeIds[i]!, nodeIds[j]!].sort();
+            const key = `${a}__${b}`;
+            let entry = pairFiles.get(key);
+            if (!entry) {
+              entry = { a, b, files: new Set() };
+              pairFiles.set(key, entry);
+            }
+            entry.files.add(c.filePath);
+          }
+        }
+      }
+      const pairs = Array.from(pairFiles.values());
+      for (const pair of pairs) {
+        const cid = `conflict_${pair.a}__${pair.b}`;
+        const isSel = selectedEdgeId === cid;
+        const firstFile = Array.from(pair.files)[0] ?? "";
+        const shortName = firstFile.split("/").slice(-1)[0] ?? firstFile;
+        const suffix = pair.files.size > 1 ? ` +${pair.files.size - 1}` : "";
+        const showLabel = isSel || pairs.length <= 4;
+        flowEdges.push({
+          id: cid,
+          source: pair.a,
+          target: pair.b,
+          animated: true,
+          interactionWidth: 22,
+          style: {
+            stroke: COLOR.collide,
+            strokeWidth: isSel ? 2.8 : 2,
+            strokeDasharray: "4 3",
+            opacity: 0.95,
+          },
+          ...(showLabel
+            ? {
+                label: `▲ ${shortName}${suffix}`,
+                labelStyle: {
+                  fill: COLOR.collide,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  fontFamily: "var(--font-mono)",
+                },
+                labelBgStyle: { fill: COLOR.collideSoft, fillOpacity: 0.96 },
+              }
+            : {}),
         });
       }
     }
@@ -2273,6 +2441,7 @@ function SpatialWorkflowCanvas({
     myAssignedCount,
     assigneeAnchor?.nodeId,
     selectedEdgeId,
+    collisionLensEffective,
     edgeOriginMap,
     visiblePendingChangeSets,
     reviewingChangeSet,
@@ -2548,6 +2717,9 @@ function SpatialWorkflowCanvas({
             maxZoom: 1.05,
           });
         }
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setMinimapOverride((prev) => !(prev ?? snapshot.nodes.length > 12));
       } else if ((e.metaKey || e.ctrlKey) && e.key === "Backspace" && selectedNodeId) {
         const target = snapshot.nodes.find((n) => n.id === selectedNodeId);
         if (!target) return;
@@ -2598,11 +2770,17 @@ function SpatialWorkflowCanvas({
     [snapshot.nodes, visibilityMap],
   );
 
+  const visibleMainNodeCount = useMemo(
+    () => nodes.filter((n) => !n.id.startsWith("lane_") && !n.id.startsWith("ghost_")).length,
+    [nodes],
+  );
+  const showMiniMap = canvasWidth >= 680 && (minimapOverride ?? visibleMainNodeCount > 12);
+
   return (
     <div
       ref={containerRef}
       data-rossy-canvas="true"
-      className="relative h-full w-full bg-paper"
+      className="atelier-grid-bg relative h-full w-full"
       onPointerMove={(e) => {
         if (!onCursorMove) return;
         const now = Date.now();
@@ -2620,13 +2798,18 @@ function SpatialWorkflowCanvas({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        onlyRenderVisibleElements
         deleteKeyCode={null}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={(connection) => void handleConnectDependency(connection)}
         onEdgeClick={(_e, edge) => {
           setContextMenuAnchor(null);
-          if (edge.id.startsWith("dep_") || edge.id.startsWith("rel_")) {
+          if (
+            edge.id.startsWith("dep_") ||
+            edge.id.startsWith("rel_") ||
+            edge.id.startsWith("conflict_")
+          ) {
             setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
           }
         }}
@@ -2760,17 +2943,18 @@ function SpatialWorkflowCanvas({
         fitViewOptions={{ padding: 0.14, maxZoom: 0.96 }}
       >
         <Background
-          color="color-mix(in srgb, var(--color-ink-3) 34%, transparent)"
-          gap={24}
-          size={1.2}
+          variant={BackgroundVariant.Lines}
+          color="color-mix(in srgb, var(--color-rule) 36%, transparent)"
+          gap={32}
+          lineWidth={1}
         />
-        {canvasWidth >= 680 && (
+        {showMiniMap && (
           <MiniMap
             pannable
             zoomable
             nodeColor={(n) => {
               if (isLaneNodeData(n.data)) return "transparent";
-              if (isGhostNodeData(n.data)) return COLOR.accent;
+              if (isGhostNodeData(n.data)) return COLOR.ghost;
               const d = n.data as RossyFlowNodeData | undefined;
               if (!d || !d.workNode) return COLOR.ruleStrong;
               if (d.selected) return COLOR.accent;
@@ -2785,7 +2969,7 @@ function SpatialWorkflowCanvas({
               return COLOR.ruleStrong;
             }}
             maskColor="color-mix(in srgb, var(--color-paper) 72%, transparent)"
-            style={{ width: 196, height: 118 }}
+            style={{ width: 184, height: 112 }}
           />
         )}
       </ReactFlow>
@@ -2836,7 +3020,7 @@ function SpatialWorkflowCanvas({
             data-testid="pending-ghost-floating-bar"
             className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-rule-strong bg-surface/95 px-3 py-1.5 text-caption shadow-pop backdrop-blur-sm"
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <Layers className="h-3.5 w-3.5 shrink-0 text-ghost" />
             <span className="font-medium text-ink">
               {ghostNodeIds.length > 0
                 ? t(
@@ -2953,19 +3137,57 @@ function SpatialWorkflowCanvas({
         </div>
       )}
 
-      {/* Bottom-Left Spatial Controls: Zoom + LOD + Tiered Sub-Node Expand + Auto-Layout */}
-      <div className="absolute bottom-4 left-4 z-10 flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-1 py-0.5">
+      {/* Selected Collision Lens tension edge action bar */}
+      {selectedConflictEdge && (
+        <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-collide/50 bg-surface px-3 py-1.5 text-caption shadow-pop">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-collide" />
+          <span className="max-w-[340px] truncate text-ink">
+            <span className="font-mono font-semibold text-collide">
+              {selectedConflictEdge.files[0]?.split("/").slice(-1)[0]}
+            </span>
+            {selectedConflictEdge.files.length > 1 && (
+              <span className="ml-1 font-mono text-ink-3">+{selectedConflictEdge.files.length - 1}</span>
+            )}
+            <span className="mx-1.5 text-ink-3">·</span>
+            <span>{selectedConflictEdge.nodeA.title}</span>
+            <span className="mx-1 text-ink-3">↔</span>
+            <span>{selectedConflictEdge.nodeB.title}</span>
+          </span>
+          {onOpenWorktrees && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEdgeId(null);
+                onOpenWorktrees();
+              }}
+              className="rounded-btn bg-collide px-2 py-0.5 font-medium text-white hover:opacity-90"
+            >
+              {t("去对齐冲突", "Resolve")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedEdgeId(null)}
+            className="rounded-btn px-1.5 py-0.5 text-ink-2 hover:bg-sunken hover:text-ink"
+          >
+            {t("关闭", "Close")}
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-Left Unified Atelier Micro-Dock */}
+      <div className="absolute bottom-3.5 left-3.5 z-10 flex flex-wrap items-center gap-1.5">
+        <div className="surface-plate inline-flex items-center gap-0.5 rounded-btn px-1 py-0.5 shadow-paper">
           <button
             type="button"
             onClick={() => void reactFlow.zoomOut({ duration: 200 })}
             title={t("缩小", "Zoom out")}
             aria-label={t("缩小", "Zoom out")}
-            className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+            className="rounded-tag p-1 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="w-10 text-center font-mono text-caption text-ink">
+          <span className="w-10 text-center font-mono text-caption text-ink tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
           <button
@@ -2973,129 +3195,177 @@ function SpatialWorkflowCanvas({
             onClick={() => void reactFlow.zoomIn({ duration: 200 })}
             title={t("放大", "Zoom in")}
             aria-label={t("放大", "Zoom in")}
-            className="rounded-btn p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+            className="rounded-tag p-1 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
-          <span className="mx-0.5 h-3.5 w-px bg-rule" />
-          <span className="px-1.5 text-caption text-ink-3">
-            {lodMode === "bird"
-              ? t("概览", "Bird")
-              : lodMode === "closeup"
-                ? t("细节", "Detail")
-                : t("标准", "Standard")}
-          </span>
+
+          <span aria-hidden className="mx-1 h-3.5 w-px bg-rule" />
+
+          {/* Swimlane / Free Canvas Layout Switcher */}
+          <div
+            role="tablist"
+            aria-label={t("画布排布模式", "Canvas layout mode")}
+            data-testid="canvas-layout-mode-switcher"
+            className="inline-flex items-center gap-0.5 text-caption"
+          >
+            {(
+              [
+                {
+                  id: "free" as const,
+                  label: t("自由", "Free"),
+                  icon: LayoutGrid,
+                  title: t("自由拓扑画布（支持手动拖拽坐标）", "Free topology canvas (drag nodes freely)"),
+                },
+                {
+                  id: "member" as const,
+                  label: t("成员", "Member"),
+                  icon: Users,
+                  title: t("按负责人分泳道横向排布，20+ 节点更清爽", "Group nodes into horizontal member swimlanes"),
+                },
+                {
+                  id: "track" as const,
+                  label: t("双轨", "Track"),
+                  icon: Layers,
+                  title: t("按研发 / 非研发双轨道分泳道排布", "Group nodes into Engineering vs General track swimlanes"),
+                },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = layoutMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`layout-mode-${opt.id}`}
+                  onClick={() => handleSelectLayoutMode(opt.id)}
+                  title={opt.title}
+                  className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 font-medium transition-colors ${
+                    active
+                      ? "bg-ink text-ink-fg"
+                      : "text-ink-2 hover:bg-sunken hover:text-ink"
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <span aria-hidden className="mx-1 h-3.5 w-px bg-rule" />
+
+          {layoutMode === "free" ? (
+            <button
+              type="button"
+              disabled={layoutBusy}
+              onClick={() => void handleAutoLayout()}
+              className="rounded-tag px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink disabled:opacity-50"
+              title={t("按依赖关系重新排布整张图（支持撤销）", "Auto-arrange layout by dependencies (undoable)")}
+            >
+              {layoutBusy ? t("排布中…", "Arranging…") : t("自动排布", "Layout")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={layoutBusy}
+              onClick={() => void handlePersistSwimlanePositions()}
+              className="inline-flex items-center gap-1 rounded-tag px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink disabled:opacity-50"
+              title={t("把当前泳道排布坐标保存为自由视图默认坐标", "Save swimlane positions as default canvas coordinates")}
+            >
+              <Save className="h-3 w-3" />
+              {layoutBusy ? t("保存中…", "Saving…") : t("保存坐标", "Save")}
+            </button>
+          )}
+
+          <span aria-hidden className="mx-1 h-3.5 w-px bg-rule" />
+
+          {/* Collision Lens toggle */}
+          <button
+            type="button"
+            data-testid="collision-lens-toggle"
+            aria-pressed={collisionLensEffective}
+            onClick={handleToggleCollisionLens}
+            title={t(
+              "冲突透视镜：在画布上用红色虚线直连存在未提交文件重叠的节点",
+              "Collision Lens: draw crimson tension arcs between nodes touching overlapping files",
+            )}
+            className={`inline-flex items-center gap-1.5 rounded-tag px-2 py-0.5 text-caption font-medium transition-colors ${
+              collisionLensEffective && snapshot.conflicts.length > 0
+                ? "bg-collide-soft text-collide"
+                : collisionLensEffective
+                  ? "bg-sunken text-ink"
+                  : "text-ink-2 hover:bg-sunken hover:text-ink"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                snapshot.conflicts.length > 0
+                  ? "bg-collide"
+                  : collisionLensEffective
+                    ? "bg-done"
+                    : "bg-rule-strong"
+              }`}
+            />
+            <span>{t("冲突透视镜", "Collision Lens")}</span>
+            {snapshot.conflicts.length > 0 && (
+              <span className="font-mono tabular-nums">{snapshot.conflicts.length}</span>
+            )}
+          </button>
+
+          {canvasWidth >= 680 && (
+            <>
+              <span aria-hidden className="mx-1 h-3.5 w-px bg-rule" />
+              <button
+                type="button"
+                data-testid="minimap-toggle-btn"
+                aria-pressed={showMiniMap}
+                onClick={() => setMinimapOverride((prev) => !(prev ?? visibleMainNodeCount > 12))}
+                title={t("切换缩略图（快捷键 M，≤12 节点默认隐藏）", "Toggle MiniMap (Shortcut M; hidden when <=12 nodes)")}
+                className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-caption font-medium transition-colors ${
+                  showMiniMap
+                    ? "bg-sunken text-ink"
+                    : "text-ink-3 hover:bg-sunken hover:text-ink"
+                }`}
+              >
+                <MapIcon className="h-3 w-3" />
+                <span className="font-mono">M</span>
+              </button>
+            </>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleExpandAllSubNodes}
-          aria-pressed={expandAllSubNodes}
-          className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-          title={t(
-            "默认只把跨人、共享、P0 或阻塞的子项画在画布上，同一个人的内部步骤收在父节点里",
-            "By default only cross-owner, shared, P0, or blocked subtasks appear on canvas",
-          )}
-        >
-          {expandAllSubNodes
-            ? t("收起内部步骤", "Collapse Subtasks")
-            : t(
-                `显示全部子项${microSubCount > 0 ? `（还有 ${microSubCount} 个）` : ""}`,
-                `Show All Subtasks${microSubCount > 0 ? ` (+${microSubCount})` : ""}`,
-              )}
-        </button>
+        {(microSubCount > 0 || expandAllSubNodes) && (
+          <button
+            type="button"
+            onClick={onToggleExpandAllSubNodes}
+            aria-pressed={expandAllSubNodes}
+            className="surface-plate rounded-btn px-2.5 py-1 text-caption font-medium text-ink-2 shadow-paper transition-colors hover:bg-sunken hover:text-ink"
+            title={t(
+              "默认只把跨人、共享、P0 或阻塞的子项画在画布上，同一个人的内部步骤收在父节点里",
+              "By default only cross-owner, shared, P0, or blocked subtasks appear on canvas",
+            )}
+          >
+            {expandAllSubNodes
+              ? t("收起内部步骤", "Collapse Subtasks")
+              : t(`展开子项 (+${microSubCount})`, `Subtasks (+${microSubCount})`)}
+          </button>
+        )}
 
         {hasActiveFilter && onToggleUnmatchedDisplay && (
           <button
             type="button"
             onClick={onToggleUnmatchedDisplay}
-            className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+            className="surface-plate rounded-btn px-2.5 py-1 text-caption font-medium text-ink-2 shadow-paper transition-colors hover:bg-sunken hover:text-ink"
             title={t(
               "切换未命中筛选节点的显示方式：淡显可保留上下游关系，隐藏更聚焦",
               "Toggle unmatched nodes: Dim preserves context, Hide focuses strictly",
             )}
           >
-            {t("筛选外节点：", "Unmatched: ")}
+            {t("筛选外：", "Unmatched: ")}
             {unmatchedDisplay === "dim" ? t("淡显", "Dim") : t("隐藏", "Hide")}
-          </button>
-        )}
-
-        {/* Swimlane / Free Canvas Layout Switcher */}
-        <div
-          role="tablist"
-          aria-label={t("画布排布模式", "Canvas layout mode")}
-          data-testid="canvas-layout-mode-switcher"
-          className="inline-flex items-center gap-0.5 rounded-btn border border-rule bg-surface p-0.5 text-caption"
-        >
-          {(
-            [
-              {
-                id: "free" as const,
-                label: t("自由", "Free"),
-                icon: LayoutGrid,
-                title: t("自由拓扑画布（支持手动拖拽坐标）", "Free topology canvas (drag nodes freely)"),
-              },
-              {
-                id: "member" as const,
-                label: t("成员泳道", "By Member"),
-                icon: Users,
-                title: t("按负责人分泳道横向排布，20+ 节点更清爽", "Group nodes into horizontal member swimlanes"),
-              },
-              {
-                id: "track" as const,
-                label: t("轨道泳道", "By Track"),
-                icon: Layers,
-                title: t("按研发 / 非研发双轨道分泳道排布", "Group nodes into Engineering vs General track swimlanes"),
-              },
-            ] as const
-          ).map((opt) => {
-            const Icon = opt.icon;
-            const active = layoutMode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`layout-mode-${opt.id}`}
-                onClick={() => handleSelectLayoutMode(opt.id)}
-                title={opt.title}
-                className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 font-medium transition-colors ${
-                  active
-                    ? "bg-ink text-ink-fg"
-                    : "text-ink-2 hover:bg-sunken hover:text-ink"
-                }`}
-              >
-                <Icon className="h-3 w-3" />
-                <span>{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {layoutMode === "free" ? (
-          <button
-            type="button"
-            disabled={layoutBusy}
-            onClick={() => void handleAutoLayout()}
-            className="rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-            title={t("按依赖关系重新排布整张图（支持撤销）", "Auto-arrange layout by dependencies (undoable)")}
-          >
-            {layoutBusy ? t("正在排布…", "Arranging…") : t("自动排布", "Auto Layout")}
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={layoutBusy}
-            onClick={() => void handlePersistSwimlanePositions()}
-            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
-            title={t(
-              "把当前泳道排布坐标保存为自由视图默认坐标（支持撤销）",
-              "Save current swimlane positions as default canvas coordinates (undoable)",
-            )}
-          >
-            <Save className="h-3 w-3" />
-            {layoutBusy ? t("正在保存…", "Saving…") : t("应用坐标", "Save Layout")}
           </button>
         )}
 
@@ -3107,7 +3377,7 @@ function SpatialWorkflowCanvas({
               className="font-medium text-accent hover:underline"
             >
               {t(
-                `已有 ${snapshot.nodes.length} 个节点，切成员泳道更清爽`,
+                `${snapshot.nodes.length} 个节点，切成员泳道更清爽`,
                 `${snapshot.nodes.length} nodes — try Member Swimlanes`,
               )}
             </button>

@@ -81,7 +81,7 @@ export function EfficiencyMetricsView({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-panel border border-rule bg-paper shadow-modal"
+        className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-modal border border-rule bg-paper shadow-modal"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
@@ -133,7 +133,7 @@ export function EfficiencyMetricsView({
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
           {error && (
-            <div className="rounded-card border border-danger bg-danger-soft p-3 text-caption text-danger">
+            <div className="rounded-card border border-collide bg-collide-soft p-3 text-caption text-collide">
               {error}
             </div>
           )}
@@ -143,7 +143,7 @@ export function EfficiencyMetricsView({
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 <div className="rounded-card border border-rule bg-surface p-3.5">
                   <div className="flex items-center gap-1.5 text-caption text-ink-3">
-                    <ShieldCheck className="h-3.5 w-3.5 text-ok" />
+                    <ShieldCheck className="h-3.5 w-3.5 text-done" />
                     {t("Agent 一次通过率", "First-Pass Approval")}
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-semibold text-ink">
@@ -159,7 +159,7 @@ export function EfficiencyMetricsView({
 
                 <div className="rounded-card border border-rule bg-surface p-3.5">
                   <div className="flex items-center gap-1.5 text-caption text-ink-3">
-                    <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+                    <AlertTriangle className="h-3.5 w-3.5 text-wait" />
                     {t("人类改写 / 打回率", "Rework / Edit Rate")}
                   </div>
                   <div className="mt-1.5 font-mono text-2xl font-semibold text-ink">
@@ -220,14 +220,14 @@ export function EfficiencyMetricsView({
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 text-warn" />
+                  <Lock className="h-3.5 w-3.5 text-wait" />
                   <span className="text-ink-3">{t("租约防撞预警", "Lease Warnings")}</span>
                   <span className="ml-auto font-mono font-semibold text-ink">
                     {s.leaseConflictsPrevented} ({s.activeLeasesCount} {t("活跃", "live")})
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <BookOpen className="h-3.5 w-3.5 text-ok" />
+                  <BookOpen className="h-3.5 w-3.5 text-done" />
                   <span className="text-ink-3">{t("生效团队约定", "Active Lore")}</span>
                   <span className="ml-auto font-mono font-semibold text-ink">{s.activeLoreCount}</span>
                 </div>
@@ -263,10 +263,10 @@ export function EfficiencyMetricsView({
                               <div className="text-caption text-ink-3">{ag.ownerName}</div>
                             </td>
                             <td className="px-3 py-2.5 font-mono text-ink-2">{ag.agentKind}</td>
-                            <td className="px-3 py-2.5 font-mono font-medium text-ok">
+                            <td className="px-3 py-2.5 font-mono font-medium text-done">
                               {fmtPct(ag.firstPassApprovalRate)}
                             </td>
-                            <td className="px-3 py-2.5 font-mono text-warn">
+                            <td className="px-3 py-2.5 font-mono text-wait">
                               {fmtPct(ag.reworkRate)}
                             </td>
                             <td className="px-3 py-2.5 font-mono text-ink">{ag.autoPublishedReplies}</td>
@@ -351,7 +351,7 @@ export function EfficiencyMetricsView({
                       <div className="text-caption text-ink-3">
                         {t("提醒采纳率", "Acceptance Rate")}
                       </div>
-                      <div className="mt-0.5 font-mono text-body font-semibold text-ok">
+                      <div className="mt-0.5 font-mono text-body font-semibold text-done">
                         {fmtPct(stewardHealth.acceptanceRate)}
                       </div>
                     </div>

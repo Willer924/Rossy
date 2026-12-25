@@ -3,6 +3,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Compass,
   Copy,
   Download,
   RefreshCw,
@@ -10,7 +11,6 @@ import {
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -403,7 +403,7 @@ export function MyAgentsSection({
       <section className="space-y-3 rounded-card border border-rule bg-surface p-4 text-caption">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-accent" />
+            <Compass className="h-4 w-4 text-accent" />
             <div>
               <div className="text-body font-semibold text-ink">
                 {t("联邦联合协同与权限三态护栏", "Federated Co-Coordination & Tri-State Guardrails")}
@@ -720,7 +720,7 @@ export function MyAgentsSection({
                             : sess.state === "error"
                               ? "bg-collide-soft text-collide"
                               : sess.state === "stale"
-                                ? "bg-warn-soft text-warn"
+                                ? "bg-wait-soft text-wait"
                                 : "bg-sunken text-ink-2"
                         }`}
                       >

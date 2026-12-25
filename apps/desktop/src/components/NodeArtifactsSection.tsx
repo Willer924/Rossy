@@ -1,8 +1,8 @@
 import {
   ArrowDownToLine,
-  Bot,
   Check,
   Copy,
+  CornerDownLeft,
   ExternalLink,
   Eye,
   FileDiff,
@@ -29,6 +29,7 @@ import {
   selectLatestActiveArtifacts,
   type UpstreamHandoffEntry,
 } from "../utils/handoff";
+import { AgentBrandIcon, FeishuIcon } from "./BrandIcons";
 import { ConfirmDialog } from "./ui/Dialog";
 
 const PROVIDER_LABELS: Record<ArtifactProvider, string> = {
@@ -129,6 +130,9 @@ function canPreviewInline(art: ArtifactRef): boolean {
 }
 
 function iconForArtifact(art: ArtifactRef) {
+  if (art.provider === "feishu") {
+    return <FeishuIcon className="h-3.5 w-3.5 shrink-0" />;
+  }
   if (isCsvArtifact(art) || art.kind === "sheet") {
     return <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-ink-2" />;
   }
@@ -252,7 +256,7 @@ export function MarkdownPreview({ text }: { text: string }) {
   }
 
   return (
-    <div className="space-y-1.5 text-body text-ink">
+    <div className="max-w-[68ch] space-y-2 text-body leading-relaxed text-ink">
       {blocks.map((block, idx) => {
         if (block.type === "code") {
           return (
@@ -580,12 +584,19 @@ function InlineArtifactPreviewCard({
   }
 
   return (
-    <div className="mt-2.5 rounded-card border border-rule bg-surface p-3.5">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-2">
-        <span className="truncate text-body font-semibold text-ink">
-          {viewMode === "diff" ? t("版本对比：", "Diff: ") : t("预览：", "Preview: ")}
-          {artifact.title}
-          {artifact.version ? ` (v${artifact.version})` : ""}
+    <div className="mt-3 border-y border-rule bg-elevated px-3.5 py-3.5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-2.5">
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-body font-semibold text-ink">
+          {iconForArtifact(artifact)}
+          <span className="truncate">
+            {viewMode === "diff" ? t("版本对比：", "Diff: ") : t("预览：", "Preview: ")}
+            {artifact.title}
+          </span>
+          {artifact.version && (
+            <span className="shrink-0 rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption font-medium text-ink-2 tabular-nums">
+              v{artifact.version}
+            </span>
+          )}
         </span>
         <div className="flex items-center gap-1.5">
           {olderVersions.length > 0 && isTextArtifact(artifact) && (
@@ -619,7 +630,7 @@ function InlineArtifactPreviewCard({
                 <select
                   value={baseArtifact?.id ?? ""}
                   onChange={(e) => setBaseVersionId(e.target.value)}
-                  className="h-7 rounded-input border border-rule bg-paper px-1.5 font-mono text-caption text-ink"
+                  className="h-7 rounded-btn border border-rule bg-paper px-1.5 font-mono text-caption text-ink tabular-nums"
                 >
                   {olderVersions.map((v) => (
                     <option key={v.id} value={v.id}>
@@ -648,14 +659,14 @@ function InlineArtifactPreviewCard({
         <img
           src={previewBlobUrl}
           alt={artifact.title}
-          className="max-h-72 w-full rounded-tag border border-rule object-contain"
+          className="max-h-80 w-full rounded-tag border border-rule object-contain"
         />
       )}
       {!previewLoading && !previewError && previewBlobUrl && isPdfArtifact(artifact) && (
         <iframe
           src={previewBlobUrl}
           title={artifact.title}
-          className="h-80 w-full rounded-tag border border-rule"
+          className="h-96 w-full rounded-tag border border-rule"
         />
       )}
 
@@ -664,12 +675,12 @@ function InlineArtifactPreviewCard({
           {isCsvArtifact(artifact) ? (
             <CsvTablePreview text={previewText} />
           ) : (
-            <div className="max-h-72 overflow-y-auto pr-1">
+            <div className="max-h-[420px] overflow-y-auto pr-1">
               <MarkdownPreview text={previewText} />
             </div>
           )}
           {targetNodeId && !selectedQuote && (
-            <div className="mt-2 flex items-center justify-between border-t border-rule pt-1.5 text-caption text-ink-3">
+            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption text-ink-3">
               <span>
                 {t(
                   "提示：在上方划选任意文本即可行内批注并直推 Agent",
@@ -682,7 +693,7 @@ function InlineArtifactPreviewCard({
                   setSelectedQuote(previewText.slice(0, 180).trim());
                   setSelectedLineLabel(t("全文摘要", "Document"));
                 }}
-                className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink-2 hover:text-ink"
+                className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-rule-strong hover:text-ink"
               >
                 <MessageSquarePlus className="h-3 w-3" />
                 {t("批注并推给 Agent", "Annotate")}
@@ -693,35 +704,40 @@ function InlineArtifactPreviewCard({
       )}
 
       {!previewLoading && !previewError && viewMode === "diff" && (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           {baseLoading && (
             <p className="text-caption text-ink-3">{t("正在加载历史版本进行对比…", "Loading base version...")}</p>
           )}
           {!baseLoading && diffResult && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                <div className="flex items-center gap-2 font-mono">
-                  <span className="rounded-tag bg-ok-soft px-1.5 py-0.5 text-ok">
+                <div className="flex items-center gap-2 font-mono tabular-nums">
+                  {baseArtifact && (
+                    <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-ink-2">
+                      v{baseArtifact.version ?? 1} → v{artifact.version ?? 1}
+                    </span>
+                  )}
+                  <span className="rounded-tag bg-done-soft px-1.5 py-0.5 font-semibold text-done">
                     +{diffResult.added}
                   </span>
-                  <span className="rounded-tag bg-danger-soft px-1.5 py-0.5 text-danger">
+                  <span className="rounded-tag bg-collide-soft px-1.5 py-0.5 font-semibold text-collide">
                     -{diffResult.removed}
                   </span>
-                  <span className="text-ink-3">
-                    {t("点击任意差异行即可批注并直推 Agent", "Click any line to annotate & steer Agent")}
-                  </span>
                 </div>
+                <span className="text-ink-3">
+                  {t("点击任意差异行即可批注并直推 Agent", "Click any line to annotate & steer Agent")}
+                </span>
               </div>
-              <div className="max-h-72 overflow-auto rounded-tag border border-rule bg-paper font-mono text-caption">
+              <div className="max-h-[420px] overflow-auto rounded-tag border border-rule bg-paper font-mono text-caption tabular-nums">
                 {diffResult.lines.map((line, idx) => {
                   const prefix = line.kind === "add" ? "+" : line.kind === "remove" ? "-" : " ";
                   const lineNo = line.newLine ?? line.oldLine ?? idx + 1;
                   const rowCls =
                     line.kind === "add"
-                      ? "bg-ok-soft/60 text-ok hover:bg-ok-soft"
+                      ? "bg-done-soft/75 text-done hover:bg-done-soft"
                       : line.kind === "remove"
-                        ? "bg-danger-soft/60 text-danger hover:bg-danger-soft"
-                        : "text-ink-2 hover:bg-sunken";
+                        ? "bg-collide-soft/75 text-collide hover:bg-collide-soft"
+                        : "text-ink-2 hover:bg-sunken/70";
                   return (
                     <button
                       key={idx}
@@ -732,14 +748,18 @@ function InlineArtifactPreviewCard({
                       }}
                       className={`flex w-full items-start gap-2 px-2 py-0.5 text-left transition-colors ${rowCls}`}
                     >
-                      <span className="w-8 shrink-0 select-none text-right text-ink-3">
+                      <span className="w-7 shrink-0 select-none text-right text-ink-3">
                         {line.oldLine ?? ""}
                       </span>
-                      <span className="w-8 shrink-0 select-none text-right text-ink-3">
+                      <span className="w-7 shrink-0 select-none border-r border-rule/70 pr-2 text-right text-ink-3">
                         {line.newLine ?? ""}
                       </span>
                       <span className="w-3 shrink-0 select-none font-bold">{prefix}</span>
-                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                      <span
+                        className={`min-w-0 flex-1 whitespace-pre-wrap break-all ${
+                          line.kind === "remove" ? "line-through" : ""
+                        }`}
+                      >
                         {line.text || " "}
                       </span>
                     </button>
@@ -789,7 +809,7 @@ function InlineArtifactPreviewCard({
                 "输入修改要求或补充说明，直推给当前节点 Agent...",
                 "Write revision instruction to push directly to Agent...",
               )}
-              className="h-8 flex-1 min-w-[200px] rounded-input border border-rule bg-surface px-2.5 text-caption text-ink focus:border-ink focus:outline-none"
+              className="h-8 flex-1 min-w-[200px] rounded-btn border border-rule bg-surface px-2.5 text-caption text-ink focus:border-ink focus:outline-none"
             />
             <button
               type="button"
@@ -905,16 +925,19 @@ export function UpstreamHandoffsSection({
   return (
     <section
       data-testid="upstream-handoffs-section"
-      className="rounded-card border border-rule bg-surface p-3"
+      className="max-w-[68ch] space-y-3 py-1"
     >
-      <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-body font-semibold text-ink">
-            {t(`上游交接文档（${entries.length}）`, `Upstream Handoff Docs (${entries.length})`)}
+          <h3 className="text-section font-semibold tracking-tight text-ink">
+            {t("上游交接文档", "Upstream Handoffs")}
+          </h3>
+          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2 tabular-nums">
+            {entries.length}
           </span>
           {unackedCount > 0 && (
-            <span className="rounded-full bg-wait-soft px-2 py-0.5 text-caption font-medium text-wait">
-              {t(`${unackedCount} 份待签收`, `${unackedCount} pending`)}
+            <span className="rounded-tag bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
+              {t(`${unackedCount} 份待批准直读`, `${unackedCount} awaiting consent`)}
             </span>
           )}
         </div>
@@ -923,7 +946,7 @@ export function UpstreamHandoffsSection({
         </span>
       </div>
 
-      <div className="space-y-2">
+      <div className="divide-y divide-rule border-t border-rule">
         {entries.map((entry) => {
           const {
             artifact,
@@ -952,19 +975,17 @@ export function UpstreamHandoffsSection({
             <div
               key={artifact.id}
               data-testid={`upstream-handoff-${artifact.id}`}
-              className={`rounded-tag border bg-paper p-2.5 ${
-                isOpen ? "border-ink" : "border-rule"
-              }`}
+              className={`py-3 transition-colors ${isOpen ? "bg-paper/60 -mx-2 px-2 rounded-tag" : ""}`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-start gap-2">
+                <div className="flex min-w-0 items-start gap-2.5">
                   <span className="pt-0.5">{iconForArtifact(artifact)}</span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-body font-medium text-ink">
+                      <span className="truncate text-body font-semibold text-ink">
                         {artifact.title}
                       </span>
-                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
+                      <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2 tabular-nums">
                         v{version}
                       </span>
                       {hasNewerVersionSinceAck && priorAckVersion !== null && (
@@ -975,30 +996,39 @@ export function UpstreamHandoffsSection({
                       {isReadByAgent ? (
                         <span
                           data-testid={`agent-read-badge-${artifact.id}`}
-                          className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done"
+                          className="inline-flex items-center gap-1 rounded-tag border border-done/30 bg-done-soft px-2 py-0.5 font-mono text-caption font-medium text-done"
                         >
-                          <Bot className="h-3 w-3" />
-                          {t(
-                            `已由 ${consumedByAgentName || "个人 Agent"} 读取`,
-                            `Read by ${consumedByAgentName || "Agent"}`,
-                          )}
+                          <AgentBrandIcon
+                            kind={consumedByAgentName || "codex"}
+                            className="h-3.5 w-3.5 shrink-0"
+                          />
+                          <Check className="h-3 w-3 shrink-0" />
+                          <span>
+                            {t(
+                              `${consumedByAgentName || "个人 Agent"} 已直读`,
+                              `Read by ${consumedByAgentName || "Agent"}`,
+                            )}
+                          </span>
                         </span>
                       ) : isApprovedQueued ? (
                         <span
                           data-testid={`agent-queued-badge-${artifact.id}`}
-                          className="inline-flex items-center gap-0.5 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait"
+                          className="inline-flex items-center gap-1 rounded-tag border border-wait/30 bg-wait-soft px-2 py-0.5 text-caption font-medium text-wait"
                         >
-                          <Bot className="h-3 w-3" />
-                          {t("已同意 · 待 Agent 直读", "Approved · Ready for Agent")}
+                          <AgentBrandIcon
+                            kind={viaAgent || "codex"}
+                            className="h-3.5 w-3.5 shrink-0"
+                          />
+                          <span>{t("已同意 · 待 Agent 下次直读", "Approved · Queued for Hook")}</span>
                         </span>
                       ) : acknowledgedByMe ? (
-                        <span className="inline-flex items-center gap-0.5 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
+                        <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
                           <Check className="h-3 w-3" />
                           {t("已签收", "Acknowledged")}
                         </span>
                       ) : null}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-ink-3">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption text-ink-3">
                       <button
                         type="button"
                         onClick={() => onSelectNode(sourceNode.id)}
@@ -1007,14 +1037,20 @@ export function UpstreamHandoffsSection({
                         来自 {sourceNode.title}
                       </button>
                       {authorLabel && (
-                        <span>
-                          {authorLabel}
-                          {viaAgent ? `（经 ${viaAgent}）` : ""}
+                        <span className="inline-flex items-center gap-1">
+                          <span>{authorLabel}</span>
+                          {viaAgent && (
+                            <span className="inline-flex items-center gap-1 text-ink-2">
+                              <span>·</span>
+                              <AgentBrandIcon kind={viaAgent} className="h-3 w-3 shrink-0" />
+                              <span>{viaAgent}</span>
+                            </span>
+                          )}
                         </span>
                       )}
                     </div>
                     {artifact.summary && (
-                      <p className="mt-1 line-clamp-2 text-caption text-ink-2">
+                      <p className="mt-1.5 line-clamp-2 text-caption leading-relaxed text-ink-2">
                         {artifact.summary}
                       </p>
                     )}
@@ -1022,26 +1058,26 @@ export function UpstreamHandoffsSection({
                 </div>
               </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {previewable && (
                   <button
                     type="button"
                     onClick={() => setPreviewArtifactId(isOpen ? null : artifact.id)}
-                    className={`inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-caption font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-btn border px-2 py-1 text-caption font-medium transition-colors ${
                       isOpen
                         ? "border-ink bg-ink text-ink-fg"
-                        : "border-rule bg-surface text-ink hover:bg-sunken"
+                        : "border-rule bg-surface text-ink hover:border-rule-strong hover:bg-sunken"
                     }`}
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    {isOpen ? t("收起", "Hide") : t("预览", "Preview")}
+                    {isOpen ? t("收起", "Hide") : t("预览 / Diff", "Preview / Diff")}
                   </button>
                 )}
                 {downloadable && (
                   <button
                     type="button"
                     onClick={() => void triggerArtifactDownload(artifact, onToast)}
-                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken"
                   >
                     <ArrowDownToLine className="h-3.5 w-3.5" />
                     {t("下载", "Download")}
@@ -1051,7 +1087,7 @@ export function UpstreamHandoffsSection({
                   <button
                     type="button"
                     onClick={() => void nativeBridge.openExternalUrl(artifact.uri)}
-                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                     {t("打开", "Open")}
@@ -1062,7 +1098,7 @@ export function UpstreamHandoffsSection({
                   onClick={() => void handleCopyFallbackPrompt(entry)}
                   title={t("备用：复制读取指令给未安装插件的 Agent", "Fallback: copy read prompt")}
                   aria-label={t("复制备用读取指令", "Copy fallback prompt")}
-                  className="inline-flex items-center rounded-btn border border-rule bg-surface p-1 text-ink-3 hover:bg-sunken hover:text-ink"
+                  className="inline-flex items-center rounded-btn border border-rule bg-surface p-1.5 text-ink-3 hover:border-rule-strong hover:bg-sunken hover:text-ink"
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </button>
@@ -1072,7 +1108,7 @@ export function UpstreamHandoffsSection({
                       type="button"
                       disabled={ackingId === artifact.id}
                       onClick={() => void handleAck(entry)}
-                      className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink-2 hover:border-rule-strong hover:bg-sunken hover:text-ink disabled:opacity-50"
                     >
                       <Check className="h-3.5 w-3.5" />
                       {ackingId === artifact.id ? t("签收中…", "Saving…") : t("仅签收", "Ack Only")}
@@ -1084,12 +1120,16 @@ export function UpstreamHandoffsSection({
                       data-testid={`consent-push-agent-${artifact.id}`}
                       disabled={dispatchingId === artifact.id}
                       onClick={() => void handleConsentAndPushToAgent(entry)}
-                      className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-btn bg-accent px-2.5 py-1 text-caption font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-50"
                     >
-                      <Bot className="h-3.5 w-3.5" />
-                      {dispatchingId === artifact.id
-                        ? t("推送中…", "Pushing…")
-                        : t("同意并推给 Agent", "Approve & Push to Agent")}
+                      <span className="inline-flex h-4 w-4 items-center justify-center rounded-tag bg-surface text-accent">
+                        <CornerDownLeft className="h-2.5 w-2.5" />
+                      </span>
+                      <span>
+                        {dispatchingId === artifact.id
+                          ? t("推送中…", "Pushing…")
+                          : t("同意并推给 Agent", "Approve & Push to Agent")}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1306,7 +1346,7 @@ export function NodeArtifactsSection({
 
   return (
     <section
-      className={`py-5 ${dragActive ? "rounded-card bg-sunken px-2" : ""}`}
+      className={`max-w-[68ch] py-5 ${dragActive ? "rounded-card bg-sunken/70 px-2" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragActive(true);
@@ -1319,10 +1359,15 @@ export function NodeArtifactsSection({
         if (file) void uploadFile(file);
       }}
     >
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-section font-semibold text-ink">
-          本节点交付文档（{latestActiveArtifacts.length}）
-        </h3>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="text-section font-semibold tracking-tight text-ink">
+            本节点交付文档
+          </h3>
+          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2 tabular-nums">
+            {latestActiveArtifacts.length}
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={fileInputRef}
@@ -1339,7 +1384,7 @@ export function NodeArtifactsSection({
             type="button"
             disabled={busy}
             onClick={() => setComposerMode((m) => (m === "markdown" ? "closed" : "markdown"))}
-            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken disabled:opacity-50"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
             写交接稿
@@ -1348,7 +1393,7 @@ export function NodeArtifactsSection({
             type="button"
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken disabled:opacity-50"
           >
             <Paperclip className="h-3.5 w-3.5" />
             上传文件
@@ -1357,7 +1402,7 @@ export function NodeArtifactsSection({
             type="button"
             disabled={busy}
             onClick={() => setComposerMode((m) => (m === "link" ? "closed" : "link"))}
-            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken disabled:opacity-50"
           >
             <Link2 className="h-3.5 w-3.5" />
             云文档链接
@@ -1366,25 +1411,25 @@ export function NodeArtifactsSection({
       </div>
 
       {composerMode === "markdown" && (
-        <div className="mb-3 space-y-2 rounded-card border border-rule bg-surface p-3">
+        <div className="mb-3 space-y-2 border-y border-rule bg-paper/60 py-3">
           <input
             value={mdTitle}
             onChange={(e) => setMdTitle(e.target.value)}
             placeholder="文档标题（例如：登录错误码规范.md；同名再发自动升版本号）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <input
             value={mdSummary}
             onChange={(e) => setMdSummary(e.target.value)}
             placeholder="交接摘要（可选，2 句话概括核心结论或本次变更）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <textarea
             value={mdBody}
             onChange={(e) => setMdBody(e.target.value)}
             rows={5}
             placeholder="粘贴或输入 Markdown 正文（支持表格与代码块，下游成员与个人 Agent 可直接读取）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <div className="flex justify-end gap-2">
             <button
@@ -1407,27 +1452,27 @@ export function NodeArtifactsSection({
       )}
 
       {composerMode === "link" && (
-        <div className="mb-3 space-y-2 rounded-card border border-rule bg-surface p-3">
+        <div className="mb-3 space-y-2 border-y border-rule bg-paper/60 py-3">
           <input
             value={linkTitle}
             onChange={(e) => setLinkTitle(e.target.value)}
             placeholder="文档名称（例如：Q1 宣发排期表）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <input
             value={linkUrl}
             onChange={(e) => setLinkUrl(e.target.value)}
             placeholder="粘贴飞书 / Notion / Google Docs / Figma / 语雀链接（https://...）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           <input
             value={linkSummary}
             onChange={(e) => setLinkSummary(e.target.value)}
             placeholder="交接摘要（推荐填写关键结论，方便下游成员和 Agent 不跳外链也能对齐）"
-            className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
+            className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
           {hasFeishuCloudDocSync && isFeishuCloudDocUrl(linkUrl) && (
-            <label className="flex cursor-pointer items-center gap-2 rounded-tag border border-rule bg-paper px-2.5 py-1.5 text-caption text-ink">
+            <label className="flex cursor-pointer items-center gap-2 rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink">
               <input
                 type="checkbox"
                 checked={syncFeishuSnapshot}
@@ -1458,11 +1503,11 @@ export function NodeArtifactsSection({
       )}
 
       {visibleArtifacts.length === 0 ? (
-        <p className="text-caption text-ink-3">
+        <p className="text-caption leading-relaxed text-ink-3">
           还没有交付文档。拖入 .md / .csv / 图片 / .pdf 文件、写交接稿，或由个人 Agent 通过 MCP 直接交接；下游依赖节点会自动收到。
         </p>
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-rule border-t border-rule">
           {visibleArtifacts.map((art) => {
             const previewable = canPreviewInline(art);
             const extLink = isExternalLink(art);
@@ -1472,24 +1517,25 @@ export function NodeArtifactsSection({
             const providerLabel = art.provider ? PROVIDER_LABELS[art.provider] : undefined;
             const sizeLabel = formatBytes(art.sizeBytes);
             const ackCount = Object.keys(art.acknowledgedBy ?? {}).length;
+            const agentReaders = Object.values(art.agentReadBy ?? {});
             const viaAgent =
               art.uploadedByAgentId && agentName ? agentName(art.uploadedByAgentId) : "";
 
             return (
               <div
                 key={art.id}
-                className={`rounded-card border bg-surface p-3 ${
-                  isOpen ? "border-ink" : "border-rule"
+                className={`py-3 transition-colors ${
+                  isOpen ? "rounded-tag bg-paper/70 -mx-2 px-2" : ""
                 } ${isSuperseded ? "opacity-65" : ""}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-2">
+                  <div className="flex min-w-0 items-start gap-2.5">
                     <span className="pt-0.5">{iconForArtifact(art)}</span>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-body font-medium text-ink">{art.title}</span>
+                        <span className="truncate text-body font-semibold text-ink">{art.title}</span>
                         {art.version && (
-                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2">
+                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2 tabular-nums">
                             v{art.version}
                           </span>
                         )}
@@ -1498,24 +1544,46 @@ export function NodeArtifactsSection({
                             历史版本
                           </span>
                         )}
-                        {!isSuperseded && ackCount > 0 && (
+                        {!isSuperseded &&
+                          agentReaders.slice(0, 2).map((reader) => (
+                            <span
+                              key={`${art.id}:${reader.agentId}`}
+                              className="inline-flex items-center gap-1 rounded-tag border border-done/30 bg-done-soft px-1.5 py-0.5 font-mono text-caption font-medium text-done"
+                            >
+                              <AgentBrandIcon
+                                kind={reader.agentName}
+                                className="h-3 w-3 shrink-0"
+                              />
+                              <Check className="h-3 w-3 shrink-0" />
+                              <span>{reader.agentName} 已直读</span>
+                            </span>
+                          ))}
+                        {!isSuperseded && agentReaders.length === 0 && ackCount > 0 && (
                           <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption text-done">
                             {ackCount} 人已签收
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption text-ink-3">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption text-ink-3">
                         {providerLabel && <span>{providerLabel}</span>}
-                        {sizeLabel && <span className="font-mono">{sizeLabel}</span>}
+                        {sizeLabel && <span className="font-mono tabular-nums">{sizeLabel}</span>}
                         {art.uploadedByMemberId && (
-                          <span>
-                            {memberName(art.uploadedByMemberId)}
-                            {viaAgent ? `（经 ${viaAgent}）` : ""}
+                          <span className="inline-flex items-center gap-1">
+                            <span>{memberName(art.uploadedByMemberId)}</span>
+                            {viaAgent && (
+                              <span className="inline-flex items-center gap-1 text-ink-2">
+                                <span>·</span>
+                                <AgentBrandIcon kind={viaAgent} className="h-3 w-3 shrink-0" />
+                                <span>{viaAgent}</span>
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>
                       {art.summary && (
-                        <p className="mt-1 line-clamp-2 text-caption text-ink-2">{art.summary}</p>
+                        <p className="mt-1.5 line-clamp-2 text-caption leading-relaxed text-ink-2">
+                          {art.summary}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1527,7 +1595,7 @@ export function NodeArtifactsSection({
                         className={`inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-caption font-medium ${
                           isOpen
                             ? "border-ink bg-ink text-ink-fg"
-                            : "border-rule bg-surface text-ink hover:bg-sunken"
+                            : "border-rule bg-surface text-ink hover:border-rule-strong hover:bg-sunken"
                         }`}
                       >
                         <Eye className="h-3.5 w-3.5" />
@@ -1540,7 +1608,7 @@ export function NodeArtifactsSection({
                         title="下载文档"
                         aria-label="下载文档"
                         onClick={() => void triggerArtifactDownload(art, onToast)}
-                        className="rounded-btn border border-rule bg-surface p-1 text-ink-2 hover:bg-sunken hover:text-ink"
+                        className="rounded-btn border border-rule bg-surface p-1 text-ink-2 hover:border-rule-strong hover:bg-sunken hover:text-ink"
                       >
                         <ArrowDownToLine className="h-3.5 w-3.5" />
                       </button>
@@ -1549,7 +1617,7 @@ export function NodeArtifactsSection({
                       <button
                         type="button"
                         onClick={() => void nativeBridge.openExternalUrl(art.uri)}
-                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         打开
@@ -1560,7 +1628,7 @@ export function NodeArtifactsSection({
                         type="button"
                         title="打开源云文档"
                         onClick={() => void nativeBridge.openExternalUrl(art.sourceUrl!)}
-                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         源文档
@@ -1575,7 +1643,7 @@ export function NodeArtifactsSection({
                           disabled={resyncingArtId === art.id}
                           onClick={() => void handleResyncFeishuDoc(art)}
                           title="从飞书拉取最新正文并生成新版本交接快照"
-                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:border-rule-strong hover:bg-sunken disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${
@@ -1601,15 +1669,17 @@ export function NodeArtifactsSection({
             );
           })}
           {supersededArtifacts.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowHistory((v) => !v)}
-              className="text-caption text-ink-3 hover:text-ink hover:underline"
-            >
-              {showHistory
-                ? "收起历史版本"
-                : `显示历史版本（${supersededArtifacts.length}）`}
-            </button>
+            <div className="pt-2.5">
+              <button
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                className="text-caption text-ink-3 hover:text-ink hover:underline"
+              >
+                {showHistory
+                  ? "收起历史版本"
+                  : `显示历史版本（${supersededArtifacts.length}）`}
+              </button>
+            </div>
           )}
         </div>
       )}

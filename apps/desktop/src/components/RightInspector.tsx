@@ -4,14 +4,16 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
+  CornerDownLeft,
   FileText,
   GitFork,
   Lock,
   MapPin,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   PanelRightClose,
   Plus,
@@ -19,7 +21,8 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { rossyApi } from "../api";
 import { getShortcutHints } from "../utils/platform";
@@ -50,12 +53,15 @@ import {
 } from "../utils/workflow";
 import {
   selectLatestActiveArtifacts,
+  selectPendingConsentDispatches,
   selectUpstreamHandoffArtifacts,
 } from "../utils/handoff";
 import {
   AssigneePickerPopover,
   type AssigneePickerAnchor,
 } from "./AssigneePickerPopover";
+import { AgentBrandIcon } from "./BrandIcons";
+import { DyadBadge } from "./DyadBadge";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
 import { NodeAcceptanceSection } from "./NodeAcceptanceSection";
@@ -130,6 +136,7 @@ export function RightInspector({
   ) => void;
 }) {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
   const [focusTab, setFocusTab] = useState<FocusTab>("discussion");
   const [streamFilter, setStreamFilter] = useState<StreamFilter>("all");
   const [composerMode, setComposerMode] = useState<"request" | "subnode" | "comment">("request");
@@ -216,10 +223,93 @@ export function RightInspector({
     return () => clearTimeout(timer);
   }, [focusComposerNonce, node?.id]);
 
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
+
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
   const agentOf = (id?: string) => snapshot.agents.find((a) => a.id === id);
+  const primaryAgentOfMember = (memberId: string) =>
+    snapshot.agents.find(
+      (a) => a.ownerMemberId === memberId && !a.revokedAt && a.presence === "online",
+    ) ??
+    snapshot.agents.find((a) => a.ownerMemberId === memberId && !a.revokedAt) ??
+    null;
   const nodeOf = (id: string) => snapshot.nodes.find((n) => n.id === id);
+
+  function renderDetentToggle() {
+    return (
+      <button
+        type="button"
+        data-testid="inspector-detent-toggle"
+        onClick={() => setExpanded((v) => !v)}
+        title={
+          expanded
+            ? t("收起至 408px 快速检查器（Esc）", "Collapse to 408px quick inspector (Esc)")
+            : t("展开 720px 专注纸面（适合阅读文档、Diff 与验收清单）", "Expand to 720px editorial sheet")
+        }
+        className={`inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-caption font-medium transition-colors ${
+          expanded
+            ? "border-ink bg-ink text-ink-fg hover:bg-ink-hover"
+            : "border-rule bg-paper text-ink-2 hover:border-rule-strong hover:text-ink"
+        }`}
+      >
+        {expanded ? (
+          <>
+            <Minimize2 className="h-3 w-3 shrink-0" />
+            <span>{t("收起 408px", "408px")}</span>
+          </>
+        ) : (
+          <>
+            <Maximize2 className="h-3 w-3 shrink-0" />
+            <span>{t("专注纸面", "720px")}</span>
+          </>
+        )}
+      </button>
+    );
+  }
+
+  function renderWithDetent(sheetEl: ReactNode, overlays?: ReactNode) {
+    if (!expanded || typeof document === "undefined") {
+      return (
+        <>
+          {sheetEl}
+          {overlays}
+        </>
+      );
+    }
+    return (
+      <>
+        <div
+          aria-hidden="true"
+          className="h-full w-full border-l border-rule bg-sunken/35"
+        />
+        {createPortal(
+          <div
+            data-testid="inspector-expanded-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setExpanded(false);
+            }}
+            className="fixed inset-0 z-40 flex justify-end bg-backdrop/45"
+          >
+            <div className="h-full w-[720px] max-w-[94vw] shadow-modal transition-[width] duration-200">
+              {sheetEl}
+            </div>
+          </div>,
+          document.body,
+        )}
+        {overlays}
+      </>
+    );
+  }
 
   // Instant 0ms pre-write semantic duplicate guard while typing!
   const similarDraftMatches = useMemo(() => {
@@ -658,9 +748,9 @@ export function RightInspector({
         activeGroup.memberIds.includes(a.ownerMemberId),
       );
 
-      return (
-        <aside className="flex h-full flex-col border-l border-rule bg-paper">
-          <div className="border-b border-rule px-5 py-3.5">
+      const groupAside = (
+        <aside className="flex h-full w-full flex-col border-l border-rule bg-surface transition-[width] duration-200">
+          <div className={`border-b border-rule py-3.5 ${expanded ? "px-7" : "px-5"}`}>
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -671,6 +761,7 @@ export function RightInspector({
                 退出小组视图
               </button>
               <div className="flex items-center gap-1">
+                {renderDetentToggle()}
                 <button
                   type="button"
                   disabled={busy}
@@ -691,7 +782,7 @@ export function RightInspector({
                       setBusy(false);
                     }
                   }}
-                  className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                  className="rounded-btn border border-rule bg-paper px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
                 >
                   {isInGroup ? "退出小组" : "加入小组"}
                 </button>
@@ -699,7 +790,7 @@ export function RightInspector({
                   <button
                     type="button"
                     onClick={onOpenSettingsGroups}
-                    className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                    className="rounded-btn border border-rule bg-paper px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
                   >
                     编辑
                   </button>
@@ -743,32 +834,34 @@ export function RightInspector({
 
             <div className="mt-2.5 flex items-center gap-2">
               <GroupSwatch color={gt.spine} className="h-2.5 w-2.5" />
-              <h2 className="text-title font-semibold text-ink">{activeGroup.name}</h2>
+              <h2 className="text-title font-semibold tracking-tight text-ink">{activeGroup.name}</h2>
             </div>
             <p className="mt-1 text-caption text-ink-2">
               {activeGroup.description || "成员地位平等，没有组长。和整个项目共用一张图。"}
             </p>
           </div>
 
-          <div className="flex-1 divide-y divide-rule overflow-y-auto px-5">
+          <div className={`flex-1 divide-y divide-rule overflow-y-auto ${expanded ? "px-7" : "px-5"}`}>
             {/* Members */}
             <section className="py-5">
-              <h3 className="mb-2 text-section font-semibold text-ink">
+              <h3 className="mb-2.5 text-section font-semibold text-ink">
                 成员（{activeGroup.memberIds.length}）
               </h3>
-              <ul className="space-y-1.5">
+              <ul className="space-y-2">
                 {activeGroup.memberIds.map((mid) => {
-                  const ag = groupAgents.find((a) => a.ownerMemberId === mid);
+                  const ag = groupAgents.find((a) => a.ownerMemberId === mid && !a.revokedAt) ?? null;
                   return (
-                    <li key={mid} className="flex items-center gap-2 text-body text-ink">
-                      <Avatar memberId={mid} name={memberName(mid)} isMe={mid === currentMemberId} />
-                      <span>{memberName(mid)}</span>
-                      {ag && (
-                        <span className="inline-flex items-center gap-1.5 text-caption text-ink-3">
-                          <IdentityDot memberId={mid} agent />
-                          {ag.name}
-                          {ag.presence === "online" ? "，在线" : ""}
-                        </span>
+                    <li key={mid} className="flex items-center justify-between gap-2 text-body text-ink">
+                      <DyadBadge
+                        memberId={mid}
+                        memberName={memberName(mid)}
+                        agent={ag}
+                        isMe={mid === currentMemberId}
+                        size="sm"
+                        showLabel
+                      />
+                      {ag?.presence === "online" && (
+                        <span className="font-mono text-caption text-done">在线</span>
                       )}
                     </li>
                   );
@@ -938,63 +1031,74 @@ export function RightInspector({
               </button>
             </div>
           </div>
-
-          {confirmState && (
-            <ConfirmDialog
-              open
-              title={confirmState.title}
-              description={confirmState.description}
-              confirmLabel={confirmState.confirmLabel}
-              danger={confirmState.danger}
-              busy={busy}
-              onCancel={() => setConfirmState(null)}
-              onConfirm={async () => {
-                const fn = confirmState.onConfirm;
-                setConfirmState(null);
-                await fn();
-              }}
-            />
-          )}
         </aside>
+      );
+
+      return renderWithDetent(
+        groupAside,
+        confirmState ? (
+          <ConfirmDialog
+            open
+            title={confirmState.title}
+            description={confirmState.description}
+            confirmLabel={confirmState.confirmLabel}
+            danger={confirmState.danger}
+            busy={busy}
+            onCancel={() => setConfirmState(null)}
+            onConfirm={async () => {
+              const fn = confirmState.onConfirm;
+              setConfirmState(null);
+              await fn();
+            }}
+          />
+        ) : null,
       );
     }
 
-    return (
-      <aside className="flex h-full flex-col border-l border-rule bg-paper">
+    const overviewAside = (
+      <aside className="flex h-full w-full flex-col border-l border-rule bg-surface transition-[width] duration-200">
         {/* Overview header */}
-        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
-          <h2 className="text-title font-semibold text-ink">{t("概览", "Overview")}</h2>
-          <button
-            type="button"
-            onClick={onCollapse}
-            title={t(`收起右侧栏（${getShortcutHints().inspector}）`, `Collapse Inspector (${getShortcutHints().inspector})`)}
-            aria-label={t("收起右侧栏", "Collapse inspector")}
-            className="rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
-          >
-            <PanelRightClose className="h-4 w-4" />
-          </button>
+        <div className={`flex items-center justify-between gap-2 border-b border-rule py-3.5 ${expanded ? "px-7" : "px-5"}`}>
+          <div className="min-w-0">
+            <div className="font-mono text-caption text-ink-3">Overview · Dispatch</div>
+            <h2 className="text-title font-semibold tracking-tight text-ink">
+              {t("概览", "Overview")}
+            </h2>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {renderDetentToggle()}
+            <button
+              type="button"
+              onClick={onCollapse}
+              title={t(`收起右侧栏（${getShortcutHints().inspector}）`, `Collapse Inspector (${getShortcutHints().inspector})`)}
+              aria-label={t("收起右侧栏", "Collapse inspector")}
+              className="rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 divide-y divide-rule overflow-y-auto px-5">
+        <div className={`flex-1 divide-y divide-rule overflow-y-auto ${expanded ? "px-7" : "px-5"}`}>
           {/* 1. My queue */}
           <section className="py-5">
-            <h3 className="mb-2 text-section font-semibold text-ink">
+            <h3 className="mb-2.5 text-section font-semibold text-ink">
               {t(`我负责的（${myQueue.length}）`, `Assigned to Me (${myQueue.length})`)}
             </h3>
             {myQueue.length === 0 ? (
               <p className="text-body text-ink-2">{t("暂无负责的节点", "No nodes assigned to you yet")}</p>
             ) : (
-              <div className="-mx-2">
+              <div className="-mx-2 divide-y divide-rule/60">
                 {myQueue.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onSelectNode(item.id)}
-                    className="flex w-full items-center justify-between gap-3 rounded-btn px-2 py-2 text-left hover:bg-sunken"
+                    className="flex w-full items-center justify-between gap-3 rounded-btn px-2 py-2.5 text-left transition-colors hover:bg-paper"
                   >
                     <div className="min-w-0">
                       <div className="truncate text-body font-medium text-ink">{item.title}</div>
-                      <div className="mt-0.5 flex items-center gap-3 text-caption text-ink-2">
+                      <div className="mt-1 flex items-center gap-2.5 text-caption text-ink-2">
                         <InferredStatusBadge
                           status={item.derivedState.status}
                           isManualOverride={item.derivedState.isManualOverride}
@@ -1009,7 +1113,7 @@ export function RightInspector({
                         )}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-caption text-ink-3">
+                    <span className="shrink-0 font-mono text-caption text-ink-3 tabular-nums">
                       {item.derivedState.completionPercent}%
                     </span>
                   </button>
@@ -1018,12 +1122,12 @@ export function RightInspector({
             )}
           </section>
 
-          {/* 3. Recent activity */}
+          {/* 2. Recent activity */}
           <section className="py-5">
-            <h3 className="mb-2 text-section font-semibold text-ink">
+            <h3 className="mb-2.5 text-section font-semibold text-ink">
               {t("最近动态", "Recent Activity")}
             </h3>
-            <div className="-mx-2">
+            <div className="-mx-2 divide-y divide-rule/60">
               {recentPulse.map((item) => {
                 const targetNode = nodeOf(item.nodeId);
                 const ag = agentOf(item.authorAgentId);
@@ -1032,30 +1136,41 @@ export function RightInspector({
                     key={item.id}
                     type="button"
                     onClick={() => onSelectNode(item.nodeId)}
-                    className="flex w-full gap-2.5 rounded-btn px-2 py-2 text-left hover:bg-sunken"
+                    className="flex w-full flex-col gap-1 rounded-btn px-2 py-2.5 text-left transition-colors hover:bg-paper"
                   >
-                    <span className="pt-0.5">
-                      <Avatar
-                        memberId={item.authorMemberId}
-                        name={ag ? ag.name : memberName(item.authorMemberId)}
-                        agent={Boolean(ag)}
-                        size={18}
-                      />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-baseline justify-between gap-2 text-caption">
-                        <span className="truncate font-medium text-ink">
-                          {ag ? `${ag.name}（代 ${memberName(item.authorMemberId)}）` : memberName(item.authorMemberId)}
-                        </span>
-                        <span className="shrink-0 text-ink-3">{formatRelativeTime(item.createdAt)}</span>
+                    <div className="flex items-center justify-between gap-2 text-caption">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {ag ? (
+                          <DyadBadge
+                            memberId={item.authorMemberId}
+                            memberName={memberName(item.authorMemberId)}
+                            agent={ag}
+                            isMe={item.authorMemberId === currentMemberId}
+                            size="xs"
+                            showLabel
+                          />
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                            <Avatar
+                              memberId={item.authorMemberId}
+                              name={memberName(item.authorMemberId)}
+                              isMe={item.authorMemberId === currentMemberId}
+                              size={18}
+                            />
+                            <span className="truncate">{memberName(item.authorMemberId)}</span>
+                          </span>
+                        )}
+                      </div>
+                      <span className="shrink-0 font-mono text-ink-3 tabular-nums">
+                        {formatRelativeTime(item.createdAt)}
                       </span>
-                      <span className="mt-0.5 line-clamp-2 block text-body text-ink-2">{item.body}</span>
-                      {targetNode && (
-                        <span className="mt-0.5 block truncate text-caption text-ink-3">
-                          {targetNode.title}
-                        </span>
-                      )}
-                    </span>
+                    </div>
+                    <span className="line-clamp-2 block text-body text-ink-2">{item.body}</span>
+                    {targetNode && (
+                      <span className="block truncate text-caption text-ink-3">
+                        {targetNode.title}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1064,6 +1179,8 @@ export function RightInspector({
         </div>
       </aside>
     );
+
+    return renderWithDetent(overviewAside);
   }
 
   // =========================================================================
@@ -1247,6 +1364,19 @@ export function RightInspector({
       h.dispatchStatus !== "approved_for_agent" &&
       !h.acknowledgedByMe,
   );
+  const nodeConsentDispatches = selectPendingConsentDispatches(snapshot, currentMemberId).filter(
+    (d) => d.nodeId === node.id && d.status === "awaiting_consent",
+  );
+  const myPrimaryAgent = primaryAgentOfMember(currentMemberId);
+  const airlockPrimaryHandoff = pendingUpstreamHandoffs[0] ?? null;
+  const airlockPrimaryDispatch = airlockPrimaryHandoff ? null : nodeConsentDispatches[0] ?? null;
+  const airlockTotalPending =
+    pendingUpstreamHandoffs.length > 0
+      ? pendingUpstreamHandoffs.length
+      : nodeConsentDispatches.length;
+  const hasAcceptanceBriefs = (snapshot.acceptanceBriefs ?? []).some(
+    (b) => b.sourceNodeId === node.id || b.targetNodeIds.includes(node.id),
+  );
   const docsTotalCount = upstreamHandoffs.length + activeNodeArtifacts.length;
   const tabs: Array<{ id: FocusTab; label: string; dot?: boolean }> = [
     {
@@ -1260,9 +1390,9 @@ export function RightInspector({
       id: "docs",
       label:
         docsTotalCount > 0
-          ? t(`文档（${docsTotalCount}）`, `Docs (${docsTotalCount})`)
-          : t("文档", "Docs"),
-      dot: pendingUpstreamHandoffs.length > 0,
+          ? t(`文档与验收（${docsTotalCount}）`, `Docs & Accept (${docsTotalCount})`)
+          : t("文档与验收", "Docs & Accept"),
+      dot: pendingUpstreamHandoffs.length > 0 || hasAcceptanceBriefs,
     },
     { id: "details", label: t("详情", "Details") },
   ];
@@ -1277,14 +1407,18 @@ export function RightInspector({
       node.description.trim() !== node.title.trim(),
   );
   const activeGroups = snapshot.groups.filter((g) => !g.archivedAt);
+  const trackTag = node.track === "engineering" ? "Dev Track" : "General Track";
 
-  return (
-    <aside className="flex h-full flex-col border-l border-rule bg-paper">
-      {/* Slim 3-row Node Header */}
-      <div className="border-b border-rule px-4 pt-3">
-        {/* Row 1: Breadcrumb + Clickable Status Badge + More Menu + Collapse */}
+  const nodeAside = (
+    <aside
+      data-testid="right-inspector-node-sheet"
+      className="flex h-full w-full flex-col border-l border-rule bg-surface transition-[width] duration-200"
+    >
+      {/* Atelier Architectural Node Header */}
+      <div className={`border-b border-rule pt-3 ${expanded ? "px-7" : "px-4"}`}>
+        {/* Row 1: Breadcrumb + Track Telemetry + 2-Detent Expand + Status + More + Collapse */}
         <div className="flex items-center justify-between gap-1.5">
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => onSelectNode(null)}
@@ -1293,7 +1427,7 @@ export function RightInspector({
               <ArrowLeft className="h-3.5 w-3.5" />
               {t("概览", "Overview")}
             </button>
-            {parentNodes[0] && (
+            {parentNodes[0] ? (
               <button
                 type="button"
                 onClick={() => onSelectNode(parentNodes[0]!.id)}
@@ -1303,10 +1437,16 @@ export function RightInspector({
                 <span>/</span>
                 <span className="truncate">{parentNodes[0]!.title}</span>
               </button>
+            ) : (
+              <span className="hidden truncate font-mono text-caption text-ink-3 sm:inline">
+                · {trackTag}
+              </span>
             )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {renderDetentToggle()}
+
             {/* Clickable status badge (merges status display + override menu) */}
             <div className="relative" ref={overrideMenuRef}>
               <button
@@ -1327,27 +1467,27 @@ export function RightInspector({
                 <ChevronDown className="h-3 w-3 text-ink-3" />
               </button>
               {showOverrideMenu && (
-                <div className="absolute right-0 top-7 z-30 w-44 rounded-card border border-rule bg-surface p-1 text-body shadow-pop">
+                <div className="absolute right-0 top-7 z-30 w-44 rounded-card border border-rule bg-elevated p-1 text-body shadow-pop">
+                  <button
+                    type="button"
+                    onClick={() => void handleOverride(null)}
+                    className="block w-full rounded-btn px-2.5 py-1.5 text-left font-medium text-ink hover:bg-sunken"
+                  >
+                    {t("交给系统自动判断", "Auto-detect status")}
+                  </button>
+                  {(["active", "blocked", "completed"] as InferredNodeStatus[]).map((s) => (
                     <button
+                      key={s}
                       type="button"
-                      onClick={() => void handleOverride(null)}
-                      className="block w-full rounded-btn px-2.5 py-1.5 text-left font-medium text-ink hover:bg-sunken"
+                      onClick={() => void handleOverride(s)}
+                      className="block w-full rounded-btn px-2.5 py-1.5 text-left text-ink-2 hover:bg-sunken hover:text-ink"
                     >
-                      {t("交给系统自动判断", "Auto-detect status")}
+                      {t(
+                        `标为${STATUS_WORD[s] ?? s}`,
+                        `Mark as ${s === "active" ? "In Progress" : s === "blocked" ? "Blocked" : "Completed"}`,
+                      )}
                     </button>
-                    {(["active", "blocked", "completed"] as InferredNodeStatus[]).map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => void handleOverride(s)}
-                        className="block w-full rounded-btn px-2.5 py-1.5 text-left text-ink-2 hover:bg-sunken hover:text-ink"
-                      >
-                        {t(
-                          `标为${STATUS_WORD[s] ?? s}`,
-                          `Mark as ${s === "active" ? "In Progress" : s === "blocked" ? "Blocked" : "Completed"}`,
-                        )}
-                      </button>
-                    ))}
+                  ))}
                 </div>
               )}
             </div>
@@ -1369,7 +1509,7 @@ export function RightInspector({
                 <MoreHorizontal className="h-4 w-4" />
               </button>
               {showMoreMenu && (
-                <div className="absolute right-0 top-8 z-30 w-64 space-y-2 rounded-card border border-rule bg-surface p-2 text-caption shadow-pop">
+                <div className="absolute right-0 top-8 z-30 w-64 space-y-2 rounded-card border border-rule bg-elevated p-2 text-caption shadow-pop">
                   <div className="space-y-0.5">
                     {onLocateOnCanvas && (
                       <button
@@ -1530,23 +1670,25 @@ export function RightInspector({
           </div>
         </div>
 
-        {/* Row 2: Full-width Title (+ urgent Claim CTA only when unclaimed) */}
-        <div className="mt-1.5 flex items-start justify-between gap-2">
-          <h2 className="min-w-0 text-title font-semibold leading-snug text-ink">{node.title}</h2>
+        {/* Row 2: Full-width Title (20px Host Grotesk) + Claim CTA when unclaimed */}
+        <div className="mt-2 flex items-start justify-between gap-2">
+          <h2 className="min-w-0 text-title font-semibold leading-snug tracking-tight text-ink">
+            {node.title}
+          </h2>
           {!isMine && isUnclaimedOrClarifying && (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleClaimCurrentNode(node)}
-              className="shrink-0 rounded-btn bg-ink px-2.5 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+              className="shrink-0 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
             >
               {t("认领", "Claim")}
             </button>
           )}
         </div>
 
-        {/* Row 3: Compact Metadata Bar (clickable owners capsule replaces duplicate 转给… button) */}
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-ink-2">
+        {/* Row 3: Dyad Owners + Priority + Track + Completion Telemetry */}
+        <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-ink-2">
           <button
             type="button"
             data-assignee-trigger="true"
@@ -1561,20 +1703,25 @@ export function RightInspector({
             }}
             className={
               node.ownerMemberIds.length > 0
-                ? "-ml-1 inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-sunken hover:text-ink"
-                : `inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+                ? "inline-flex flex-wrap items-center gap-1.5 rounded-full transition-opacity hover:opacity-85"
+                : `inline-flex h-[24px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
                     assigneeAnchor?.nodeId === node.id
                       ? "border-ink bg-hover text-ink"
-                      : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
+                      : "border-rule-strong bg-paper text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
                   }`
             }
           >
             {node.ownerMemberIds.length > 0 ? (
               node.ownerMemberIds.map((id) => (
-                <span key={id} className="inline-flex items-center gap-1">
-                  <Avatar memberId={id} name={memberName(id)} isMe={id === currentMemberId} size={16} />
-                  {memberName(id)}
-                </span>
+                <DyadBadge
+                  key={id}
+                  memberId={id}
+                  memberName={memberName(id)}
+                  agent={primaryAgentOfMember(id)}
+                  isMe={id === currentMemberId}
+                  size="sm"
+                  showLabel
+                />
               ))
             ) : pendingOwnerNames.length > 0 ? (
               <span className="text-wait">待 {pendingOwnerNames.join("、")} 认领</span>
@@ -1589,7 +1736,7 @@ export function RightInspector({
             value={node.priority ?? "P2"}
             onChange={(e) => void handleUpdatePriority(e.target.value as PriorityLevel)}
             aria-label="优先级"
-            className="rounded-tag border border-rule bg-surface px-1 text-caption font-medium text-ink outline-none focus:border-ink"
+            className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-caption font-medium text-ink outline-none focus:border-ink"
           >
             <option value="P0">P0</option>
             <option value="P1">P1</option>
@@ -1597,7 +1744,7 @@ export function RightInspector({
             <option value="P3">P3</option>
           </select>
           <TrackBadge track={node.track} />
-          <span className="font-mono text-ink-3">{node.derivedState.completionPercent}%</span>
+          <span className="font-mono text-ink-3 tabular-nums">{node.derivedState.completionPercent}%</span>
           {(node.groupIds ?? []).map((gid) => {
             const grp = snapshot.groups.find((g) => g.id === gid && !g.archivedAt);
             if (!grp) return null;
@@ -1620,37 +1767,37 @@ export function RightInspector({
           })}
         </div>
 
-        {/* 3 Zero-Overlap Tabs: 讨论 / 文档 / 详情 */}
-        <div role="tablist" className="mt-2.5 flex gap-6 text-body">
-          {tabs.map((t) => (
+        {/* 3 Hairline Tabs with 2px Surgical Signal Accent Active Needle */}
+        <div role="tablist" className="mt-3 flex gap-6 text-body">
+          {tabs.map((tab) => (
             <button
-              key={t.id}
+              key={tab.id}
               type="button"
               role="tab"
-              data-testid={`inspector-tab-${t.id}`}
-              aria-selected={focusTab === t.id}
-              onClick={() => setFocusTab(t.id)}
+              data-testid={`inspector-tab-${tab.id}`}
+              aria-selected={focusTab === tab.id}
+              onClick={() => setFocusTab(tab.id)}
               className={`-mb-px inline-flex items-center gap-1.5 border-b-2 pb-2 transition-colors ${
-                focusTab === t.id
-                  ? "border-ink font-medium text-ink"
+                focusTab === tab.id
+                  ? "border-accent font-semibold text-ink"
                   : "border-transparent text-ink-2 hover:text-ink"
               }`}
             >
-              <span>{t.label}</span>
-              {t.dot && <span className="h-1.5 w-1.5 rounded-full bg-wait" aria-hidden="true" />}
+              <span>{tab.label}</span>
+              {tab.dot && <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />}
             </button>
           ))}
         </div>
       </div>
 
       {/* Tab body */}
-      <div className="flex-1 overflow-y-auto px-4">
+      <div className={`flex-1 overflow-y-auto ${expanded ? "px-7" : "px-4"}`}>
         {/* ==================== TAB 1: DISCUSSION ==================== */}
         {focusTab === "discussion" && (
-          <div className="space-y-3 py-3.5">
+          <div className={`space-y-4 py-4 ${expanded ? "mx-auto max-w-[68ch]" : ""}`}>
             {/* Priority 1: Urgent Personal Actions (only rendered when needed) */}
             {isInvitedToClaim && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-wait/40 bg-wait-soft px-3 py-2 text-caption">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-y border-wait/40 bg-wait-soft/60 px-3 py-2 text-caption">
                 <span className="font-medium text-wait">已邀请你认领该节点</span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1673,7 +1820,7 @@ export function RightInspector({
               </div>
             )}
 
-            {/* Pinned private drafts (shared DraftCard enforcing B-10 required Q&A) */}
+            {/* Pinned private drafts (Darkroom Vault DraftCard enforcing B-10 required Q&A) */}
             {nodeOwnerDrafts.map((draft) => (
               <DraftCard
                 key={draft.id}
@@ -1698,75 +1845,26 @@ export function RightInspector({
               />
             ))}
 
-            {/* Compact 1-row Upstream Handoff Strip (full preview & cards live cleanly in 文档 Tab!) */}
-            {upstreamHandoffs.length > 0 &&
-              (pendingUpstreamHandoffs.length > 0 ? (
-                <div
-                  data-testid="discussion-handoff-strip"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-rule bg-surface px-3 py-2 text-caption"
+            {/* Calm handled-handoff summary (unconsented handoffs own the pinned bottom Airlock Bar) */}
+            {upstreamHandoffs.length > 0 && pendingUpstreamHandoffs.length === 0 && (
+              <div className="flex items-center justify-between gap-2 border-y border-rule bg-paper/70 px-3 py-2 text-caption text-ink-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-done" />
+                  已有 {upstreamHandoffs.length} 份上游交接文档（已签收 / 已推给 Agent）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFocusTab("docs")}
+                  className="shrink-0 font-medium text-ink hover:underline"
                 >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-wait" />
-                    <span className="truncate font-medium text-ink">
-                      收到 {pendingUpstreamHandoffs.length} 份交接文档：
-                      {pendingUpstreamHandoffs[0]!.artifact.title}
-                      {pendingUpstreamHandoffs.length > 1 ? " 等" : ""}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={quickPushingId === pendingUpstreamHandoffs[0]!.artifact.id}
-                      onClick={async () => {
-                        const first = pendingUpstreamHandoffs[0]!;
-                        setQuickPushingId(first.artifact.id);
-                        try {
-                          await rossyApi.dispatchArtifactToAgent(
-                            first.sourceNode.id,
-                            first.artifact.id,
-                            node.id,
-                          );
-                          onToast(`已同意并推给个人 Agent（${first.artifact.title}）`);
-                          onRefresh();
-                        } catch (err) {
-                          onToast(err instanceof Error ? err.message : String(err));
-                        } finally {
-                          setQuickPushingId(null);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-btn bg-ink px-2 py-0.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                    >
-                      <Bot className="h-3 w-3" />
-                      {quickPushingId ? "推送中…" : "同意推给 Agent"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFocusTab("docs")}
-                      className="rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-                    >
-                      去文档
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2 rounded-tag bg-sunken/70 px-2.5 py-1.5 text-caption text-ink-2">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-                    已有 {upstreamHandoffs.length} 份上游交接文档（已处理）
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFocusTab("docs")}
-                    className="shrink-0 font-medium text-ink hover:underline"
-                  >
-                    查看 →
-                  </button>
-                </div>
-              ))}
+                  查看 →
+                </button>
+              </div>
+            )}
 
-            {/* Priority 2: Task Description (compact, collapsible) */}
+            {/* Priority 2: Task Description (clean hairline editorial block) */}
             {showNodeDescription && (
-              <div className="rounded-tag bg-surface/80 px-3 py-2 text-body text-ink-2">
+              <div className="border-b border-rule pb-3 text-body text-ink-2">
                 <p
                   className={
                     descExpanded
@@ -1843,23 +1941,42 @@ export function RightInspector({
                   const isReply = item.kind === "reply";
                   return (
                     <li key={item.id} className="relative flex gap-3 pb-4">
-                      <span className="relative z-[1] shrink-0 rounded-full bg-paper">
-                        <Avatar
-                          memberId={item.authorMemberId}
-                          name={ag ? ag.name : memberName(item.authorMemberId)}
-                          agent={Boolean(ag)}
-                          size={20}
-                        />
+                      <span className="relative z-[1] flex w-5 shrink-0 justify-center pt-0.5">
+                        {ag ? (
+                          <span className="mt-1 inline-flex h-3 w-3 items-center justify-center rounded-full bg-surface">
+                            <IdentityDot memberId={item.authorMemberId} />
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-surface">
+                            <Avatar
+                              memberId={item.authorMemberId}
+                              name={memberName(item.authorMemberId)}
+                              isMe={item.authorMemberId === currentMemberId}
+                              size={20}
+                            />
+                          </span>
+                        )}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2 text-caption">
-                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                            <span className="font-medium text-ink">
-                              {memberName(item.authorMemberId)}
-                            </span>
+                        <div className="flex items-center justify-between gap-2 text-caption">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {ag ? (
+                              <DyadBadge
+                                memberId={item.authorMemberId}
+                                memberName={memberName(item.authorMemberId)}
+                                agent={ag}
+                                isMe={item.authorMemberId === currentMemberId}
+                                size="xs"
+                                showLabel
+                              />
+                            ) : (
+                              <span className="font-semibold text-ink">
+                                {memberName(item.authorMemberId)}
+                              </span>
+                            )}
                             {ag && (
                               <span className="text-ink-3">
-                                经 {ag.name}，{item.approvedByOwner ? "本人确认过" : "自动发布"}
+                                {item.approvedByOwner ? "本人已确认" : "自动发布"}
                               </span>
                             )}
                             {isReq && <span className="text-ink-2">发起请求</span>}
@@ -1868,7 +1985,9 @@ export function RightInspector({
                               <PriorityBadge priority={item.request.priority} />
                             )}
                           </div>
-                          <span className="shrink-0 text-ink-3">{formatRelativeTime(item.createdAt)}</span>
+                          <span className="shrink-0 font-mono text-ink-3 tabular-nums">
+                            {formatRelativeTime(item.createdAt)}
+                          </span>
                         </div>
 
                         <div className="mt-0.5 whitespace-pre-wrap text-body text-ink">{item.body}</div>
@@ -1952,11 +2071,29 @@ export function RightInspector({
           </div>
         )}
 
-        {/* ==================== TAB 2: DOCUMENTS (HANDOFF INPUTS + NODE DELIVERABLES) ==================== */}
+        {/* ==================== TAB 2: DOCUMENTS & ACCEPTANCE (68ch EDITORIAL SHEET) ==================== */}
         {focusTab === "docs" && (
-          <div className="divide-y divide-rule py-3.5">
+          <div className={`divide-y divide-rule py-4 ${expanded ? "mx-auto max-w-[68ch]" : ""}`}>
+            {!expanded && (docsTotalCount > 0 || hasAcceptanceBriefs) && (
+              <div className="flex items-center justify-between gap-2 pb-3 text-caption text-ink-2">
+                <span>
+                  {t(
+                    "阅读文档 Diff 或验收清单时，可展开至 720px 专注纸面",
+                    "Expand to 720px Focus Sheet for comfortable 68ch reading & diffs",
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setExpanded(true)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink hover:border-rule-strong hover:bg-sunken"
+                >
+                  <Maximize2 className="h-3 w-3" />
+                  {t("展开 720px", "Expand 720px")}
+                </button>
+              </div>
+            )}
             {upstreamHandoffs.length > 0 && (
-              <div className="pb-4">
+              <div className="py-4 first:pt-0">
                 <UpstreamHandoffsSection
                   node={node}
                   currentMemberId={currentMemberId}
@@ -1995,7 +2132,7 @@ export function RightInspector({
 
         {/* ==================== TAB 3: DETAILS (DEPENDENCIES, SUB-ITEMS, BRANCHES, EXECUTION) ==================== */}
         {focusTab === "details" && (
-          <div className="divide-y divide-rule">
+          <div className={`divide-y divide-rule ${expanded ? "mx-auto max-w-[68ch]" : ""}`}>
             <section className="py-5">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-section font-semibold text-ink">子项（{childSubNodes.length}）</h3>
@@ -2367,10 +2504,10 @@ export function RightInspector({
                           </span>
                         </div>
                         {wt.githubPr && (
-                          <div className="rounded-tag border border-rule bg-surface p-2.5">
+                          <div className="border-y border-rule bg-paper/70 px-2.5 py-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-ink">
-                                <span className="font-mono font-medium">#{wt.githubPr.number}</span>
+                                <span className="font-mono font-semibold tabular-nums">#{wt.githubPr.number}</span>
                                 <span className="ml-2 text-ink-2">
                                   {PR_WORD[wt.githubPr.state] ?? wt.githubPr.state}
                                 </span>
@@ -2427,23 +2564,24 @@ export function RightInspector({
                 )}
 
                 {nodeConflicts.length > 0 && (
-                  <div className="mt-4 rounded-card border border-collide p-3">
-                    <div className="mb-1 inline-flex items-center gap-1.5 font-medium text-collide">
+                  <div className="mt-4 border-y border-collide/45 bg-collide-soft/50 px-3 py-2.5">
+                    <div className="mb-1.5 inline-flex items-center gap-1.5 font-semibold text-collide">
                       <AlertTriangle className="h-3.5 w-3.5" />
-                      和别人改到了同一个文件
+                      文件重叠预警 · {nodeConflicts.length} 处未提交冲突
                     </div>
                     {nodeConflicts.map((c) => (
-                      <div key={`${c.repoName}::${c.filePath}`} className="mt-1.5">
+                      <div key={`${c.repoName}::${c.filePath}`} className="mt-1.5 space-y-1">
                         <div className="break-all font-mono text-ink">{c.filePath}</div>
-                        <div className="mt-0.5 flex flex-wrap gap-x-3 text-ink-2">
+                        <div className="flex flex-wrap gap-1.5 text-ink-2">
                           {c.participants.map((p) => (
-                            <span
+                            <DyadBadge
                               key={`${p.memberId}:${p.branch}`}
-                              className="inline-flex items-center gap-1"
-                            >
-                              <IdentityDot memberId={p.memberId} />
-                              {memberName(p.memberId)}
-                            </span>
+                              memberId={p.memberId}
+                              memberName={memberName(p.memberId)}
+                              agent={agentOf(p.agentId) ?? primaryAgentOfMember(p.memberId)}
+                              size="xs"
+                              showLabel
+                            />
                           ))}
                         </div>
                       </div>
@@ -2515,11 +2653,216 @@ export function RightInspector({
         )}
       </div>
 
+      {/* Pinned Bottom Consent Airlock Bar (visible across all tabs whenever unconsented handoffs await this user) */}
+      {(airlockPrimaryHandoff || airlockPrimaryDispatch) && (
+        <div
+          data-testid={
+            pendingUpstreamHandoffs.length > 0
+              ? "discussion-handoff-strip"
+              : "inspector-consent-airlock-bar"
+          }
+          className={`shrink-0 border-t border-accent/40 bg-sunken/90 py-3 ${expanded ? "px-7" : "px-4"}`}
+        >
+          <div className="flex items-center justify-between gap-2 text-caption">
+            <div className="flex items-center gap-1.5 font-semibold text-accent">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+              <span>{t("零复制授权闸门", "Consent Airlock")}</span>
+              {airlockTotalPending > 1 && (
+                <span className="rounded-tag bg-accent-soft px-1.5 py-0.5 font-mono text-accent tabular-nums">
+                  +{airlockTotalPending - 1}
+                </span>
+              )}
+            </div>
+            <span className="font-mono text-ink-3">
+              {t("403 隔离 · 批准前不可读正文", "403 Isolated · Hook Gate")}
+            </span>
+          </div>
+
+          {airlockPrimaryHandoff ? (
+            <>
+              {/* Source Dyad -> Artifact -> Target Agent visual flow */}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
+                <DyadBadge
+                  memberId={
+                    airlockPrimaryHandoff.artifact.uploadedByMemberId ??
+                    airlockPrimaryHandoff.sourceNode.ownerMemberIds[0] ??
+                    null
+                  }
+                  memberName={memberName(
+                    airlockPrimaryHandoff.artifact.uploadedByMemberId ??
+                      airlockPrimaryHandoff.sourceNode.ownerMemberIds[0] ??
+                      "",
+                  )}
+                  agent={
+                    agentOf(airlockPrimaryHandoff.artifact.uploadedByAgentId) ??
+                    primaryAgentOfMember(
+                      airlockPrimaryHandoff.artifact.uploadedByMemberId ??
+                        airlockPrimaryHandoff.sourceNode.ownerMemberIds[0] ??
+                        "",
+                    )
+                  }
+                  size="xs"
+                />
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-3" />
+                <span className="inline-flex min-w-0 max-w-[180px] items-center gap-1 rounded-tag border border-rule bg-surface px-2 py-0.5 font-mono text-ink">
+                  <FileText className="h-3 w-3 shrink-0 text-accent" />
+                  <span className="truncate">{airlockPrimaryHandoff.artifact.title}</span>
+                  <span className="shrink-0 text-ink-3 tabular-nums">
+                    v{airlockPrimaryHandoff.version}
+                  </span>
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-3" />
+                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink">
+                  <span className="text-ink-3">{t("你的", "Your")}</span>
+                  <AgentBrandIcon
+                    kind={myPrimaryAgent?.kind ?? myPrimaryAgent?.name ?? "codex"}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="font-mono">{myPrimaryAgent?.name ?? "Agent"}</span>
+                </span>
+              </div>
+
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="airlock-approve-push-btn"
+                  disabled={quickPushingId === airlockPrimaryHandoff.artifact.id}
+                  onClick={async () => {
+                    const first = airlockPrimaryHandoff;
+                    setQuickPushingId(first.artifact.id);
+                    try {
+                      await rossyApi.dispatchArtifactToAgent(
+                        first.sourceNode.id,
+                        first.artifact.id,
+                        node.id,
+                      );
+                      onToast(
+                        t(
+                          `已同意并推给 ${myPrimaryAgent?.name ?? "个人 Agent"}（${first.artifact.title}）`,
+                          `Approved & pushed ${first.artifact.title} to ${myPrimaryAgent?.name ?? "your Agent"}`,
+                        ),
+                      );
+                      onRefresh();
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setQuickPushingId(null);
+                    }
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-caption font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-50"
+                >
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-tag bg-surface text-accent">
+                    <CornerDownLeft className="h-2.5 w-2.5" />
+                  </span>
+                  <span>
+                    {quickPushingId === airlockPrimaryHandoff.artifact.id
+                      ? t("推送中…", "Pushing…")
+                      : t(
+                          `同意并推给 ${myPrimaryAgent?.name ?? "Agent"}`,
+                          `Approve & Push to ${myPrimaryAgent?.name ?? "Agent"}`,
+                        )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusTab("docs");
+                    setExpanded(true);
+                  }}
+                  className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption font-medium text-ink hover:border-rule-strong hover:bg-hover"
+                >
+                  {t("预览 Diff", "Inspect Diff")}
+                </button>
+              </div>
+            </>
+          ) : airlockPrimaryDispatch ? (
+            <>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-caption">
+                <DyadBadge
+                  memberId={airlockPrimaryDispatch.senderMemberId}
+                  memberName={memberName(airlockPrimaryDispatch.senderMemberId)}
+                  agent={
+                    agentOf(airlockPrimaryDispatch.senderAgentId) ??
+                    primaryAgentOfMember(airlockPrimaryDispatch.senderMemberId)
+                  }
+                  size="xs"
+                />
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-3" />
+                <span className="inline-flex min-w-0 max-w-[180px] items-center gap-1 rounded-tag border border-rule bg-surface px-2 py-0.5 font-mono text-ink">
+                  <FileText className="h-3 w-3 shrink-0 text-accent" />
+                  <span className="truncate">{airlockPrimaryDispatch.title}</span>
+                  {airlockPrimaryDispatch.artifactVersion && (
+                    <span className="shrink-0 text-ink-3 tabular-nums">
+                      v{airlockPrimaryDispatch.artifactVersion}
+                    </span>
+                  )}
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0 text-ink-3" />
+                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink">
+                  <AgentBrandIcon
+                    kind={myPrimaryAgent?.kind ?? myPrimaryAgent?.name ?? "codex"}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="font-mono">{myPrimaryAgent?.name ?? "Agent"}</span>
+                </span>
+              </div>
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="airlock-approve-push-btn"
+                  disabled={quickPushingId === airlockPrimaryDispatch.id}
+                  onClick={async () => {
+                    setQuickPushingId(airlockPrimaryDispatch.id);
+                    try {
+                      await rossyApi.approveAgentDispatch(airlockPrimaryDispatch.id);
+                      onToast(
+                        t(
+                          `已同意并推给 ${myPrimaryAgent?.name ?? "个人 Agent"}（${airlockPrimaryDispatch.title}）`,
+                          `Approved & pushed ${airlockPrimaryDispatch.title} to ${myPrimaryAgent?.name ?? "your Agent"}`,
+                        ),
+                      );
+                      onRefresh();
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setQuickPushingId(null);
+                    }
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-caption font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-50"
+                >
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-tag bg-surface text-accent">
+                    <CornerDownLeft className="h-2.5 w-2.5" />
+                  </span>
+                  <span>
+                    {quickPushingId === airlockPrimaryDispatch.id
+                      ? t("推送中…", "Pushing…")
+                      : t(
+                          `同意并推给 ${myPrimaryAgent?.name ?? "Agent"}`,
+                          `Approve & Push to ${myPrimaryAgent?.name ?? "Agent"}`,
+                        )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusTab("docs");
+                    setExpanded(true);
+                  }}
+                  className="shrink-0 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption font-medium text-ink hover:border-rule-strong hover:bg-hover"
+                >
+                  {t("查看文档", "View Docs")}
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
       {/* Smart Collapsible Composer — ONLY shown in 讨论 Tab! */}
       {focusTab === "discussion" && (
         <div
           data-testid="inspector-composer"
-          className="border-t border-rule bg-surface px-3.5 py-2.5"
+          className={`border-t border-rule bg-surface py-2.5 ${expanded ? "px-7" : "px-4"}`}
         >
           {!composerExpanded && !text.trim() ? (
             <div className="flex items-center gap-2">
@@ -2698,7 +3041,12 @@ export function RightInspector({
           )}
         </div>
       )}
+    </aside>
+  );
 
+  return renderWithDetent(
+    nodeAside,
+    <>
       <AssigneePickerPopover
         anchor={assigneeAnchor}
         snapshot={snapshot}
@@ -2724,6 +3072,6 @@ export function RightInspector({
           }}
         />
       )}
-    </aside>
+    </>,
   );
 }

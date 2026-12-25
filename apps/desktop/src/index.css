@@ -2,134 +2,172 @@
 @import "@xyflow/react/dist/style.css";
 
 /*
- * Rossy design tokens — Swiss Warm Paper (light) + Obsidian Amber (dark).
- * Light mode: warm ivory paper + carbon ink + terracotta vermilion accent.
- * Dark mode: matte obsidian + warm ivory ink + warm amber accent matching the Rossy icon.
+ * Rossy Atelier Instrument (工坊调度台) Design System.
+ * Light: Mineral Linen (#f1efe9) + Archival Surface (#fcfbf9) + Carbon Ink (#151412)
+ * Dark:  Carbon Obsidian (#0e0e0d) + Matte Plate (#171615) + Bone Ink (#efece6) — zero blue-slate tint
+ * Strict 4-Signal Semantic Color Split (<= 8% chrome):
+ *   accent  (#d05a32 / #e59555) -> Human Action Gate / Consent Airlock / Active Needle
+ *   collide (#dc2626 / #f43f5e) -> Worktree & FileLease Collision / Blocking Error
+ *   done    (#1f7a52 / #38b27d) -> Hook Verified Read-Receipt / CI Pass / Ratified Lore
+ *   ghost   (#2563eb / #60a5fa) -> Provisional AI Graph Proposal (GraphChangeSet)
  */
 @theme static {
-  /* Surfaces */
-  --color-paper: #faf8f4;
-  --color-surface: #ffffff;
-  --color-sunken: #f3efe7;
-  --color-hover: #eae4d9;
-  --color-rule: #e4ddd2;
-  --color-rule-strong: #cfc6b8;
-  --color-backdrop: rgba(26, 24, 22, 0.34);
+  /* Surfaces (Mineral Linen Light default) */
+  --color-paper: #f1efe9;
+  --color-surface: #fcfbf9;
+  --color-sunken: #e6e2d9;
+  --color-elevated: #ffffff;
+  --color-hover: #dfdad0;
+  --color-rule: #d6d1c6;
+  --color-rule-strong: #bdb7aa;
+  --color-backdrop: rgba(21, 20, 18, 0.36);
 
   /* Ink */
-  --color-ink: #1a1816;
-  --color-ink-hover: #322e2a;
-  --color-ink-fg: #faf8f4;
-  --color-ink-2: #625a51;
-  --color-ink-3: #8a8177;
+  --color-ink: #151412;
+  --color-ink-hover: #2c2925;
+  --color-ink-fg: #fcfbf9;
+  --color-ink-2: #5d5850;
+  --color-ink-3: #8c867c;
 
-  /* Accent (used sparingly for primary confirms, active focus, and AI proposals) */
-  --color-accent: #c4452b;
-  --color-accent-hover: #ab3922;
+  /* Strict 4-Signal Semantic Split */
+  /* 1. Human Action Gate / Consent Airlock / Active Needle */
+  --color-accent: #d05a32;
+  --color-accent-hover: #ba4b26;
   --color-accent-fg: #fffdf9;
-  --color-accent-soft: #fbece8;
+  --color-accent-soft: #faeae3;
 
-  /* Card Style B micro-pills: subtle cool slate (engineering) vs warm sand (general) */
-  --color-pill-eng: #f2f4f7;
-  --color-pill-eng-ink: #344254;
-  --color-pill-doc: #f7f2ea;
-  --color-pill-doc-ink: #665848;
+  /* 2. Hazard Crimson: Worktree / FileLease Collisions & Blocking Errors (distinct from accent!) */
+  --color-collide: #dc2626;
+  --color-collide-soft: #fee8e8;
 
-  /* State: only appears when the state exists */
-  --color-collide: #c4452b;
-  --color-collide-soft: #fbece8;
-  --color-wait: #a16207;
-  --color-wait-soft: #f8eed9;
-  --color-done: #247a52;
-  --color-done-soft: #e6f3ec;
+  /* 3. Botanical Sage: Verified Hook Read-Receipt, CI Pass, Accepted Deliverable */
+  --color-done: #1f7a52;
+  --color-done-soft: #e6f4ed;
+
+  /* Waiting / Steward Pending */
+  --color-wait: #b85d19;
+  --color-wait-soft: #faefe3;
+
+  /* 4. Drafting Cobalt: Provisional AI Ghost Proposals (GraphChangeSet) */
+  --color-ghost: #2563eb;
+  --color-ghost-soft: #eaf1fe;
+
+  /* Dual-Track micro-pills: technical slate (engineering) vs archival sand (general) */
+  --color-pill-eng: #eceef2;
+  --color-pill-eng-ink: #2f3c4e;
+  --color-pill-doc: #f2ece2;
+  --color-pill-doc-ink: #5d5041;
 
   /* Keyboard focus */
-  --color-focus: #3d6fd9;
+  --color-focus: #2563eb;
 
-  /* Identity hues (members and their agents) */
-  --color-id-blue: #3b6fd4;
-  --color-id-teal: #1f8a77;
-  --color-id-purple: #7d54c4;
-  --color-id-orange: #c96f1d;
-  --color-id-olive: #68872c;
-  --color-id-rose: #bc4578;
+  /* Identity hues (humans; personal agents pair via BrandIcons + owner tether) */
+  --color-id-blue: #3462c2;
+  --color-id-teal: #1d7e6e;
+  --color-id-purple: #6f4cb8;
+  --color-id-orange: #c26a1b;
+  --color-id-olive: #5b782a;
+  --color-id-rose: #b84273;
 
-  /* Group swatches: muted, never used for identity */
-  --color-group-terracotta: #c4563a;
-  --color-group-sage: #4a8c6c;
-  --color-group-ochre: #b5924f;
-  --color-group-slate: #5c7696;
-  --color-group-plum: #8d6b8e;
-  --color-group-stone: #8a8278;
+  /* Group swatches: muted mineral tones, square geometry only */
+  --color-group-terracotta: #b6543a;
+  --color-group-sage: #468366;
+  --color-group-ochre: #aa8847;
+  --color-group-slate: #566e8d;
+  --color-group-plum: #856586;
+  --color-group-stone: #827b71;
 
-  /* Type scale: 12 / 13 / 15 / 18 / 22 */
+  /* Type scale: 12 / 13.5 / 15 / 20 / 26 */
   --text-caption: 12px;
   --text-caption--line-height: 16px;
-  --text-body: 13px;
+  --text-body: 13.5px;
   --text-body--line-height: 20px;
   --text-section: 15px;
   --text-section--line-height: 22px;
-  --text-title: 18px;
-  --text-title--line-height: 26px;
-  --text-display: 22px;
-  --text-display--line-height: 30px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-display: 26px;
+  --text-display--line-height: 34px;
 
-  /* Radii */
-  --radius-tag: 6px;
-  --radius-btn: 8px;
-  --radius-card: 12px;
-  --radius-modal: 14px;
+  /* Tight machined hardware radii */
+  --radius-tag: 4px;
+  --radius-btn: 5px;
+  --radius-card: 7px;
+  --radius-modal: 10px;
 
-  /* Elevation */
-  --shadow-card: 0 2px 10px rgba(26, 24, 22, 0.045), 0 1px 2px rgba(26, 24, 22, 0.025);
-  --shadow-rail: 16px 0 38px rgba(26, 24, 22, 0.11), 2px 0 8px rgba(26, 24, 22, 0.04);
-  --shadow-pop: 0 8px 24px rgba(26, 24, 22, 0.11), 0 1px 3px rgba(26, 24, 22, 0.05);
-  --shadow-modal: 0 22px 58px rgba(26, 24, 22, 0.18);
-  --shadow-drag: 0 12px 30px rgba(26, 24, 22, 0.14);
+  /* Elevation (restraint: static panels rely on 1px hairlines; shadows only for lifted/floating layers) */
+  --shadow-card: 0 1px 2px rgba(21, 20, 18, 0.045);
+  --shadow-paper: 0 2px 10px rgba(21, 20, 18, 0.045), 0 1px 2px rgba(21, 20, 18, 0.03);
+  --shadow-rail: 14px 0 36px rgba(21, 20, 18, 0.1), 2px 0 8px rgba(21, 20, 18, 0.04);
+  --shadow-pop: 0 8px 24px rgba(21, 20, 18, 0.1), 0 1px 3px rgba(21, 20, 18, 0.05);
+  --shadow-modal: 0 20px 54px rgba(21, 20, 18, 0.16);
+  --shadow-drag: 0 10px 28px rgba(21, 20, 18, 0.13);
 
-  /* Fonts */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue",
-    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-mono: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
+  /* Typography: Host Grotesk (uniwidth Latin) + OS-native CJK + Fragment Mono */
+  --font-sans: "Host Grotesk", "Avenir Next", "Helvetica Neue", "PingFang SC", "HarmonyOS Sans SC",
+    "Microsoft YaHei", -apple-system, sans-serif;
+  --font-mono: "Fragment Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* Dark theme: Obsidian Amber (matches the sculpted Rossy icon) */
+:root,
+:root[data-theme="light"] {
+  --grid-line: rgba(21, 20, 18, 0.052);
+  --grid-tick: rgba(21, 20, 18, 0.16);
+  --plate-catchlight: none;
+
+  /* Inverted carbon slab for owner_private pre-flight darkroom tray */
+  --vault-bg: #181715;
+  --vault-header: #121110;
+  --vault-border: #2e2c28;
+  --vault-ink: #efece6;
+  --vault-ink-2: #aba59b;
+  --vault-accent: #e59555;
+  --vault-hatch: rgba(242, 239, 233, 0.055);
+}
+
+/* Dark theme: Carbon Obsidian (strictly warm/achromatic carbon — zero blue-slate tint) */
 :root[data-theme="dark"] {
-  --color-paper: #121417;
-  --color-surface: #1b1e23;
-  --color-sunken: #0d0f11;
-  --color-hover: #252931;
-  --color-rule: #2a2f38;
-  --color-rule-strong: #404754;
-  --color-backdrop: rgba(0, 0, 0, 0.62);
+  --color-paper: #0e0e0d;
+  --color-surface: #171615;
+  --color-sunken: #0a0a09;
+  --color-elevated: #1f1e1c;
+  --color-hover: #242320;
+  --color-rule: rgba(242, 239, 233, 0.1);
+  --color-rule-strong: rgba(242, 239, 233, 0.18);
+  --color-backdrop: rgba(0, 0, 0, 0.66);
 
-  --color-ink: #eeebe4;
+  --color-ink: #efece6;
   --color-ink-hover: #ffffff;
-  --color-ink-fg: #141619;
-  --color-ink-2: #a5a9b2;
-  --color-ink-3: #757b86;
+  --color-ink-fg: #121110;
+  --color-ink-2: #9a948a;
+  --color-ink-3: #6c675f;
 
-  --color-accent: #e29d63;
-  --color-accent-hover: #ecae79;
-  --color-accent-fg: #161311;
-  --color-accent-soft: #2e231a;
+  --color-accent: #e59555;
+  --color-accent-hover: #eea367;
+  --color-accent-fg: #141210;
+  --color-accent-soft: rgba(229, 149, 85, 0.14);
 
-  --color-pill-eng: #232831;
-  --color-pill-eng-ink: #b8c7dc;
-  --color-pill-doc: #29241d;
-  --color-pill-doc-ink: #d9c3a6;
+  --color-collide: #f43f5e;
+  --color-collide-soft: rgba(244, 63, 94, 0.15);
 
-  --color-collide: #e05d47;
-  --color-collide-soft: #311d1a;
-  --color-wait: #e5a54b;
-  --color-wait-soft: #2c2214;
-  --color-done: #4bb583;
-  --color-done-soft: #172b22;
+  --color-done: #38b27d;
+  --color-done-soft: rgba(56, 178, 125, 0.14);
 
-  --color-focus: #6c97ec;
+  --color-wait: #e59555;
+  --color-wait-soft: rgba(229, 149, 85, 0.14);
 
-  --color-id-blue: #5c8ae6;
-  --color-id-teal: #2ea692;
+  --color-ghost: #60a5fa;
+  --color-ghost-soft: rgba(96, 165, 250, 0.15);
+
+  --color-pill-eng: #20201f;
+  --color-pill-eng-ink: #c6c9cf;
+  --color-pill-doc: #24201b;
+  --color-pill-doc-ink: #d9c5ab;
+
+  --color-focus: #60a5fa;
+
+  --color-id-blue: #5887e5;
+  --color-id-teal: #2fa38f;
   --color-id-purple: #9b74de;
   --color-id-orange: #dd8736;
   --color-id-olive: #82a343;
@@ -142,11 +180,25 @@
   --color-group-plum: #ad89ae;
   --color-group-stone: #9e968b;
 
-  --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --shadow-rail: 18px 0 42px rgba(0, 0, 0, 0.5);
-  --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.45);
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
-  --shadow-drag: 0 16px 36px rgba(0, 0, 0, 0.54);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(242, 239, 233, 0.06);
+  --shadow-paper: 0 6px 22px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(242, 239, 233, 0.06);
+  --shadow-rail: 18px 0 42px rgba(0, 0, 0, 0.54);
+  --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(242, 239, 233, 0.06);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(242, 239, 233, 0.07);
+  --shadow-drag: 0 16px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(242, 239, 233, 0.08);
+
+  --grid-line: rgba(242, 239, 233, 0.038);
+  --grid-tick: rgba(242, 239, 233, 0.14);
+  --plate-catchlight: inset 0 1px 0 rgba(242, 239, 233, 0.065);
+
+  /* Recessed deep carbon well with diagonal hairline hatch in Dark mode */
+  --vault-bg: #0b0b0a;
+  --vault-header: #121110;
+  --vault-border: rgba(229, 149, 85, 0.3);
+  --vault-ink: #efece6;
+  --vault-ink-2: #9a948a;
+  --vault-accent: #e59555;
+  --vault-hatch: rgba(229, 149, 85, 0.08);
 }
 
 @layer base {
@@ -188,6 +240,92 @@
   }
 }
 
+/* Atelier Instrument architectural surfaces & tactile utilities */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.atelier-grid-bg {
+  background-color: var(--color-paper);
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.surface-plate {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-rule);
+  box-shadow: var(--plate-catchlight);
+}
+
+.shadow-paper {
+  box-shadow: var(--shadow-paper);
+}
+
+/* Inverted carbon slab (Light) / recessed diagonal-hatch well (Dark) for owner_private drafts */
+.darkroom-tray {
+  background-color: var(--vault-bg);
+  border: 1px solid var(--vault-border);
+  border-radius: var(--radius-card);
+  color: var(--vault-ink);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 10px,
+    var(--vault-hatch) 10px,
+    var(--vault-hatch) 11px
+  );
+}
+
+.darkroom-tray-header {
+  background-color: var(--vault-header);
+  border-bottom: 1px solid var(--vault-border);
+  color: var(--vault-accent);
+}
+
+/* Machined inline hardware keycap (e.g. [↵], ⌘K) */
+.hardware-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid var(--color-rule-strong);
+  background-color: var(--color-sunken);
+  color: var(--color-ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Calibrated Rossy brand wordmark presentation utilities */
+.rossy-wordmark-watercolor {
+  display: block;
+  mix-blend-mode: multiply;
+  user-select: none;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 3%, #000 97%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 3%, #000 97%, transparent 100%);
+}
+
+.rossy-wordmark-dark {
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0%, #000 5%, #000 95%, transparent 100%),
+    linear-gradient(to bottom, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0%, #000 5%, #000 95%, transparent 100%),
+    linear-gradient(to bottom, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  mask-composite: intersect;
+}
+
 /* Quiet scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -212,7 +350,7 @@
   background: var(--color-surface) !important;
   border: 1px solid var(--color-rule) !important;
   border-radius: var(--radius-card) !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow: var(--shadow-paper) !important;
   overflow: hidden;
 }
 .react-flow__controls-button {
@@ -228,7 +366,7 @@
   background: var(--color-surface) !important;
   border: 1px solid var(--color-rule) !important;
   border-radius: var(--radius-card) !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow: var(--shadow-paper) !important;
 }
 .react-flow__node.dragging {
   box-shadow: var(--shadow-drag);
@@ -243,21 +381,20 @@
   font-size: 12px;
 }
 
-/* Login showcase: Swiss dot-grid canvas + subtle living edge dash */
+/* Auth / showcase architectural background utilities */
 .rossy-auth-dots {
   background-color: var(--color-paper);
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--color-ink-3) 30%, transparent) 1.2px,
-    transparent 1.2px
-  );
-  background-size: 24px 24px;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
 
 .rossy-auth-glow {
   background: radial-gradient(
-    circle at 46% 40%,
-    color-mix(in srgb, var(--color-accent-soft) 85%, transparent) 0%,
-    transparent 58%
+    circle at 46% 36%,
+    color-mix(in srgb, var(--color-accent-soft) 55%, transparent) 0%,
+    transparent 56%
   );
 }
 
@@ -300,6 +437,6 @@
 :root[data-density="compact"] {
   --text-body--line-height: 18px;
   --text-section--line-height: 20px;
-  --radius-card: 10px;
-  --radius-btn: 7px;
+  --radius-card: 6px;
+  --radius-btn: 4px;
 }

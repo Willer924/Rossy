@@ -152,6 +152,115 @@ export function GitHubIcon({ className = "h-4 w-4", ...props }: IconProps) {
   );
 }
 
+/**
+ * Rossy 1:1 architectural monogram mark for compact chrome (54px Left Rail, small badges).
+ * Echoes the watercolor Rossy wordmark spectrum (coral -> amber -> berry -> cobalt -> teal)
+ * inside a crisp machined frame with zero heavy 3D gloss.
+ */
+export function RossyMonogramIcon({ className = "h-7 w-7", ...props }: IconProps) {
+  const stemGradId = useId();
+  const legGradId = useId();
+  return (
+    <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true" {...props}>
+      <defs>
+        <linearGradient id={stemGradId} x1="5" y1="6" x2="25" y2="17" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#EF6C57" />
+          <stop offset="48%" stopColor="#F0A83A" />
+          <stop offset="100%" stopColor="#D6498B" />
+        </linearGradient>
+        <linearGradient id={legGradId} x1="12" y1="15" x2="26" y2="27" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#D6498B" />
+          <stop offset="52%" stopColor="#4F79F0" />
+          <stop offset="100%" stopColor="#1FA184" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="1"
+        y="1"
+        width="30"
+        height="30"
+        rx="6"
+        fill="var(--color-surface)"
+        stroke="var(--color-rule-strong)"
+        strokeWidth="1.2"
+      />
+      {/* Architectural flourish R echoing the Rossy watercolor ribbon */}
+      <path
+        d="M8.5 10.6C8.5 7.9 11.4 6.5 15.4 6.5C19.8 6.5 22.8 8.7 22.8 12.1C22.8 15.2 20.1 17.3 15.5 17.3H11.5V24.6"
+        stroke={`url(#${stemGradId})`}
+        strokeWidth="3.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M11.5 17.2C14.8 17.2 17.6 18.8 19.7 21.8C20.9 23.5 22.4 24.7 24.4 24.5"
+        stroke={`url(#${legGradId})`}
+        strokeWidth="3.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="11.5" cy="11.9" r="1.45" fill="#F0A83A" />
+    </svg>
+  );
+}
+
+/** Cursor IDE: faceted geometric prism */
+export function CursorIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <path d="M12 2.5L20.5 7.4V16.6L12 21.5L3.5 16.6V7.4L12 2.5Z" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" />
+      <path d="M12 2.5V12L20.5 7.4" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity="0.7" />
+      <path d="M12 12L3.5 7.4M12 12V21.5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity="0.45" />
+    </svg>
+  );
+}
+
+/** OpenClaw: crisp geometric dual-arc pincer */
+export function OpenClawIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <path
+        d="M6.5 17.5C4.5 14.5 4.8 9.7 7.8 6.8C9.8 4.9 12.6 4.4 14.8 5.2L11.5 9.2C10.4 10.6 10.5 12.6 11.8 13.8"
+        stroke="#D05A32"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      <path
+        d="M17.5 6.5C19.5 9.5 19.2 14.3 16.2 17.2C14.2 19.1 11.4 19.6 9.2 18.8L12.5 14.8C13.6 13.4 13.5 11.4 12.2 10.2"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** LangGraph: directed 3-node state-machine loop */
+export function LangGraphIcon({ className = "h-4 w-4", ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true" {...props}>
+      <circle cx="6.5" cy="12" r="2.6" stroke="#1F7A52" strokeWidth="1.9" />
+      <circle cx="17.5" cy="6.8" r="2.6" stroke="#1F7A52" strokeWidth="1.9" />
+      <circle cx="17.5" cy="17.2" r="2.6" stroke="#1F7A52" strokeWidth="1.9" />
+      <path d="M9 10.8L15 7.9M9 13.2L15 16.1M17.5 9.6V14.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" opacity="0.7" />
+    </svg>
+  );
+}
+
+/** Normalize an agent kind OR free-text agent display name to a canonical brand key. */
+export function resolveAgentBrandKind(input?: string | null): string {
+  const raw = (input ?? "").trim().toLowerCase();
+  if (!raw) return "custom";
+  if (raw.includes("antigravity") || raw === "agy") return "antigravity";
+  if (raw.includes("codex") || raw.includes("openai")) return "codex";
+  if (raw.includes("claude")) return "claude_code";
+  if (raw.includes("workbuddy")) return "workbuddy";
+  if (raw.includes("cursor")) return "cursor";
+  if (raw.includes("openclaw")) return "openclaw";
+  if (raw.includes("langgraph")) return "langgraph";
+  return raw;
+}
+
 /** Unified brand icon selector for personal AI clients */
 export function AgentBrandIcon({
   kind,
@@ -160,7 +269,7 @@ export function AgentBrandIcon({
   kind: string;
   className?: string;
 }) {
-  switch (kind) {
+  switch (resolveAgentBrandKind(kind)) {
     case "antigravity":
       return <AntigravityIcon className={className} />;
     case "codex":
@@ -169,6 +278,12 @@ export function AgentBrandIcon({
       return <ClaudeIcon className={className} />;
     case "workbuddy":
       return <WorkBuddyIcon className={className} />;
+    case "cursor":
+      return <CursorIcon className={className} />;
+    case "openclaw":
+      return <OpenClawIcon className={className} />;
+    case "langgraph":
+      return <LangGraphIcon className={className} />;
     default:
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
