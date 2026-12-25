@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import { getCurrentLocale } from "./i18n";
 import type {
+  AcceptanceBrief,
+  AcceptanceCheckItemStatus,
   AdminMetricsSnapshot,
   AdminQuotaTestAlertResult,
   AgentDispatchItem,
@@ -48,6 +50,7 @@ import type {
   GraphOp,
   GraphOpOverride,
   GroupColor,
+  ImChannelPlatform,
   InferredNodeStatus,
   InvitePreviewResponse,
   LocalGitHubPrEntry,
@@ -56,6 +59,8 @@ import type {
   McpAuditStatus,
   Member,
   MemberAssignRecommendation,
+  MemberImIdentityBinding,
+  NegotiationActionKind,
   NodeGroupVisibility,
   PresenceActivityMode,
   PriorityLevel,
@@ -64,15 +69,18 @@ import type {
   ProjectCollabPolicy,
   ProjectEfficiencyMetrics,
   ProjectGroup,
+  ProjectImAppIntegration,
   ProjectLoreCategory,
   ProjectLoreEntry,
   ProjectPresenceMember,
   ProjectSnapshot,
   ProjectTrack,
   ProposedDownstreamRequest,
+  ReadonlyEvalResult,
   SimilarItemMatch,
   SteeringDirective,
   SimulateHandoffResult,
+  StructuredContractSpec,
   ThreadItem,
   WeeklyReportPushResult,
   UserSessionInfo,
@@ -669,13 +677,55 @@ export const rossyApi = {
       summary?: string;
       handoffToMemberIds?: string[];
       uploadedByMemberId: string;
+      syncCloudDoc?: boolean;
     },
   ) =>
-    apiJson<{ node: { id: string }; artifact: ArtifactRef }>(
+    apiJson<{
+      node: { id: string };
+      artifact: ArtifactRef;
+      cloudDocSynced?: boolean;
+      cloudDocSyncError?: string;
+    }>(
       `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts`,
       {
         method: "POST",
         body: JSON.stringify(input),
+      },
+    ),
+
+  syncFeishuDocArtifact: (
+    nodeId: string,
+    input: {
+      docUrl: string;
+      title?: string;
+      logicalKey?: string;
+      summary?: string;
+      role?: "handoff" | "reference" | "working_draft";
+    },
+  ) =>
+    apiJson<{
+      node: { id: string };
+      artifact: ArtifactRef;
+      syncedChars: number;
+      docToken: string;
+      revisionId?: string;
+    }>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/sync-feishu-doc`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  resyncFeishuDocArtifact: (nodeId: string, artifactId: string) =>
+    apiJson<{
+      node: { id: string };
+      artifact: ArtifactRef;
+      syncedChars: number;
+      docToken: string;
+      revisionId?: string;
+    }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}/resync-doc`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
       },
     ),
 
@@ -1280,6 +1330,112 @@ export const rossyApi = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/graph-metrics?days=${days}`,
     ),
 
+  // ---- Bidirectional Enterprise IM App Integrations (Feishu / DingTalk / WeCom) ----
+  listProjectImIntegrations: (projectId: string) =>
+    apiJson<{ integrations: ProjectImAppIntegration[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/im-integrations`,
+    ),
+
+  createProjectImIntegration: (
+    projectId: string,
+    input: {
+      platform: ImChannelPlatform;
+      name: string;
+      appId: string;
+      appSecret: string;
+      agentId?: string;
+      defaultChatId?: string;
+      apiBaseUrl?: string;
+      verificationToken?: string;
+      encryptKey?: string;
+      enableInteractiveCards?: boolean;
+      enableInboundIntake?: boolean;
+      enableCloudDocSync?: boolean;
+      enabled?: boolean;
+    },
+  ) =>
+    apiJson<{ integration: ProjectImAppIntegration }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/im-integrations`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+
+  updateProjectImIntegration: (
+    projectId: string,
+    integrationId: string,
+    input: {
+      name?: string;
+      enabled?: boolean;
+      appId?: string;
+      appSecret?: string;
+      agentId?: string;
+      defaultChatId?: string;
+      apiBaseUrl?: string;
+      verificationToken?: string;
+      clearVerificationToken?: boolean;
+      encryptKey?: string;
+      clearEncryptKey?: boolean;
+      enableInteractiveCards?: boolean;
+      enableInboundIntake?: boolean;
+      enableCloudDocSync?: boolean;
+    },
+  ) =>
+    apiJson<{ integration: ProjectImAppIntegration }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/im-integrations/${encodeURIComponent(integrationId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    ),
+
+  deleteProjectImIntegration: (projectId: string, integrationId: string) =>
+    apiJson<{ ok: true }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/im-integrations/${encodeURIComponent(integrationId)}`,
+      { method: "DELETE" },
+    ),
+
+  testProjectImIntegration: (projectId: string, integrationId: string) =>
+    apiJson<{ ok: boolean; detail: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/im-integrations/${encodeURIComponent(integrationId)}/test`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  listWorkspaceImBindings: (platform?: ImChannelPlatform) =>
+    apiJson<{ bindings: MemberImIdentityBinding[] }>(
+      `/api/v1/workspace/im-bindings${platform ? `?platform=${encodeURIComponent(platform)}` : ""}`,
+    ),
+
+  upsertWorkspaceImBinding: (input: {
+    memberId: string;
+    platform: ImChannelPlatform;
+    externalUserId: string;
+    externalEmail?: string;
+    externalDisplayName?: string;
+  }) =>
+    apiJson<{ binding: MemberImIdentityBinding }>("/api/v1/workspace/im-bindings", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  deleteWorkspaceImBinding: (bindingId: string) =>
+    apiJson<{ ok: true }>(`/api/v1/workspace/im-bindings/${encodeURIComponent(bindingId)}`, {
+      method: "DELETE",
+    }),
+
+  autoMatchImBindingsByEmail: (projectId: string, integrationId?: string) =>
+    apiJson<{ matchedCount: number; bindings: MemberImIdentityBinding[] }>(
+      "/api/v1/workspace/im-bindings/auto-match",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          projectId,
+          ...(integrationId ? { integrationId } : {}),
+        }),
+      },
+    ),
+
   // ---- Project Chat Bot Notification Channels (Feishu / DingTalk / WeCom / Slack) ----
   createProjectChatBot: (
     projectId: string,
@@ -1588,6 +1744,7 @@ export const rossyApi = {
       mode?: CoordinatorMode;
       fallbackPolicy?: CoordinatorFallbackPolicy;
       federatedTimeoutSeconds?: number;
+      maxNegotiationRounds?: number;
       allowMemberAgentReview?: boolean;
       llmProvider?: string;
       apiBaseUrl?: string;
@@ -1680,12 +1837,15 @@ export const rossyApi = {
       commentNodeId?: string;
       commentBody?: string;
       note?: string;
+      chosenOptionId?: string;
+      saveConsensusToLore?: boolean;
     },
   ) =>
     apiJson<{
       proposal: CoordinatorProposal;
       createdSteerings: SteeringDirective[];
       createdComment?: ThreadItem;
+      createdLoreId?: string;
     }>(`/api/v1/coordinator/proposals/${encodeURIComponent(proposalId)}/resolve`, {
       method: "POST",
       body: JSON.stringify(input),
@@ -1740,6 +1900,118 @@ export const rossyApi = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+
+  submitCoordinationAssessment: (
+    ticketId: string,
+    input: {
+      verdict: "aligned" | "conflict" | "impacted" | "needs_human" | "abstain";
+      confidence: number;
+      summary: string;
+      conflictKind?: "file_overlap" | "contract_mismatch" | "lore_violation" | "duplicate_work";
+      evidence?: Array<{ sourceKind?: string; sourceId?: string; label?: string; quote: string }>;
+      suggestedSteeringBody?: string;
+      suggestedTargetNodeId?: string;
+      suggestedPriority?: "normal" | "urgent";
+      suggestedCommentBody?: string;
+      localFilesInspected?: string[];
+      negotiationAction?: NegotiationActionKind;
+      hardConstraints?: string[];
+      flexibilities?: string[];
+      proposedContract?: StructuredContractSpec;
+      acceptedContractHash?: string;
+    },
+  ) =>
+    apiJson<{
+      status: string;
+      ticket: CoordinationTicket;
+      proposal?: CoordinatorProposal;
+      pendingMemberIds: string[];
+    }>(`/api/v1/coordinator/tickets/${encodeURIComponent(ticketId)}/assessments`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  claimLocalEvalForTicket: (
+    ticketId: string,
+    input: { deviceId: string; leaseSeconds?: number },
+  ) =>
+    apiJson<{
+      granted: boolean;
+      holderDeviceId: string;
+      expiresAt: string;
+      ticket: CoordinationTicket;
+    }>(`/api/v1/coordinator/tickets/${encodeURIComponent(ticketId)}/claim-local-eval`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  releaseLocalEvalForTicket: (ticketId: string, input?: { deviceId?: string }) =>
+    apiJson<{ released: boolean }>(
+      `/api/v1/coordinator/tickets/${encodeURIComponent(ticketId)}/release-local-eval`,
+      { method: "POST", body: JSON.stringify(input ?? {}) },
+    ),
+
+  // ---- Phase 1: Engineering -> Non-Dev Acceptance Briefs ----
+  listProjectAcceptanceBriefs: (projectId: string) =>
+    apiJson<{ briefs: AcceptanceBrief[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/acceptance-briefs`,
+    ),
+
+  createAcceptanceBrief: (
+    nodeId: string,
+    input: {
+      humanSummary?: string;
+      testEntryUrl?: string;
+      testCredentialsHint?: string;
+      checklist?: Array<{
+        title: string;
+        expectedBehavior?: string;
+        sourceRef?: string;
+        evidence?: string;
+      }>;
+      regressionRisks?: string[];
+      caveats?: string[];
+      reviewerMemberIds?: string[];
+      sendImmediately?: boolean;
+    },
+  ) =>
+    apiJson<{ brief: AcceptanceBrief }>(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/acceptance-briefs`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  sendAcceptanceBrief: (
+    briefId: string,
+    patch?: {
+      humanSummary?: string;
+      testEntryUrl?: string;
+      testCredentialsHint?: string;
+      reviewerMemberIds?: string[];
+    },
+  ) =>
+    apiJson<{ brief: AcceptanceBrief }>(
+      `/api/v1/acceptance-briefs/${encodeURIComponent(briefId)}/send`,
+      { method: "POST", body: JSON.stringify(patch ?? {}) },
+    ),
+
+  updateAcceptanceCheckItem: (
+    briefId: string,
+    itemId: string,
+    input: { status: AcceptanceCheckItemStatus; note?: string },
+  ) =>
+    apiJson<{ brief: AcceptanceBrief }>(
+      `/api/v1/acceptance-briefs/${encodeURIComponent(briefId)}/items/${encodeURIComponent(itemId)}`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+
+  decideAcceptanceBrief: (
+    briefId: string,
+    input: { decision: "accept" | "request_changes"; note?: string; failedItemIds?: string[] },
+  ) =>
+    apiJson<{ brief: AcceptanceBrief; followUpRequestId?: string }>(
+      `/api/v1/acceptance-briefs/${encodeURIComponent(briefId)}/decision`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
 };
 
 export function subscribeRossyEvents(
@@ -1781,6 +2053,11 @@ export function subscribeRossyEvents(
     "coordinator.proposal_updated",
     "coordinator.proposal_resolved",
     "coordinator.ticket_opened",
+    "coordinator.round_advanced",
+    "acceptance_brief.created",
+    "acceptance_brief.sent",
+    "acceptance_brief.decided",
+    "agent_dispatch.updated",
   ];
 
   const connect = async () => {
@@ -1955,6 +2232,14 @@ export const nativeBridge = {
 
   queueCodexSession: (input: { threadId: string; message: string; cwd?: string }) =>
     safeTauriInvoke<string>("queue_codex_session", input),
+
+  runReadonlyAgentEval: (input: {
+    runner: string;
+    prompt: string;
+    repoPath: string;
+    timeoutSeconds?: number;
+    customBinaryPath?: string;
+  }) => safeTauriInvoke<ReadonlyEvalResult>("run_readonly_agent_eval", input),
 
   parseWorkflowGraphTier1: (input: {
     requestId: string;

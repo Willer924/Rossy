@@ -166,11 +166,14 @@ export function SettingsCenter({
     }
   }, [open, initialSection]);
 
-  // Esc closes Settings Center cleanly (unless ConfirmDialog is open above it)
+  // Esc closes Settings Center cleanly (unless ConfirmDialog or CommandPalette is open above it)
   useEffect(() => {
     if (!open || confirmAction) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.querySelector('[data-testid="command-palette-modal"]')) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onClose();

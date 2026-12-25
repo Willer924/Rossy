@@ -13,6 +13,7 @@ import {
   Link2,
   MessageSquarePlus,
   Paperclip,
+  RefreshCw,
   Send,
   Trash2,
   X,
@@ -1120,6 +1121,7 @@ export function NodeArtifactsSection({
   currentMemberId,
   memberName,
   agentName,
+  hasFeishuCloudDocSync = false,
   onRefresh,
   onToast,
 }: {
@@ -1127,6 +1129,7 @@ export function NodeArtifactsSection({
   currentMemberId: string;
   memberName: (id: string) => string;
   agentName?: (id: string) => string;
+  hasFeishuCloudDocSync?: boolean;
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -1135,6 +1138,8 @@ export function NodeArtifactsSection({
   const [linkTitle, setLinkTitle] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
   const [linkSummary, setLinkSummary] = useState("");
+  const [syncFeishuSnapshot, setSyncFeishuSnapshot] = useState(true);
+  const [resyncingArtId, setResyncingArtId] = useState<string | null>(null);
   const [mdTitle, setMdTitle] = useState("");
   const [mdSummary, setMdSummary] = useState("");
   const [mdBody, setMdBody] = useState("");
@@ -1203,15 +1208,23 @@ export function NodeArtifactsSection({
     }
   }
 
+  const isFeishuCloudDocUrl = (raw: string) =>
+    /https?:\/\/[a-zA-Z0-9.-]+\.(?:feishu\.cn|larksuite\.com|larkoffice\.com)\/(?:docx|wiki)\//i.test(
+      raw.trim(),
+    );
+
   async function handleAddLink() {
     if (!linkUrl.trim()) return;
     setBusy(true);
     try {
+      const shouldSyncDoc =
+        hasFeishuCloudDocSync && syncFeishuSnapshot && isFeishuCloudDocUrl(linkUrl);
       const res = await rossyApi.addNodeArtifact(node.id, {
         mode: "link",
         title: linkTitle.trim() || linkUrl.trim(),
         uri: linkUrl.trim(),
         ...(linkSummary.trim() ? { summary: linkSummary.trim() } : {}),
+        ...(shouldSyncDoc ? { syncCloudDoc: true } : {}),
         role: "handoff",
         uploadedByMemberId: currentMemberId,
       });
@@ -1219,12 +1232,35 @@ export function NodeArtifactsSection({
       setLinkUrl("");
       setLinkSummary("");
       setComposerMode("closed");
-      onToast(`已关联 ${res.artifact.title}`);
+      if (res.cloudDocSynced) {
+        setPreviewArtifactId(res.artifact.id);
+        onToast(`已从飞书拉取正文为交接快照 ${res.artifact.title}（v${res.artifact.version ?? 1}）`);
+      } else if (res.cloudDocSyncError) {
+        onToast(`已关联链接（正文未拉取：${res.cloudDocSyncError}）`);
+      } else {
+        onToast(`已关联 ${res.artifact.title}`);
+      }
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleResyncFeishuDoc(art: ArtifactRef) {
+    setResyncingArtId(art.id);
+    try {
+      const res = await rossyApi.resyncFeishuDocArtifact(node.id, art.id);
+      setPreviewArtifactId(res.artifact.id);
+      onToast(
+        `已同步飞书最新正文为 v${res.artifact.version ?? 1}（${res.syncedChars} 字符），下游可一键查看 Diff 并推给 Agent`,
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResyncingArtId(null);
     }
   }
 
@@ -1390,6 +1426,17 @@ export function NodeArtifactsSection({
             placeholder="交接摘要（推荐填写关键结论，方便下游成员和 Agent 不跳外链也能对齐）"
             className="w-full rounded-tag border border-rule bg-surface px-2.5 py-1.5 text-caption text-ink outline-none placeholder:text-ink-3 focus:border-ink"
           />
+          {hasFeishuCloudDocSync && isFeishuCloudDocUrl(linkUrl) && (
+            <label className="flex cursor-pointer items-center gap-2 rounded-tag border border-rule bg-paper px-2.5 py-1.5 text-caption text-ink">
+              <input
+                type="checkbox"
+                checked={syncFeishuSnapshot}
+                onChange={(e) => setSyncFeishuSnapshot(e.target.checked)}
+                className="accent-ink"
+              />
+              <span>自动通过飞书应用拉取完整正文为 Markdown 快照（下游 Agent 可零复制直读）</span>
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -1508,6 +1555,36 @@ export function NodeArtifactsSection({
                         打开
                       </button>
                     )}
+                    {!extLink && art.sourceUrl && (
+                      <button
+                        type="button"
+                        title="打开源云文档"
+                        onClick={() => void nativeBridge.openExternalUrl(art.sourceUrl!)}
+                        className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        源文档
+                      </button>
+                    )}
+                    {hasFeishuCloudDocSync &&
+                      !isSuperseded &&
+                      (isFeishuCloudDocUrl(art.sourceUrl ?? "") ||
+                        isFeishuCloudDocUrl(art.uri)) && (
+                        <button
+                          type="button"
+                          disabled={resyncingArtId === art.id}
+                          onClick={() => void handleResyncFeishuDoc(art)}
+                          title="从飞书拉取最新正文并生成新版本交接快照"
+                          className="inline-flex items-center gap-1 rounded-btn border border-rule bg-surface px-2 py-0.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              resyncingArtId === art.id ? "animate-spin" : ""
+                            }`}
+                          />
+                          {resyncingArtId === art.id ? "同步中..." : "同步新版"}
+                        </button>
+                      )}
                     <button
                       type="button"
                       disabled={busy}

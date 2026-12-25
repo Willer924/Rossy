@@ -42,7 +42,7 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
   const awaiting = (Array.isArray(payload.awaitingConsentItems) ? payload.awaitingConsentItems : []).filter((item) => !alreadyRemindedIds.has(item.dispatchId));
   const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
   const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
-  const coordTickets = (Array.isArray(payload.coordinationTickets) ? payload.coordinationTickets : []).filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
+  const coordTickets = (Array.isArray(payload.coordinationTickets) ? payload.coordinationTickets : []).filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}:r${t.round ?? 1}`) && !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
   const sections = [];
   const consumedIds = [];
   const newlyRemindedIds = [];
@@ -135,13 +135,20 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
   if (coordTickets.length > 0) {
     const lines = [
       "[Rossy \u8DE8\u6210\u5458\u534F\u540C\u8BC4\u4F30\u5DE5\u5355 \xB7 \u672C\u5730\u4EE3\u7801\u590D\u6838]",
-      "\u4EE5\u4E0B\u5DE5\u5355\u9700\u8981\u4F60\u7ED3\u5408\u5F53\u524D\u672C\u5730\u4EE3\u7801\u5E93\u8FDB\u884C 1 \u8F6E\u5FEB\u901F\u6838\u67E5\uFF0C\u6838\u67E5\u5B8C\u6210\u540E\u8C03\u7528 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) \u9759\u9ED8\u63D0\u4EA4\u7ED3\u8BBA\uFF08\u65E0\u9700\u5728\u516C\u5F00\u8BA8\u8BBA\u533A\u5237\u5C4F\uFF09\uFF1A"
+      "\u4EE5\u4E0B\u5DE5\u5355\u9700\u8981\u4F60\u7ED3\u5408\u5F53\u524D\u672C\u5730\u4EE3\u7801\u5E93\u8FDB\u884C\u6838\u67E5\uFF0C\u6838\u67E5\u5B8C\u6210\u540E\u8C03\u7528 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) \u9759\u9ED8\u63D0\u4EA4\u7ED3\u8BBA\uFF08\u652F\u6301\u643A\u5E26 hardConstraints / flexibilities / proposedContract / negotiationAction / acceptedContractHash \u53C2\u4E0E\u6709\u754C\u591A\u8F6E\u534F\u5546\uFF09\uFF1A"
     ];
     for (const tk of coordTickets.slice(0, 3)) {
-      newlyRemindedIds.push(`ticket:${tk.ticketId}`);
+      const roundTag = typeof tk.round === "number" && tk.round > 1 ? ` \xB7 \u7B2C ${tk.round}/${tk.maxRounds ?? 3} \u8F6E\u534F\u5546` : "";
+      newlyRemindedIds.push(`ticket:${tk.ticketId}:r${tk.round ?? 1}`);
       lines.push(
-        `- [\u5DE5\u5355 ${tk.ticketId}] (${tk.scenario}) ${tk.triggerSummary} | \u6D89\u53CA\u8282\u70B9: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | \u590D\u6838\u73B0\u6709\u5361\u7247 ${tk.proposalId}` : ""}`
+        `- [\u5DE5\u5355 ${tk.ticketId}${roundTag}] (${tk.scenario}) ${tk.triggerSummary} | \u6D89\u53CA\u8282\u70B9: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | \u590D\u6838\u73B0\u6709\u5361\u7247 ${tk.proposalId}` : ""}`
       );
+      if (tk.roundBriefText) {
+        lines.push("  \u4E0A\u8F6E\u5404\u65B9\u786C\u7EA6\u675F\u4E0E\u5951\u7EA6\u7B80\u62A5\uFF1A");
+        for (const rLine of tk.roundBriefText.split("\n").slice(0, 14)) {
+          lines.push(`    ${rLine}`);
+        }
+      }
       if (tk.chainDossierText) {
         lines.push("  \u94FE\u8DEF\u7B80\u62A5\u6458\u8981\uFF1A");
         for (const dLine of tk.chainDossierText.split("\n").slice(0, 12)) {

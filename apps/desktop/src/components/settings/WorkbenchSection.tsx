@@ -1,9 +1,14 @@
-import { FolderGit2, KeyRound, RefreshCw, Server, Terminal } from "lucide-react";
+import { FolderGit2, KeyRound, Radio, RefreshCw, Server, ShieldCheck, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { isTauriRuntime, nativeBridge } from "../../api";
 import { deleteSecretValue, saveSecretValue } from "../../authStorage";
 import { useI18n } from "../../i18n";
-import type { ExecutionRunnerInfo, GitHubCliStatus } from "../../types";
+import type { ExecutionRunnerInfo, GitHubCliStatus, ProactiveResponderLogEntry } from "../../types";
+import {
+  clearProactiveResponderLogs,
+  loadProactiveResponderLogs,
+} from "../../utils/proactiveResponder";
+import { formatRelativeTime } from "../../utils/workflow";
 import { SETTINGS_INPUT_CLS, type SettingsSharedContext } from "./types";
 
 export function WorkbenchSection({
@@ -48,6 +53,26 @@ export function WorkbenchSection({
     codex: deviceSettings.customRunnerPaths?.codex ?? "",
     claude: deviceSettings.customRunnerPaths?.claude ?? "",
   });
+  const [proactiveLogs, setProactiveLogs] = useState<ProactiveResponderLogEntry[]>(() =>
+    loadProactiveResponderLogs(),
+  );
+  const proactiveCfg = deviceSettings.proactiveResponder ?? {
+    enabled: false,
+    runner: "auto" as const,
+    timeoutSeconds: 60,
+    maxRunsPerHour: 10,
+    autoVoteTriage: true,
+    autoEvalTickets: true,
+    respectDnd: true,
+    activeCodexThreadId: "",
+  };
+  const [codexThreadDraft, setCodexThreadDraft] = useState(
+    proactiveCfg.activeCodexThreadId ?? "",
+  );
+
+  useEffect(() => {
+    setCodexThreadDraft(deviceSettings.proactiveResponder?.activeCodexThreadId ?? "");
+  }, [deviceSettings.proactiveResponder?.activeCodexThreadId]);
 
   useEffect(() => {
     setRepoPathDraft(effectiveCurrentRepo);
@@ -532,6 +557,257 @@ export function WorkbenchSection({
           >
             {t("保存模型设置", "Save Triage Model")}
           </button>
+        </div>
+      </section>
+
+      {/* Phase 3: Opt-In Local Read-Only Proactive Responder */}
+      <section
+        data-testid="proactive-responder-section"
+        className="space-y-3.5 rounded-card border border-rule bg-surface p-5 text-caption"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <Radio className="h-4 w-4 text-accent" />
+              <h4 className="text-section font-semibold text-ink">
+                {t(
+                  "本机只读后台主动响应器（默认关闭 · 显式授权开启）",
+                  "Local Read-Only Proactive Responder (Opt-In)",
+                )}
+              </h4>
+            </div>
+            <p className="mt-1 text-ink-3">
+              {t(
+                "收到跨成员协同评估工单或多轮协商推进事件时，后台自动在严格只读沙箱中唤起本机 CLI 核查代码并静默回报（强制校验 git status 零改动，且跨设备自动互斥防重复）",
+                "Automatically runs local read-only CLI checks when coordination tickets or negotiation rounds arrive (strict sandbox + git clean guard + multi-device claim lock)",
+              )}
+            </p>
+          </div>
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-btn border border-rule bg-paper px-3 py-1 font-medium text-ink">
+            <input
+              type="checkbox"
+              disabled={!isTauriRuntime()}
+              checked={proactiveCfg.enabled}
+              onChange={(e) => {
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: {
+                    ...proactiveCfg,
+                    enabled: e.target.checked,
+                  },
+                });
+                onToast(
+                  e.target.checked
+                    ? t("已开启本机只读后台主动响应器", "Enabled local read-only proactive responder")
+                    : t("已关闭后台主动响应器", "Disabled proactive responder"),
+                );
+              }}
+              className="accent-ink"
+            />
+            {proactiveCfg.enabled ? t("值守中", "Active") : t("未开启", "Off")}
+          </label>
+        </div>
+
+        <div className="flex items-center gap-2 rounded-tag border border-rule bg-paper px-3 py-2 text-ink-2">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-done" />
+          <span>
+            {t(
+              "安全底线：Codex 强制 --sandbox read-only、Claude 强制 --permission-mode plan 仅开只读工具；若检测到工作区意外改动将立即熔断并自动关闭。",
+              "Guardrail: Codex uses --sandbox read-only, Claude uses --permission-mode plan read-only tools, and unexpected git changes auto-halt.",
+            )}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-ink-2">{t("只读评估执行器", "Read-Only Runner")}</label>
+            <select
+              value={proactiveCfg.runner}
+              onChange={(e) =>
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: {
+                    ...proactiveCfg,
+                    runner: e.target.value as "auto" | "codex" | "claude" | "agy" | "tier1_only",
+                  },
+                })
+              }
+              className={SETTINGS_INPUT_CLS}
+            >
+              <option value="auto">{t("自动选择 (Codex / Claude / Agy)", "Auto (Codex / Claude / Agy)")}</option>
+              <option value="codex">Codex CLI (--sandbox read-only)</option>
+              <option value="claude">Claude Code (--permission-mode plan)</option>
+              <option value="agy">Antigravity CLI (-p)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-ink-2">{t("单次超时上限", "Per-Run Timeout")}</label>
+            <select
+              value={proactiveCfg.timeoutSeconds}
+              onChange={(e) =>
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: {
+                    ...proactiveCfg,
+                    timeoutSeconds: Number(e.target.value) || 60,
+                  },
+                })
+              }
+              className={SETTINGS_INPUT_CLS}
+            >
+              <option value={30}>30 秒</option>
+              <option value={60}>60 秒（推荐）</option>
+              <option value={90}>90 秒</option>
+              <option value={120}>120 秒</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-ink-2">{t("每小时额度上限", "Hourly Cap")}</label>
+            <select
+              value={proactiveCfg.maxRunsPerHour}
+              onChange={(e) =>
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: {
+                    ...proactiveCfg,
+                    maxRunsPerHour: Number(e.target.value) || 10,
+                  },
+                })
+              }
+              className={SETTINGS_INPUT_CLS}
+            >
+              <option value={5}>5 次 / 小时</option>
+              <option value={10}>10 次 / 小时（推荐）</option>
+              <option value={20}>20 次 / 小时</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-4">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink">
+            <input
+              type="checkbox"
+              checked={proactiveCfg.autoEvalTickets}
+              onChange={(e) =>
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: { ...proactiveCfg, autoEvalTickets: e.target.checked },
+                })
+              }
+              className="accent-ink"
+            />
+            {t("自动参与协同评估工单与多轮协商", "Auto-respond to coordination tickets & rounds")}
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink">
+            <input
+              type="checkbox"
+              checked={proactiveCfg.respectDnd}
+              onChange={(e) =>
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: { ...proactiveCfg, respectDnd: e.target.checked },
+                })
+              }
+              className="accent-ink"
+            />
+            {t("免打扰时段暂停后台响应", "Pause during Do Not Disturb hours")}
+          </label>
+        </div>
+
+        {/* Optional Level-B Hot Injection for Active Codex Session */}
+        <div className="space-y-1.5 border-t border-rule pt-3">
+          <label className="block text-ink-2">
+            {t(
+              "活跃 Codex 会话热注入 Thread ID（可选 · 本人同意交接或纠偏后直接写入队列）",
+              "Active Codex Thread ID for hot injection (optional)",
+            )}
+          </label>
+          <div className="flex gap-2">
+            <input
+              value={codexThreadDraft}
+              onChange={(e) => setCodexThreadDraft(e.target.value)}
+              placeholder="留空则继续走标准 Hook 零复制注入"
+              className={`${SETTINGS_INPUT_CLS} font-mono`}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateDeviceSettings({
+                  ...deviceSettings,
+                  proactiveResponder: {
+                    ...proactiveCfg,
+                    activeCodexThreadId: codexThreadDraft.trim(),
+                  },
+                });
+                onToast(t("已保存活跃会话热注入设置", "Saved active session hot-inject setting"));
+              }}
+              className="shrink-0 rounded-btn border border-rule bg-paper px-3 py-1 font-medium text-ink hover:bg-sunken"
+            >
+              {t("保存", "Save")}
+            </button>
+          </div>
+        </div>
+
+        {/* Recent Proactive Execution Audit Log */}
+        <div className="space-y-1.5 border-t border-rule pt-3">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-ink-2">
+              {t(`最近后台响应记录（${proactiveLogs.length}）`, `Recent Local Runs (${proactiveLogs.length})`)}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setProactiveLogs(loadProactiveResponderLogs())}
+                className="text-ink-3 hover:text-ink"
+              >
+                {t("刷新", "Refresh")}
+              </button>
+              {proactiveLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearProactiveResponderLogs();
+                    setProactiveLogs([]);
+                  }}
+                  className="text-ink-3 hover:text-collide"
+                >
+                  {t("清空", "Clear")}
+                </button>
+              )}
+            </div>
+          </div>
+          {proactiveLogs.length === 0 ? (
+            <div className="text-ink-3">
+              {t("暂无后台自动响应记录。", "No background responder runs yet.")}
+            </div>
+          ) : (
+            <div className="divide-y divide-rule rounded-tag border border-rule bg-paper">
+              {proactiveLogs.slice(0, 6).map((log) => (
+                <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <span className="mr-1.5 rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-2">
+                      {log.runner}
+                    </span>
+                    <span className="text-ink">{log.summary}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 font-mono text-ink-3">
+                    <span
+                      className={
+                        log.status === "submitted"
+                          ? "text-done"
+                          : log.status === "dirty_blocked" || log.status === "failed"
+                            ? "text-collide"
+                            : "text-ink-3"
+                      }
+                    >
+                      {log.status}
+                    </span>
+                    <span>{formatRelativeTime(log.timestamp)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -2338,6 +2338,222 @@ async fn detect_execution_runners() -> Vec<ExecutionRunnerInfo> {
     .unwrap_or_default()
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadonlyEvalResult {
+    ok: bool,
+    runner: String,
+    output: String,
+    stderr: String,
+    duration_ms: u64,
+    dirty_workspace_detected: bool,
+    error: Option<String>,
+}
+
+fn build_readonly_eval_args(runner: &str, prompt: &str, repo_path: &Path) -> Vec<String> {
+    match runner {
+        "codex" => vec![
+            "exec".into(),
+            "--sandbox".into(),
+            "read-only".into(),
+            "--skip-git-repo-check".into(),
+            "-C".into(),
+            repo_path.to_string_lossy().to_string(),
+            prompt.into(),
+        ],
+        "claude" | "claude_code" => vec![
+            "-p".into(),
+            "--permission-mode".into(),
+            "plan".into(),
+            "--allowedTools".into(),
+            "Read,Grep,Glob,LS".into(),
+            prompt.into(),
+        ],
+        _ => vec!["-p".into(), prompt.into()],
+    }
+}
+
+fn capture_git_porcelain(repo_path: &Path) -> String {
+    new_command("git")
+        .args(["-C", &repo_path.to_string_lossy(), "status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+fn detect_dirty_workspace_delta(before_status: &str, after_status: &str) -> bool {
+    before_status.trim() != after_status.trim()
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+#[tauri::command]
+async fn run_readonly_agent_eval(
+    runner: String,
+    prompt: String,
+    repo_path: String,
+    timeout_seconds: Option<u64>,
+    custom_binary_path: Option<String>,
+) -> Result<ReadonlyEvalResult, String> {
+    let clean_prompt = prompt.trim().to_string();
+    if clean_prompt.is_empty() {
+        return Err("缺少评估提示词".into());
+    }
+    let canonical_repo = validate_git_repo_path(&repo_path)?;
+    let timeout_sec = timeout_seconds.unwrap_or(60).clamp(15, 120);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let (chosen_runner, runner_bin) = if let Some(custom) = custom_binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Path::new(s).exists())
+        {
+            let norm = match runner.as_str() {
+                "codex" | "claude" | "claude_code" | "agy" | "antigravity" => runner.clone(),
+                _ => "codex".to_string(),
+            };
+            (norm, custom.to_string())
+        } else {
+            match runner.as_str() {
+                "codex" => {
+                    let (ok, p) = is_binary_available("codex");
+                    if !ok {
+                        return Err("未检测到本机 Codex CLI (codex)".into());
+                    }
+                    ("codex".to_string(), p)
+                }
+                "claude" | "claude_code" => {
+                    let (ok, p) = is_binary_available("claude");
+                    if !ok {
+                        return Err("未检测到本机 Claude Code CLI (claude)".into());
+                    }
+                    ("claude".to_string(), p)
+                }
+                "agy" | "antigravity" => {
+                    let (ok, p) = is_binary_available("agy");
+                    if !ok {
+                        return Err("未检测到本机 Antigravity CLI (agy)".into());
+                    }
+                    ("agy".to_string(), p)
+                }
+                _ => {
+                    let (has_codex, codex_p) = is_binary_available("codex");
+                    if has_codex {
+                        ("codex".to_string(), codex_p)
+                    } else {
+                        let (has_claude, claude_p) = is_binary_available("claude");
+                        if has_claude {
+                            ("claude".to_string(), claude_p)
+                        } else {
+                            let (has_agy, agy_p) = is_binary_available("agy");
+                            if has_agy {
+                                ("agy".to_string(), agy_p)
+                            } else {
+                                return Err("本机未检测到 codex、claude 或 agy CLI".into());
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let before_status = capture_git_porcelain(&canonical_repo);
+        let args = build_readonly_eval_args(&chosen_runner, &clean_prompt, &canonical_repo);
+        let mut cmd = new_command(&runner_bin);
+        cmd.args(&args)
+            .current_dir(&canonical_repo)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动只读评估进程 {} 失败：{}", chosen_runner, e))?;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_sec);
+        let mut timed_out = false;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        timed_out = true;
+                        let _ = child.kill();
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(_) => break,
+            }
+        }
+
+        let output_res = child.wait_with_output();
+        let after_status = capture_git_porcelain(&canonical_repo);
+        let dirty = detect_dirty_workspace_delta(&before_status, &after_status);
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let (stdout_str, stderr_str, exit_ok) = match output_res {
+            Ok(out) => (
+                truncate_utf8_bytes(&String::from_utf8_lossy(&out.stdout), 32 * 1024),
+                truncate_utf8_bytes(&String::from_utf8_lossy(&out.stderr), 8 * 1024),
+                out.status.success(),
+            ),
+            Err(e) => (String::new(), format!("读取输出失败：{}", e), false),
+        };
+
+        if dirty {
+            return Ok(ReadonlyEvalResult {
+                ok: false,
+                runner: chosen_runner,
+                output: String::new(),
+                stderr: stderr_str,
+                duration_ms,
+                dirty_workspace_detected: true,
+                error: Some("安全拦截：检测到只读评估期间工作区出现未授权改动，已中止提交并建议暂停自动响应".into()),
+            });
+        }
+
+        if timed_out {
+            return Ok(ReadonlyEvalResult {
+                ok: false,
+                runner: chosen_runner,
+                output: stdout_str,
+                stderr: stderr_str,
+                duration_ms,
+                dirty_workspace_detected: false,
+                error: Some(format!("只读评估超过 {} 秒超时已自动终止", timeout_sec)),
+            });
+        }
+
+        Ok(ReadonlyEvalResult {
+            ok: exit_ok && !stdout_str.trim().is_empty(),
+            runner: chosen_runner,
+            output: stdout_str,
+            stderr: stderr_str,
+            duration_ms,
+            dirty_workspace_detected: false,
+            error: if exit_ok {
+                None
+            } else {
+                Some("只读评估进程返回非零退出码".into())
+            },
+        })
+    })
+    .await
+    .map_err(|e| format!("后台只读评估线程异常：{}", e))?
+}
+
 #[tauri::command]
 async fn queue_codex_session(
     thread_id: String,
@@ -2894,6 +3110,7 @@ pub fn run() {
             start_agent_execution,
             cancel_agent_execution,
             queue_codex_session,
+            run_readonly_agent_eval,
             save_secret_token,
             load_secret_token,
             delete_secret_token,
@@ -3013,5 +3230,27 @@ mod tests {
             "node /b/rossy-hook.mjs --client codex --event UserPromptSubmit"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_readonly_eval_args_enforces_sandbox_and_readonly_tools() {
+        let repo = Path::new("/tmp/demo-repo");
+        let codex_args = build_readonly_eval_args("codex", "check api", repo);
+        assert!(codex_args.contains(&"--sandbox".to_string()));
+        assert!(codex_args.contains(&"read-only".to_string()));
+        assert!(codex_args.contains(&"/tmp/demo-repo".to_string()));
+
+        let claude_args = build_readonly_eval_args("claude", "check api", repo);
+        assert!(claude_args.contains(&"--permission-mode".to_string()));
+        assert!(claude_args.contains(&"plan".to_string()));
+        assert!(claude_args.contains(&"--allowedTools".to_string()));
+        assert!(claude_args.contains(&"Read,Grep,Glob,LS".to_string()));
+    }
+
+    #[test]
+    fn detect_dirty_workspace_delta_flags_unexpected_modifications() {
+        assert!(!detect_dirty_workspace_delta(" M src/a.ts\n", " M src/a.ts\n"));
+        assert!(detect_dirty_workspace_delta(" M src/a.ts\n", " M src/a.ts\n?? rogue.txt\n"));
+        assert!(detect_dirty_workspace_delta("", " M src/a.ts\n"));
     }
 }

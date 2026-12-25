@@ -260,6 +260,10 @@ export interface ArtifactRef {
   agentReadBy?: Record<string, ArtifactAgentReadRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
+  sourceUrl?: string;
+  externalDocToken?: string;
+  externalRevision?: string;
+  lastSyncedAt?: string;
   previewText?: string;
   updatedAt: string;
 }
@@ -803,6 +807,106 @@ export interface SimulateHandoffResult {
   demoMemberId: string;
 }
 
+export type ImChannelPlatform = "feishu" | "dingtalk" | "wecom";
+
+export interface ProjectImAppIntegration {
+  id: string;
+  projectId: string;
+  workspaceId: string;
+  platform: ImChannelPlatform;
+  name: string;
+  enabled: boolean;
+  appId: string;
+  agentId?: string;
+  defaultChatId?: string;
+  apiBaseUrl?: string;
+  hasAppSecret: boolean;
+  hasVerificationToken: boolean;
+  hasEncryptKey: boolean;
+  secretHint?: string;
+  callbackPath: string;
+  enableInteractiveCards: boolean;
+  enableInboundIntake: boolean;
+  enableCloudDocSync: boolean;
+  lastInboundAt?: string;
+  lastOutboundAt?: string;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemberImIdentityBinding {
+  id: string;
+  workspaceId: string;
+  memberId: string;
+  platform: ImChannelPlatform;
+  externalUserId: string;
+  externalEmail?: string;
+  externalDisplayName?: string;
+  boundBy: "auto_email" | "inbound_claim" | "admin_manual" | "self_manual";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AcceptanceCheckItemStatus = "pending" | "passed" | "failed" | "na";
+
+export type AcceptanceBriefStatus =
+  | "draft_dev_review"
+  | "awaiting_acceptance"
+  | "accepted"
+  | "changes_requested";
+
+export interface AcceptanceCheckItem {
+  id: string;
+  title: string;
+  expectedBehavior: string;
+  sourceRef?: string;
+  evidence?: string;
+  status: AcceptanceCheckItemStatus;
+  reviewerMemberId?: string;
+  reviewerNote?: string;
+  reviewedAt?: string;
+}
+
+export interface AcceptanceBriefPrRef {
+  repo?: string;
+  number: number;
+  title: string;
+  url: string;
+  ciStatus: string;
+}
+
+export interface AcceptanceBrief {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  sourceNodeId: string;
+  targetNodeIds: string[];
+  reviewerMemberIds: string[];
+  authorMemberId: string;
+  authorAgentId?: string;
+  version: number;
+  status: AcceptanceBriefStatus;
+  humanSummary: string;
+  testEntryUrl?: string;
+  testCredentialsHint?: string;
+  checklist: AcceptanceCheckItem[];
+  regressionRisks: string[];
+  caveats: string[];
+  prRefs: AcceptanceBriefPrRef[];
+  groupVisibility: NodeGroupVisibility;
+  groupIds: string[];
+  followUpRequestId?: string;
+  decidedByMemberId?: string;
+  decisionNote?: string;
+  sentAt?: string;
+  decidedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectSnapshot {
   workspace?: Workspace;
   project: Project;
@@ -820,6 +924,9 @@ export interface ProjectSnapshot {
   agentRuns?: AgentExecutionRun[];
   agentDispatches?: AgentDispatchItem[];
   chatBotChannels?: ProjectChatBotChannel[];
+  imIntegrations?: ProjectImAppIntegration[];
+  imIdentityBindings?: MemberImIdentityBinding[];
+  acceptanceBriefs?: AcceptanceBrief[];
   pendingGraphChangeSets?: GraphChangeSet[];
   edgeOrigins?: EdgeOriginRecord[];
   fileLeases?: FileLease[];
@@ -1058,7 +1165,39 @@ export interface DeviceSettingsV2 {
   };
   presencePrivacy?: PresencePrivacyMode;
   sidebarPinned?: boolean;
+  /** Phase 3: Opt-in local read-only background responder settings (default OFF). */
+  proactiveResponder?: {
+    enabled: boolean;
+    runner: "auto" | "codex" | "claude" | "agy" | "tier1_only";
+    timeoutSeconds: number;
+    maxRunsPerHour: number;
+    autoVoteTriage: boolean;
+    autoEvalTickets: boolean;
+    respectDnd: boolean;
+    activeCodexThreadId?: string;
+  };
   notifications: NotificationPrefs;
+}
+
+export interface ReadonlyEvalResult {
+  ok: boolean;
+  runner: string;
+  output: string;
+  stderr?: string;
+  durationMs: number;
+  dirtyWorkspaceDetected: boolean;
+  error?: string;
+}
+
+export interface ProactiveResponderLogEntry {
+  id: string;
+  timestamp: string;
+  eventKind: "ticket" | "round" | "triage" | "hot_inject";
+  targetId: string;
+  runner: string;
+  status: "submitted" | "skipped" | "failed" | "dirty_blocked";
+  summary: string;
+  durationMs: number;
 }
 
 export interface FileLease {
@@ -1245,7 +1384,9 @@ export type CoordinatorScenario = "handoff_drift" | "plan_alignment" | "blocker_
 export type CoordinatorProposalKind =
   | "steering_suggestion"
   | "plan_alignment_alert"
-  | "blocker_cascade";
+  | "blocker_cascade"
+  | "negotiation_consensus"
+  | "negotiation_decision_matrix";
 export type CoordinatorSeverity = "info" | "warn" | "urgent";
 export type CoordinatorProposalStatus =
   | "pending"
@@ -1292,6 +1433,7 @@ export interface CoordinatorSettings {
   mode: CoordinatorMode;
   fallbackPolicy: CoordinatorFallbackPolicy;
   federatedTimeoutSeconds: number;
+  maxNegotiationRounds?: number;
   allowMemberAgentReview?: boolean;
   llmProvider: string;
   apiBaseUrl: string;
@@ -1337,6 +1479,33 @@ export interface CoordinatorSteeringTarget {
   quote?: string;
 }
 
+export interface StructuredContractSpec {
+  title: string;
+  items: string[];
+  compatibilityNote?: string;
+  contractHash?: string;
+}
+
+export type NegotiationActionKind =
+  | "position"
+  | "accept_counter"
+  | "counter_propose"
+  | "split_scope"
+  | "deadlock_escalate";
+
+export interface NegotiationDecisionOption {
+  optionId: string;
+  label: string;
+  proposedByMemberId: string;
+  proposedByAgentName: string;
+  summary: string;
+  contract?: StructuredContractSpec;
+  hardConstraints: string[];
+  tradeoffs: string[];
+  affectedFiles: string[];
+  steeringTargets: CoordinatorSteeringTarget[];
+}
+
 export interface CoordinatorProposalActionPayload {
   conflictKind?: "file_overlap" | "contract_mismatch" | "lore_violation" | "duplicate_work";
   sourceNodeId?: string;
@@ -1352,6 +1521,12 @@ export interface CoordinatorProposalActionPayload {
   stalledHours?: number;
   needsLocalVerification?: boolean;
   ticketId?: string;
+  consensusContract?: StructuredContractSpec;
+  suggestedLoreTitle?: string;
+  suggestedLoreBody?: string;
+  decisionOptions?: NegotiationDecisionOption[];
+  negotiationRoundsCompleted?: number;
+  chosenOptionId?: string;
 }
 
 export interface CoordinatorProposalEnrichment {
@@ -1442,6 +1617,8 @@ export type CoordinationTicketStatus =
   | "open"
   | "converged_noop"
   | "converged_proposed"
+  | "converged_consensus"
+  | "escalated_matrix"
   | "fallback_cloud"
   | "fallback_rules"
   | "expired";
@@ -1468,6 +1645,12 @@ export interface CoordinationAssessment {
   suggestedPriority?: "normal" | "urgent";
   suggestedCommentBody?: string;
   localFilesInspected?: string[];
+  round?: number;
+  negotiationAction?: NegotiationActionKind;
+  hardConstraints?: string[];
+  flexibilities?: string[];
+  proposedContract?: StructuredContractSpec;
+  acceptedContractHash?: string;
   submittedAt: string;
 }
 
@@ -1484,6 +1667,10 @@ export interface CoordinationTicket {
   groupIds: string[];
   chainDossierText: string;
   contextPayload: Record<string, unknown>;
+  round?: number;
+  maxRounds?: number;
+  roundBriefText?: string;
+  seenContractHashes?: string[];
   assessments: CoordinationAssessment[];
   status: CoordinationTicketStatus;
   proposalId?: string;
