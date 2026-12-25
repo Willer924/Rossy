@@ -48,7 +48,6 @@ import {
   WeComIcon,
   WorkBuddyIcon,
 } from "./BrandIcons";
-import { DyadBadge } from "./DyadBadge";
 import { TurnstileWidget } from "./TurnstileWidget";
 
 type AuthTab = "login" | "register" | "join" | "bootstrap" | "reset";
@@ -84,16 +83,17 @@ function computeHeroDagScale(): number {
   if (typeof window === "undefined") return 1;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const colW = Math.min(vw * 0.58 - (vw >= 1380 ? 112 : 72), 724);
+  const padX = vw >= 1380 ? 112 : vw >= 1280 ? 80 : 64;
+  const colW = Math.min(vw * 0.58 - padX, 724);
   const scaleW = Math.min(1, Math.max(0.68, colW / 724));
-  const maxDagH = vh <= 735 ? 182 : vh <= 790 ? 196 : vh < 860 ? 210 : 224;
-  const scaleH = Math.min(1, maxDagH / 224);
+  const maxDagH = vh <= 730 ? 208 : vh <= 780 ? 234 : 238;
+  const scaleH = Math.min(1, maxDagH / 238);
   return Math.min(scaleW, scaleH);
 }
 
 /**
- * Borderless Open-Linen 3-Node V2-A Interactive Atelier DAG (matches approved V2-Final).
- * Floats directly on Mineral Linen / Carbon Obsidian with zero enclosing window frame.
+ * Approved N2 Centerpiece: Wide-Spaced Slim 3-Node Open Triangle (724 × 238px).
+ * Slim 70px 2-line archival cards + generous 90px open-linen collision gap, zero footer bars.
  */
 function HeroOpenLinenDag({
   t,
@@ -109,27 +109,27 @@ function HeroOpenLinenDag({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const scaledHeight = Math.round(224 * dagScale);
+  const scaledHeight = Math.round(238 * dagScale);
 
   return (
     <div
-      className="relative w-full max-w-[724px] shrink-0 select-none"
-      style={{ marginTop: "clamp(12px, 2.2vh, 26px)", height: scaledHeight }}
+      className="relative my-auto w-full max-w-[724px] shrink-0 select-none"
+      style={{ height: scaledHeight }}
     >
       <div
-        className="relative h-[224px] w-[724px] origin-top-left"
+        className="relative h-[238px] w-[724px] origin-top-left"
         style={{ transform: `scale(${dagScale})` }}
       >
-        {/* Silky SVG bezier wires & collision tension arc */}
+        {/* Silky SVG bezier wires & wide-spaced 90px collision tension arc */}
         <svg
-          className="pointer-events-none absolute inset-0 z-[2] h-[224px] w-[724px] overflow-visible"
-          viewBox="0 0 724 224"
+          className="pointer-events-none absolute inset-0 z-[6] h-[238px] w-[724px] overflow-visible"
+          viewBox="0 0 724 238"
           fill="none"
           aria-hidden="true"
         >
           <defs>
             <marker
-              id="v2f-coral"
+              id="n2-coral"
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
@@ -147,7 +147,7 @@ function HeroOpenLinenDag({
               />
             </marker>
             <marker
-              id="v2f-sage"
+              id="n2-sage"
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
@@ -165,12 +165,12 @@ function HeroOpenLinenDag({
               />
             </marker>
             <marker
-              id="v2f-muted"
+              id="n2-muted"
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
-              markerWidth="5"
-              markerHeight="5"
+              markerWidth="5.5"
+              markerHeight="5.5"
               orient="auto"
             >
               <path
@@ -184,59 +184,58 @@ function HeroOpenLinenDag({
             </marker>
           </defs>
 
-          {/* Whisper-faint architectural '+' drafting ticks resting directly on open canvas */}
+          {/* Quiet architectural '+' drafting ticks resting in open empty space */}
           <g stroke="var(--grid-tick)" strokeWidth="1">
-            <path d="M 120 18 h 7 M 123.5 14.5 v 7" />
-            <path d="M 300 18 h 7 M 303.5 14.5 v 7" />
-            <path d="M 120 198 h 7 M 123.5 194.5 v 7" />
-            <path d="M 300 198 h 7 M 303.5 194.5 v 7" />
+            <path d="M 118 24 h 7 M 121.5 20.5 v 7" />
+            <path d="M 118 214 h 7 M 121.5 210.5 v 7" />
+            <path d="M 332 214 h 7 M 335.5 210.5 v 7" />
           </g>
 
-          {/* Curve 1: Card 1 (220, 111) -> Gate Pill (344, 52) -> Card 2 (454, 52) */}
+          {/* Curve 1: Left (234, 119) -> smooth S-curve through Pill (348, 39) -> Top-Right (460, 39) */}
           <path
-            d="M 220 111 C 264 111, 254 52, 304 52 L 454 52"
+            d="M 234 119 C 276 119, 262 39, 306 39 L 460 39"
             stroke={gateApproved ? "var(--color-done)" : "var(--color-accent)"}
-            strokeWidth="1.85"
+            strokeWidth="1.75"
             strokeDasharray={gateApproved ? undefined : "5 4"}
             className={gateApproved ? undefined : "rossy-flow-dash"}
-            markerEnd={gateApproved ? "url(#v2f-sage)" : "url(#v2f-coral)"}
+            markerEnd={gateApproved ? "url(#n2-sage)" : "url(#n2-coral)"}
           />
           <circle
-            cx="220"
-            cy="111"
-            r="3.2"
+            cx="234"
+            cy="119"
+            r="3"
             fill="var(--color-surface)"
             stroke={gateApproved ? "var(--color-done)" : "var(--color-accent)"}
             strokeWidth="1.6"
           />
 
-          {/* Curve 2: Card 1 (220, 111) -> Card 3 (454, 174) [Calm Neutral Dependency] */}
+          {/* Curve 2: Left (234, 119) -> Bottom-Right (460, 199) calm neutral curve */}
           <path
-            d="M 220 111 C 304 111, 336 174, 454 174"
+            d="M 234 119 C 318 119, 344 199, 460 199"
             stroke="var(--color-rule-strong)"
-            strokeWidth="1.35"
-            markerEnd="url(#v2f-muted)"
+            strokeWidth="1.3"
+            markerEnd="url(#n2-muted)"
           />
 
-          {/* Collision Tension Arc: Card 2 Bottom (590, 90) <-> Card 3 Top (590, 132) */}
+          {/* Airy Vertical Collision Tension Arc across generous 90px open void (74 <-> 164) */}
           <path
-            d="M 590 90 L 590 132"
+            d="M 593 74 L 593 164"
             stroke="var(--color-collide)"
-            strokeWidth="1.6"
+            strokeWidth="1.5"
             strokeDasharray="3 3"
           />
-          <circle cx="590" cy="90" r="3" fill="var(--color-collide)" />
-          <circle cx="590" cy="132" r="3" fill="var(--color-collide)" />
+          <circle cx="593" cy="74" r="2.8" fill="var(--color-collide)" />
+          <circle cx="593" cy="164" r="2.8" fill="var(--color-collide)" />
         </svg>
 
-        {/* Interactive Consent Gate Pill Centered Cleanly on Open-Linen Coral Curve */}
+        {/* Interactive Consent Gate Pill floating cleanly on the coral curve */}
         <button
           type="button"
           aria-pressed={gateApproved}
           data-testid="hero-consent-toggle-btn"
           onClick={() => setGateApproved((prev) => !prev)}
-          style={{ left: 344, top: 52 }}
-          className={`absolute z-[9] inline-flex h-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-btn pl-[7px] pr-2.5 text-caption font-medium text-accent-fg ring-[3px] ring-paper transition-colors ${
+          style={{ left: 348, top: 39 }}
+          className={`absolute z-[9] inline-flex h-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-btn pl-[6px] pr-2.5 text-caption font-medium text-accent-fg ring-[3px] ring-paper transition-colors ${
             gateApproved
               ? "bg-done shadow-paper"
               : "bg-accent shadow-paper hover:bg-accent-hover"
@@ -252,138 +251,99 @@ function HeroOpenLinenDag({
           </span>
         </button>
 
-        {/* Compact Hazard Crimson Collision Tag Centered Between Dev Cards */}
+        {/* Airy Crimson Collision Pill centered cleanly in 90px vertical breathing gap (opaque backing) */}
         <div
           style={{
-            left: 590,
-            top: 111,
+            left: 593,
+            top: 119,
             backgroundColor: "color-mix(in srgb, var(--color-collide) 14%, var(--color-surface))",
           }}
-          className="absolute z-[9] inline-flex h-[24px] -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-tag border border-collide/40 px-2 text-caption font-medium text-collide ring-[3px] ring-paper"
+          className="absolute z-[9] inline-flex h-[24px] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-tag border border-collide/35 px-2.5 text-caption font-medium text-collide ring-[3px] ring-paper"
         >
           <span aria-hidden>▲</span>
           <span className="font-mono">types.ts</span>
           <span>· {t("2 人改重", "2 edits")}</span>
         </div>
 
-        {/* CARD 1 (Left — General Editorial Deliverable Card): 0, 56, w=220, h=110 */}
+        {/* CARD 1: Left Slim 2-Line Card (234 × 70px, y = 84) */}
         <article
-          style={{ left: 0, top: 56, width: 220, height: 110 }}
-          className="surface-plate absolute z-[5] flex flex-col overflow-hidden rounded-card shadow-paper"
+          style={{ left: 0, top: 84, width: 234, height: 70 }}
+          className="surface-plate absolute z-[5] flex flex-col justify-center gap-1.5 rounded-card px-4 py-3 shadow-card"
         >
-          <div className="mx-3 mt-1.5 h-0.5 shrink-0 bg-ink/50" />
-          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="inline-flex items-center gap-1.5 text-caption font-medium text-done">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-done" />
-                <span>{t("已定稿", "Finalized")}</span>
-              </span>
-              <DyadBadge
-                memberId="hero_chen"
-                memberName={t("陈", "C")}
-                agentKind="workbuddy"
-                agentName="WorkBuddy"
-                size="xs"
-              />
-            </div>
-            <div className="truncate text-body font-semibold leading-tight text-ink">
-              {t("需求定稿 · 飞书 PRD v2", "Spec Frozen · Feishu PRD v2")}
-            </div>
-            <div className="truncate text-caption text-ink-2">
-              {t("宽限期与错误码口径已冻结", "Grace window & error codes locked")}
-            </div>
+          <div className="truncate text-body font-semibold leading-tight tracking-tight text-ink">
+            {t("需求定稿 · 飞书 PRD v2", "Spec Frozen · Feishu PRD v2")}
           </div>
-          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
-            <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-done">
-              <FeishuIcon className="h-3 w-3 shrink-0" />
-              <span>✓ {t("已验收", "Verified")}</span>
+          <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-id-blue font-semibold text-white"
+                style={{ fontSize: 10, lineHeight: 1 }}
+              >
+                {t("陈", "C")}
+              </span>
+              <WorkBuddyIcon className="h-[13px] w-[13px] shrink-0" />
+              <span className="truncate">{t("陈 · WorkBuddy", "Chen · WorkBuddy")}</span>
             </span>
-            <span className="shrink-0 font-mono">
-              <span className="text-done">+42</span>
-              <span className="ml-1 text-accent">-8</span>
+            <span className="inline-flex shrink-0 items-center gap-1 font-medium text-done">
+              <span className="h-1.5 w-1.5 rounded-full bg-done" />
+              <span>{t("已定稿", "Finalized")}</span>
             </span>
           </div>
         </article>
 
-        {/* CARD 2 (Top-Right — Dev Technical Plate, Active Coral -> Sage on Approve): 456, 6, w=268, h=84 */}
+        {/* CARD 2: Top-Right Slim 2-Line Card (262 × 70px, y = 4, crisp coral -> sage border) */}
         <article
-          style={{ left: 456, top: 6, width: 268, height: 84 }}
-          className={`absolute z-[5] flex flex-col overflow-hidden rounded-card bg-surface shadow-paper transition-colors ${
+          style={{ left: 462, top: 4, width: 262, height: 70 }}
+          className={`absolute z-[5] flex flex-col justify-center gap-1.5 rounded-card bg-surface px-4 py-3 shadow-card transition-colors ${
             gateApproved
-              ? "border border-done ring-1 ring-done/30"
-              : "border border-accent ring-1 ring-accent/30"
+              ? "border border-done ring-1 ring-done/25"
+              : "border border-accent ring-1 ring-accent/25"
           }`}
         >
-          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1.5 text-caption font-medium ${
-                  gateApproved ? "text-done" : "text-accent"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    gateApproved ? "bg-done" : "bg-accent"
-                  }`}
-                />
-                <span>
-                  {gateApproved
-                    ? t("Codex 已直读", "Read by Codex")
-                    : t("待批准直读", "Awaiting Approval")}
-                </span>
-              </span>
-              <DyadBadge
-                memberId="hero_wang"
-                memberName={t("王", "W")}
-                agentKind="codex"
-                agentName="OpenAI Codex"
-                active
-                size="xs"
-              />
-            </div>
-            <div className="truncate text-body font-semibold leading-tight text-ink">
-              {t("Token 刷新宽限期接口", "Token Refresh Grace API")}
-            </div>
+          <div className="truncate text-body font-semibold leading-tight tracking-tight text-ink">
+            {t("Token 刷新宽限期接口", "Token Refresh Grace API")}
           </div>
-          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-ink-2">
-              <GitHubIcon className="h-3 w-3 shrink-0 opacity-75" />
-              <span className="truncate">#42 feat/auth-refresh</span>
+          <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-id-teal font-semibold text-white"
+                style={{ fontSize: 10, lineHeight: 1 }}
+              >
+                {t("王", "W")}
+              </span>
+              <CodexIcon className="h-[13px] w-[13px] shrink-0 text-ink" />
+              <span className="truncate">{t("王 · Codex", "Wang · Codex")}</span>
             </span>
-            <span className="shrink-0 font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span className="font-mono text-ink-3">#42</span>
+              <span className="font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+            </span>
           </div>
         </article>
 
-        {/* CARD 3 (Bottom-Right — Dev Technical Plate): 456, 132, w=268, h=84 */}
+        {/* CARD 3: Bottom-Right Slim 2-Line Card (262 × 70px, y = 164 -> 90px pure vertical air!) */}
         <article
-          style={{ left: 456, top: 132, width: 268, height: 84 }}
-          className="surface-plate absolute z-[5] flex flex-col overflow-hidden rounded-card shadow-paper"
+          style={{ left: 462, top: 164, width: 262, height: 70 }}
+          className="surface-plate absolute z-[5] flex flex-col justify-center gap-1.5 rounded-card px-4 py-3 shadow-card"
         >
-          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink-2">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-3" />
-                <span>{t("进行中", "In Progress")}</span>
-              </span>
-              <DyadBadge
-                memberId="hero_li"
-                memberName={t("李", "L")}
-                agentKind="antigravity"
-                agentName="Google Antigravity"
-                active
-                size="xs"
-              />
-            </div>
-            <div className="truncate text-body font-semibold leading-tight text-ink">
-              {t("超时弹窗与实时画布交互", "Timeout Modal & Live Canvas")}
-            </div>
+          <div className="truncate text-body font-semibold leading-tight tracking-tight text-ink">
+            {t("超时弹窗与实时画布交互", "Timeout Modal & Live Canvas")}
           </div>
-          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-ink-2">
-              <GitHubIcon className="h-3 w-3 shrink-0 opacity-75" />
-              <span className="truncate">#43 feat/timeout-modal</span>
+          <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-id-blue font-semibold text-white"
+                style={{ fontSize: 10, lineHeight: 1 }}
+              >
+                {t("李", "L")}
+              </span>
+              <AntigravityIcon className="h-[13px] w-[13px] shrink-0" />
+              <span className="truncate">{t("李 · Antigravity", "Li · Antigravity")}</span>
             </span>
-            <span className="shrink-0 font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span className="font-mono text-ink-3">#43</span>
+              <span className="font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+            </span>
           </div>
         </article>
       </div>
@@ -2191,21 +2151,15 @@ export function AuthScreen({
         )}
       </div>
 
-      {/* Expandable self-hosted server switcher panel (hidden by default when reachable) */}
+      {/* Expandable self-hosted server switcher panel (hidden by default; shown on error or Tauri toggle) */}
       {renderServerPanel()}
+    </div>
+  );
 
-      {/* Archival Privacy & Quiet Server Switcher Footer inside Auth Sheet */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-sunken/45 px-6 py-2.5 text-caption text-ink-2 xl:px-7">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1">
-            <Check className="h-3.5 w-3.5 shrink-0 text-done" />
-            <span>{t("草稿 403 隔离", "403 isolation")}</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Check className="h-3.5 w-3.5 shrink-0 text-done" />
-            <span>{t("本地 SQLite", "Local SQLite")}</span>
-          </span>
-        </div>
+  // Quiet server switcher link shown ONLY in Tauri desktop or when server is unreachable (zero footer bloat on healthy web!)
+  const quietServerSwitchLink =
+    isTauriRuntime() || Boolean(serverError) ? (
+      <div className="mt-3 text-center">
         <button
           type="button"
           data-testid="toggle-server-config-btn"
@@ -2225,11 +2179,10 @@ export function AuthScreen({
         >
           {isTauriRuntime()
             ? t(`当前服务：${formatHostLabel(serverUrl)} · 切换`, `Server: ${formatHostLabel(serverUrl)} · Switch`)
-            : t("切换自托管服务器", "Switch server")}
+            : t("切换服务器地址", "Switch server")}
         </button>
       </div>
-    </div>
-  );
+    ) : null;
 
   // Modal mode (inside app: compact single-column dialog reusing the V2-Final Auth Sheet)
   if (mode === "modal") {
@@ -2247,6 +2200,7 @@ export function AuthScreen({
             </button>
           )}
           {authSheetCard}
+          {quietServerSwitchLink}
         </div>
       </div>
     );
@@ -2363,22 +2317,22 @@ export function AuthScreen({
                 <img
                   src="/rossy-wordmark-dark.png"
                   alt="Rossy"
-                  style={{ height: "clamp(92px, 16vh, 178px)", width: "auto" }}
+                  style={{ height: "clamp(92px, 15.2vh, 174px)", width: "auto" }}
                   className="rossy-wordmark-dark mix-blend-lighten -ml-2 max-w-full"
                 />
               ) : (
                 <img
                   src="/rossy-wordmark-watercolor.png"
                   alt="Rossy"
-                  style={{ height: "clamp(88px, 16vh, 172px)", width: "auto" }}
+                  style={{ height: "clamp(88px, 15.2vh, 168px)", width: "auto" }}
                   className="rossy-wordmark-watercolor -ml-2 max-w-full"
                 />
               )}
             </div>
 
             <h1
-              className="mt-1 shrink-0 font-medium tracking-[-0.025em] text-ink"
-              style={{ fontSize: "clamp(22px, 3.1vh, 32px)", lineHeight: 1.22 }}
+              className="mt-1 shrink-0 font-semibold tracking-[-0.025em] text-ink"
+              style={{ fontSize: "clamp(23px, 3.5vh, 32px)", lineHeight: 1.24 }}
             >
               {t("各自趁手的 AI，同一张实时协作图", "Bring your own AI. One live team graph.")}
             </h1>
@@ -2512,14 +2466,9 @@ export function AuthScreen({
             )}
           </div>
 
-          <div className="w-full max-w-[432px]">{authSheetCard}</div>
+          <div className="w-full max-w-[424px]">{authSheetCard}</div>
 
-          <p className="mt-3 max-w-[432px] text-center text-caption text-ink-3">
-            {t(
-              "登录后可在 3 分钟内通过单人演练体验完整跨 Agent 直读交接闭环",
-              "Try the full cross-Agent zero-copy handoff drill solo in 3 minutes after signing in",
-            )}
-          </p>
+          {quietServerSwitchLink}
         </main>
       </div>
     </div>
