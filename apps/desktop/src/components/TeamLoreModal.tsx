@@ -382,13 +382,6 @@ export function TeamLoreModal({
                       entry.status === "archived" ? "opacity-60" : ""
                     }`}
                   >
-                    {entry.pinned && (
-                      <span
-                        aria-hidden
-                        className="absolute bottom-0 left-0 top-0 w-0.5 bg-accent"
-                      />
-                    )}
-
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-caption">

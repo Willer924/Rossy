@@ -2354,20 +2354,16 @@ export function App() {
   const sideRow = (active: boolean) =>
     `relative flex w-full items-center justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left text-body transition-colors ${
       active
-        ? "border-rule bg-surface font-medium text-ink"
+        ? "border-rule bg-surface font-medium text-ink shadow-card"
         : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
     }`;
 
   const railIconBtn = (active: boolean) =>
     `relative flex h-9 w-9 items-center justify-center rounded-btn border transition-colors ${
       active
-        ? "border-rule bg-surface text-ink"
+        ? "border-rule bg-surface text-ink shadow-card"
         : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
     }`;
-
-  const activeRailBar = (
-    <span aria-hidden className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-accent" />
-  );
 
   const countBadge = (n: number, tone: "collide" | "wait" | "none", active = false) => (
     <span
@@ -2635,7 +2631,6 @@ export function App() {
                   : railIconBtn(activeTab === "workflow")
               }
             >
-              {activeTab === "workflow" && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <MapIcon
                   className={`h-4 w-4 shrink-0 ${
@@ -2656,7 +2651,6 @@ export function App() {
                   : railIconBtn(activeTab === "inbox")
               }
             >
-              {activeTab === "inbox" && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <Inbox
                   className={`h-4 w-4 shrink-0 ${
@@ -2691,7 +2685,6 @@ export function App() {
                   : railIconBtn(activeTab === "worktrees")
               }
             >
-              {activeTab === "worktrees" && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <GitBranch
                   className={`h-4 w-4 shrink-0 ${
@@ -2725,7 +2718,6 @@ export function App() {
               onClick={() => setShowTeamLoreModal(true)}
               className={isSidebarExpanded ? sideRow(showTeamLoreModal) : railIconBtn(showTeamLoreModal)}
             >
-              {showTeamLoreModal && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <BookOpen className="h-4 w-4 shrink-0" />
                 {isSidebarExpanded && <span>{t("团队记忆", "Team Lore")}</span>}
@@ -2740,7 +2732,6 @@ export function App() {
               onClick={() => setShowEfficiencyModal(true)}
               className={isSidebarExpanded ? sideRow(showEfficiencyModal) : railIconBtn(showEfficiencyModal)}
             >
-              {showEfficiencyModal && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <BarChart3 className="h-4 w-4 shrink-0" />
                 {isSidebarExpanded && <span>{t("效能", "Metrics")}</span>}
@@ -2754,7 +2745,6 @@ export function App() {
               onClick={() => setShowWeeklyReportModal(true)}
               className={isSidebarExpanded ? sideRow(showWeeklyReportModal) : railIconBtn(showWeeklyReportModal)}
             >
-              {showWeeklyReportModal && activeRailBar}
               <span className="inline-flex items-center gap-2.5">
                 <FileText className="h-4 w-4 shrink-0" />
                 {isSidebarExpanded && <span>{t("周报", "Weekly Report")}</span>}

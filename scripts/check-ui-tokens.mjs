@@ -132,7 +132,7 @@ const DIRECTIONAL_SIDE_RE = /^(?:t|r|b|l|x|y|s|e|tl|tr|bl|br|ss|se|es|ee)-(.+)$/
 const RULES = [
   { id: "hex-in-class", re: /\[#[0-9a-fA-F]{3,8}\]/g, hint: "use a semantic token (bg-paper, text-ink, border-rule, ...)" },
   { id: "tiny-font", re: /text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/g, hint: "use text-caption (12px) or larger" },
-  { id: "left-bar", re: /border-l-\[/g, hint: "no left accent bars; outline the whole object or say the state in words" },
+  { id: "left-bar", re: /border-l-(?:\[|2\b|4\b)|left-0[^"\n]*\bw-(?:0\.5|1)\b|before:left-[^"\n]*before:w-(?:0\.5|1)\b/g, hint: "no left-edge vertical bars or capsules; use tonal surface fill or full hairline outline" },
   { id: "uppercase", re: /(?<![\w.-])uppercase(?![\w-])/g, hint: "no uppercase eyebrow labels" },
   { id: "corner-quotes", re: /[「」]/g, hint: "avoid corner quotes in crisp Simplified Chinese UI copy; use spacing or standard quotes" },
   { id: "heavy-brackets", re: /[【】]/g, hint: "avoid heavy bracket prefixes in UI copy; use concise labels or colons" },
