@@ -80,6 +80,17 @@ function formatHostLabel(rawUrl: string): string {
   }
 }
 
+function computeHeroDagScale(): number {
+  if (typeof window === "undefined") return 1;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const colW = Math.min(vw * 0.58 - (vw >= 1380 ? 112 : 72), 724);
+  const scaleW = Math.min(1, Math.max(0.68, colW / 724));
+  const maxDagH = vh <= 735 ? 182 : vh <= 790 ? 196 : vh < 860 ? 210 : 224;
+  const scaleH = Math.min(1, maxDagH / 224);
+  return Math.min(scaleW, scaleH);
+}
+
 /**
  * Borderless Open-Linen 3-Node V2-A Interactive Atelier DAG (matches approved V2-Final).
  * Floats directly on Mineral Linen / Carbon Obsidian with zero enclosing window frame.
@@ -90,10 +101,25 @@ function HeroOpenLinenDag({
   t: (zh: string, en: string) => string;
 }) {
   const [gateApproved, setGateApproved] = useState(false);
+  const [dagScale, setDagScale] = useState<number>(computeHeroDagScale);
+
+  useEffect(() => {
+    const onResize = () => setDagScale(computeHeroDagScale());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const scaledHeight = Math.round(224 * dagScale);
 
   return (
-    <div className="relative mt-5 h-[166px] w-full max-w-[724px] select-none xl:h-[200px] min-[1380px]:mt-6 min-[1380px]:h-[224px]">
-      <div className="relative h-[224px] w-[724px] origin-top-left scale-[0.72] xl:scale-[0.88] min-[1380px]:scale-100">
+    <div
+      className="relative w-full max-w-[724px] shrink-0 select-none"
+      style={{ marginTop: "clamp(12px, 2.2vh, 26px)", height: scaledHeight }}
+    >
+      <div
+        className="relative h-[224px] w-[724px] origin-top-left"
+        style={{ transform: `scale(${dagScale})` }}
+      >
         {/* Silky SVG bezier wires & collision tension arc */}
         <svg
           className="pointer-events-none absolute inset-0 z-[2] h-[224px] w-[724px] overflow-visible"
@@ -984,7 +1010,7 @@ export function AuthScreen({
       type="submit"
       disabled={disabled}
       data-testid={testId}
-      className="group mt-2 flex h-[44px] w-full items-center justify-between rounded-btn bg-ink pl-4 pr-2 text-body font-medium text-ink-fg shadow-paper transition-colors hover:bg-ink-hover disabled:pointer-events-none disabled:opacity-50"
+      className="group mt-1 flex h-[42px] w-full items-center justify-between rounded-btn bg-ink pl-4 pr-2 text-body font-medium text-ink-fg shadow-paper transition-colors hover:bg-ink-hover disabled:pointer-events-none disabled:opacity-50"
     >
       <span className="inline-flex items-center gap-2">
         {busy && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -999,17 +1025,17 @@ export function AuthScreen({
     </button>
   );
 
-  // Numbered V2-Final hairline mode tabs at top of the Archival Paper Auth Sheet
+  // Clean hairline mode tabs at top of the Archival Paper Auth Sheet
   const secondaryTabSpec: { id: AuthTab; label: string; testId?: string } =
     status?.publicSignupEnabled
-      ? { id: "register", label: t("免费注册空间", "Create Workspace"), testId: "auth-tab-register" }
+      ? { id: "register", label: t("注册", "Sign Up"), testId: "auth-tab-register" }
       : status && !status.initialized
-        ? { id: "bootstrap", label: t("初始化空间", "Initialize") }
-        : { id: "join", label: t("加入团队空间", "Join Workspace"), testId: "auth-tab-join" };
+        ? { id: "bootstrap", label: t("创建空间", "Initialize") }
+        : { id: "join", label: t("加入团队", "Join Team"), testId: "auth-tab-join" };
 
-  const sheetTabs: Array<{ num: string; id: AuthTab; label: string; testId?: string }> = [
-    { num: "01", id: "login", label: t("登录工作台", "Sign In"), testId: "auth-tab-login" },
-    { num: "02", ...secondaryTabSpec },
+  const sheetTabs: Array<{ id: AuthTab; label: string; testId?: string }> = [
+    { id: "login", label: t("登录", "Sign In"), testId: "auth-tab-login" },
+    secondaryTabSpec,
   ];
 
   const isInviteVerified = Boolean(invitePreview?.valid && !editingInviteCode);
@@ -1018,10 +1044,10 @@ export function AuthScreen({
   const renderGithubSsoSection = (labelZh: string, labelEn: string, inviteCode?: string) => {
     if (!status?.githubOAuthEnabled) return null;
     return (
-      <div className="mt-4">
-        <div className="mb-3 flex items-center gap-3 text-caption text-ink-3">
+      <div className="mt-3">
+        <div className="mb-2.5 flex items-center gap-3 text-caption text-ink-3">
           <span className="h-px flex-1 bg-rule" />
-          <span>{t("或使用团队账号直连", "or continue with team SSO")}</span>
+          <span>{t("或", "or")}</span>
           <span className="h-px flex-1 bg-rule" />
         </div>
         <button
@@ -1042,31 +1068,54 @@ export function AuthScreen({
     );
   };
 
-  // Inline hairline Server Address field (matches V2-Final directly, supports live probe & Tauri auto-start)
-  const renderServerField = () => (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2 text-caption">
-        <label htmlFor="rossy-server-url" className="font-medium text-ink">
-          {t("服务器地址", "Server Address")}
-        </label>
-        <button
-          type="button"
-          data-testid="toggle-server-config-btn"
-          onClick={() => {
-            setShowServerEditor(true);
-            serverInputRef.current?.focus();
-            serverInputRef.current?.select();
-          }}
-          className="font-mono text-caption text-ink-3 transition-colors hover:text-ink"
-        >
-          {isLocalServerUrl(serverUrl) ? "LOCAL / SELF-HOST" : "CLOUD / SELF-HOST"}
-        </button>
-      </div>
-      <div className="relative flex items-center gap-1.5">
-        <div className="relative flex-1">
+  // Collapsible self-hosted server switcher (hidden by default when server is reachable)
+  const renderServerPanel = () => {
+    if (!showServerEditor && !serverError) return null;
+    return (
+      <div className="border-t border-rule bg-paper/75 px-6 py-3 text-caption xl:px-7">
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <label htmlFor="rossy-server-url" className="font-medium text-ink">
+            {t("服务器地址", "Server URL")}
+          </label>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-caption">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  checking ? "bg-ink-3" : status && !serverDirty ? "bg-done" : "bg-collide"
+                }`}
+              />
+              <span
+                className={
+                  checking
+                    ? "text-ink-3"
+                    : status && !serverDirty
+                      ? "text-done"
+                      : "text-collide"
+                }
+              >
+                {checking
+                  ? t("连接中…", "Connecting…")
+                  : status && !serverDirty
+                    ? t("已连接", "Connected")
+                    : t("未连接", "Offline")}
+              </span>
+            </span>
+            {!serverError && (
+              <button
+                type="button"
+                onClick={() => setShowServerEditor(false)}
+                className="text-ink-3 transition-colors hover:text-ink"
+              >
+                {t("收起", "Hide")}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
           <input
             ref={serverInputRef}
             id="rossy-server-url"
+            data-testid="server-url-input"
             type="text"
             value={serverUrl}
             onChange={(e) => {
@@ -1077,71 +1126,46 @@ export function AuthScreen({
               setInvitePreview(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && serverDirty) {
+              if (e.key === "Enter") {
                 e.preventDefault();
                 void probeServer(serverUrl);
               }
             }}
-            onBlur={() => {
-              if (serverDirty && serverUrl.trim()) {
-                void probeServer(serverUrl);
-              }
-            }}
-            placeholder="http://127.0.0.1:4310"
-            className="h-[40px] w-full rounded-btn border border-rule bg-elevated pl-3 pr-[76px] font-mono text-caption text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink"
+            placeholder="https://rossy.yourteam.com"
+            className="h-[36px] min-w-0 flex-1 rounded-btn border border-rule bg-elevated px-2.5 font-mono text-caption text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink"
           />
-          <span className="pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1.5 text-caption font-medium">
-            {checking ? (
-              <>
-                <Loader2 className="h-3 w-3 animate-spin text-ink-3" />
-                <span className="text-ink-3">{t("探测中", "Check")}</span>
-              </>
-            ) : status && !serverDirty ? (
-              <>
-                <span className="h-1.5 w-1.5 rounded-full bg-done" />
-                <span className="text-done">{t("在线", "Online")}</span>
-              </>
-            ) : (
-              <>
-                <span className="h-1.5 w-1.5 rounded-full bg-collide" />
-                <span className="text-collide">{t("未连", "Offline")}</span>
-              </>
-            )}
-          </span>
-        </div>
-        {(serverDirty || Boolean(serverError) || showServerEditor) && (
           <button
             type="button"
             disabled={checking}
             onClick={() => void probeServer(serverUrl)}
-            className="h-[40px] shrink-0 rounded-btn border border-rule bg-surface px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/60 disabled:opacity-50"
+            className="h-[36px] shrink-0 rounded-btn border border-rule bg-surface px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/60 disabled:opacity-50"
           >
             {t("连接", "Connect")}
           </button>
+        </div>
+        {serverError && (
+          <div className="mt-2 rounded-btn border border-collide/35 bg-collide-soft px-2.5 py-2 text-caption text-collide">
+            <div className="leading-relaxed">{serverError}</div>
+            {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleStartLocalServer()}
+                className="mt-2 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+              >
+                {t("启动本机服务器", "Start local server")}
+              </button>
+            )}
+          </div>
         )}
       </div>
-      {serverError && (
-        <div className="rounded-btn border border-collide/35 bg-collide-soft px-2.5 py-2 text-caption text-collide">
-          <div className="leading-relaxed">{serverError}</div>
-          {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleStartLocalServer()}
-              className="mt-2 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-            >
-              {t("启动本机服务器", "Start local server")}
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
+    );
+  };
 
   // Crisp #fcfbf9 Archival Paper Auth Sheet (shared between Fullscreen V2-Final & Modal Mode)
   const authSheetCard = (
     <div className="w-full overflow-hidden rounded-card border border-rule bg-surface shadow-paper">
-      {/* Top Numbered Hairline Switcher: 01 登录工作台 | 02 加入团队空间 (or 02 免费注册空间) */}
+      {/* Top Hairline Switcher: 登录 | 加入团队 (or 注册 / 创建空间) */}
       {tab !== "reset" && (
         <div
           role="tablist"
@@ -1160,7 +1184,7 @@ export function AuthScreen({
                 aria-selected={active}
                 data-testid={item.testId}
                 onClick={() => switchTab(item.id)}
-                className={`relative flex h-[46px] items-center gap-2 px-5 text-body transition-colors ${
+                className={`relative flex h-11 items-center justify-center px-5 text-body transition-colors ${
                   idx === 0 ? "border-r border-rule" : ""
                 } ${
                   active
@@ -1172,7 +1196,7 @@ export function AuthScreen({
                   <>
                     <span
                       aria-hidden
-                      className="absolute inset-y-0 left-0 w-0.5 bg-accent"
+                      className="absolute inset-x-0 top-0 h-0.5 bg-accent"
                     />
                     <span
                       aria-hidden
@@ -1180,13 +1204,6 @@ export function AuthScreen({
                     />
                   </>
                 )}
-                <span
-                  className={`font-mono text-caption ${
-                    active ? "text-accent" : "text-ink-3"
-                  }`}
-                >
-                  {item.num}
-                </span>
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -1195,64 +1212,64 @@ export function AuthScreen({
       )}
 
       {/* Sheet Body */}
-      <div className="px-7 pb-6 pt-6">
+      <div className="px-6 py-5 xl:px-7 xl:py-6">
         {tab === "reset" ? (
           <div className="mb-4">
             <button
               type="button"
               onClick={() => switchTab("login")}
-              className="-ml-1.5 mb-2.5 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+              className="-ml-1.5 mb-2 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span>{t("返回登录工作台", "Back to Sign In")}</span>
+              <span>{t("返回登录", "Back to Sign In")}</span>
             </button>
             <h2 className="text-title font-semibold tracking-tight text-ink">
-              {t("重置访问口令", "Reset password")}
+              {t("重置密码", "Reset password")}
             </h2>
             <p className="mt-1 text-caption text-ink-2">
               {t(
-                "通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效。",
+                "通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动退出。",
                 "Verify your email with a 6-digit code. Existing sessions will be signed out.",
               )}
             </p>
           </div>
         ) : (
-          <div className="mb-5">
+          <div className="mb-4">
             <h2 className="text-title font-semibold tracking-tight text-ink">
               {mode === "modal"
-                ? t("添加或切换协作账号", "Add or switch account")
+                ? t("切换账号", "Switch account")
                 : tab === "join"
-                  ? t("加入团队协作空间", "Join a team workspace")
+                  ? t("加入团队", "Join a team")
                   : tab === "register"
-                    ? t("创建你的专属协作空间", "Create your workspace")
+                    ? t("注册 Rossy", "Create your account")
                     : tab === "bootstrap"
-                      ? t("初始化私有工作空间", "Initialize private workspace")
-                      : t("进入你的协作台", "Enter your workspace")}
+                      ? t("创建工作空间", "Create workspace")
+                      : t("登录 Rossy", "Sign in to Rossy")}
             </h2>
             <p className="mt-1 text-caption text-ink-2">
               {mode === "modal"
                 ? t(
-                    "登录后保存在本机，可在左下角随时切换多个空间。",
-                    "Saved locally so you can switch workspaces anytime from the rail.",
+                    "登录后保存在本机，随时可在侧栏切换多个空间。",
+                    "Saved locally so you can switch workspaces anytime from the sidebar.",
                   )
                 : tab === "join"
                   ? t(
-                      "输入团队邀请码与你的常用邮箱，30 秒绑定个人 Agent。",
-                      "Paste a team invite code or link to join the shared workflow graph.",
+                      "输入队友发来的邀请码或链接即可加入协作。",
+                      "Paste an invite code or link from your teammate to join.",
                     )
                   : tab === "register"
                     ? t(
-                        "邮箱即可开启独立画布，昵称与空间名可在登录后随时设置。",
-                        "Start an isolated canvas in seconds — customize workspace details later.",
+                        "邮箱即可免费开启专属协作空间，空间信息随时可改。",
+                        "Start a free workspace with your email — customize details anytime.",
                       )
                     : tab === "bootstrap"
                       ? t(
-                          "你将成为该私有部署工作空间的管理员。",
+                          "完成初始化后，你将成为该私有空间的管理员。",
                           "You will become the administrator of this self-hosted workspace.",
                         )
                       : t(
-                          "连接本机或团队私有 Rossy 服务，保留你习惯的个人 AI。",
-                          "Connect to local or team Rossy server while keeping your personal AI.",
+                          "欢迎回来，继续团队协作。",
+                          "Welcome back to your team workspace.",
                         )}
             </p>
           </div>
@@ -1330,17 +1347,12 @@ export function AuthScreen({
               e.preventDefault();
               void handleLogin();
             }}
-            className="rossy-fade-up space-y-3.5 text-caption"
+            className="rossy-fade-up space-y-3 text-caption"
           >
-            {renderServerField()}
-
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="rossy-login-email" className="font-medium text-ink">
-                  {t("成员邮箱", "Member Email")}
-                </label>
-                <span className="font-mono text-caption text-ink-3">MEMBER ID</span>
-              </div>
+              <label htmlFor="rossy-login-email" className="block font-medium text-ink">
+                {t("邮箱", "Email")}
+              </label>
               <div className="group relative flex items-center">
                 <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
                 <input
@@ -1351,7 +1363,7 @@ export function AuthScreen({
                   autoFocus={mode === "fullscreen"}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@yourteam.com"
+                  placeholder={t("输入邮箱", "Enter email")}
                   className={hairlineIconInputCls}
                 />
               </div>
@@ -1360,21 +1372,19 @@ export function AuthScreen({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="rossy-login-password" className="font-medium text-ink">
-                  {t("访问口令", "Password")}
+                  {t("密码", "Password")}
                 </label>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    data-testid="auth-forgot-password"
-                    onClick={() => {
-                      setResetEmail(email.trim());
-                      switchTab("reset");
-                    }}
-                    className="text-caption text-ink-2 transition-colors hover:text-ink"
-                  >
-                    {t("忘记密码？", "Forgot?")}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  data-testid="auth-forgot-password"
+                  onClick={() => {
+                    setResetEmail(email.trim());
+                    switchTab("reset");
+                  }}
+                  className="text-caption text-ink-2 transition-colors hover:text-ink"
+                >
+                  {t("忘记密码？", "Forgot password?")}
+                </button>
               </div>
               <div className="group relative flex items-center">
                 <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1385,7 +1395,7 @@ export function AuthScreen({
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={t("输入登录密码", "Enter your password")}
+                  placeholder={t("输入密码", "Enter password")}
                   className={hairlinePwdInputCls}
                 />
                 <button
@@ -1402,13 +1412,13 @@ export function AuthScreen({
 
             <div className="pt-1">
               {renderPrimaryCta(
-                t("进入工作台", "Enter Workspace"),
-                t("正在进入工作台…", "Signing in…"),
+                t("登录", "Sign In"),
+                t("登录中…", "Signing in…"),
                 busy || !status,
               )}
             </div>
 
-            {renderGithubSsoSection("GitHub 账号登录", "Continue with GitHub")}
+            {renderGithubSsoSection("使用 GitHub 登录", "Continue with GitHub")}
 
             {/* Cloud signup mode: keep dedicated Join via Invite accessible right below login */}
             {status?.publicSignupEnabled && (
@@ -1420,7 +1430,7 @@ export function AuthScreen({
               >
                 <span className="inline-flex items-center gap-2">
                   <Ticket className="h-3.5 w-3.5 text-accent" />
-                  <span>{t("收到队友邀请码？凭邀请码加入团队空间", "Have an invite code? Join a team workspace")}</span>
+                  <span>{t("收到邀请码？加入已有团队", "Have an invite code? Join team")}</span>
                 </span>
                 <span className="font-mono text-ink-3">→</span>
               </button>
@@ -1430,10 +1440,10 @@ export function AuthScreen({
             {status?.authMode === "demo" &&
               status.demoAccounts &&
               status.demoAccounts.length > 0 && (
-                <div className="border-t border-rule pt-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="border-t border-rule pt-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="text-caption font-medium text-ink-2">
-                      {t("体验账号 · 一键进入", "Demo accounts · 1-click sign in")}
+                      {t("体验账号 · 一键登录", "Demo accounts · 1-click sign in")}
                     </span>
                     <span className="font-mono text-caption text-ink-3">
                       {status.demoAccounts[0]?.defaultPassword}
@@ -1489,12 +1499,9 @@ export function AuthScreen({
             />
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="rossy-reg-email" className="font-medium text-ink">
-                  {t("工作邮箱", "Work Email")}
-                </label>
-                <span className="font-mono text-caption text-ink-3">NEW WORKSPACE</span>
-              </div>
+              <label htmlFor="rossy-reg-email" className="block font-medium text-ink">
+                {t("邮箱", "Email")}
+              </label>
               <div className="group relative flex items-center">
                 <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
                 <input
@@ -1505,7 +1512,7 @@ export function AuthScreen({
                   autoFocus={mode === "fullscreen"}
                   value={regEmail}
                   onChange={(e) => setRegEmail(e.target.value)}
-                  placeholder="you@yourteam.com"
+                  placeholder={t("输入邮箱", "Enter email")}
                   data-testid="reg-email"
                   className={hairlineIconInputCls}
                 />
@@ -1525,7 +1532,7 @@ export function AuthScreen({
             {status.emailVerificationRequired && (
               <div className="space-y-1.5">
                 <label htmlFor="rossy-reg-code" className="block font-medium text-ink">
-                  {t("邮箱验证码", "Email Verification Code")}
+                  {t("邮箱验证码", "Verification Code")}
                 </label>
                 <div className="flex items-center gap-2">
                   <div className="group relative flex flex-1 items-center">
@@ -1539,7 +1546,7 @@ export function AuthScreen({
                       required
                       value={regCode}
                       onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                      placeholder={t("6 位数字验证码", "6-digit code")}
+                      placeholder={t("输入 6 位验证码", "6-digit code")}
                       data-testid="reg-verification-code"
                       className={`${hairlineIconInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                     />
@@ -1564,7 +1571,7 @@ export function AuthScreen({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="rossy-reg-password" className="font-medium text-ink">
-                  {t("设置访问口令", "Password")}
+                  {t("密码", "Password")}
                 </label>
                 <span
                   className={`inline-flex items-center gap-1 text-caption transition-colors ${
@@ -1587,7 +1594,7 @@ export function AuthScreen({
                   minLength={6}
                   value={regPassword}
                   onChange={(e) => setRegPassword(e.target.value)}
-                  placeholder={t("输入至少 6 位密码", "At least 6 characters")}
+                  placeholder={t("至少 6 位密码", "At least 6 characters")}
                   data-testid="reg-password"
                   className={hairlinePwdInputCls}
                 />
@@ -1605,14 +1612,14 @@ export function AuthScreen({
 
             <div className="pt-1">
               {renderPrimaryCta(
-                t("免费创建独立空间", "Create Free Workspace"),
-                t("正在创建专属空间…", "Creating workspace…"),
+                t("注册", "Sign Up"),
+                t("注册中…", "Creating account…"),
                 busy || !status,
                 "auth-register-submit",
               )}
             </div>
 
-            {renderGithubSsoSection("使用 GitHub 一键注册", "Sign up with GitHub")}
+            {renderGithubSsoSection("使用 GitHub 注册", "Sign up with GitHub")}
 
             <button
               type="button"
@@ -1622,7 +1629,7 @@ export function AuthScreen({
             >
               <span className="inline-flex items-center gap-2">
                 <Ticket className="h-3.5 w-3.5 text-accent" />
-                <span>{t("已有团队邀请码？直接加入团队空间", "Have an invite code? Join existing team")}</span>
+                <span>{t("收到邀请码？加入已有团队", "Have an invite code? Join team")}</span>
               </span>
               <span className="font-mono text-ink-3">→</span>
             </button>
@@ -1640,10 +1647,8 @@ export function AuthScreen({
               }
               void handleJoin();
             }}
-            className="rossy-fade-up space-y-3.5 text-caption"
+            className="rossy-fade-up space-y-3 text-caption"
           >
-            {renderServerField()}
-
             {isInviteVerified && invitePreview ? (
               <div
                 data-testid="invite-pass-card"
@@ -1693,12 +1698,9 @@ export function AuthScreen({
               </div>
             ) : (
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="rossy-invite-input" className="font-medium text-ink">
-                    {t("团队邀请码或链接", "Team Invite Code or Link")}
-                  </label>
-                  <span className="font-mono text-caption text-ink-3">INVITE CODE</span>
-                </div>
+                <label htmlFor="rossy-invite-input" className="block font-medium text-ink">
+                  {t("邀请码", "Invite Code")}
+                </label>
                 <div className="group relative flex items-center">
                   <Ticket className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
                   <input
@@ -1707,7 +1709,7 @@ export function AuthScreen({
                     autoFocus={mode === "fullscreen"}
                     value={inviteRaw}
                     onChange={(e) => handleInviteChange(e.target.value)}
-                    placeholder={t("粘贴 INV-XXXX 或 rossy://join 链接", "Paste INV-XXXX or invite link")}
+                    placeholder={t("粘贴邀请码或邀请链接", "Paste invite code or link")}
                     data-testid="invite-code-input"
                     className={`${hairlineIconInputCls} pr-9 font-mono`}
                   />
@@ -1766,8 +1768,8 @@ export function AuthScreen({
                 {!showJoinProfileStep && (
                   <div className="pt-1">
                     {renderPrimaryCta(
-                      t("核验邀请码并继续", "Verify Invite & Continue"),
-                      t("正在核验邀请码…", "Verifying invite…"),
+                      t("下一步", "Continue"),
+                      t("核验中…", "Verifying…"),
                       inviteChecking || !inviteRaw.trim() || !status || Boolean(inviteServerPrompt),
                     )}
                   </div>
@@ -1797,7 +1799,7 @@ export function AuthScreen({
 
                 <div className="space-y-1.5">
                   <label htmlFor="rossy-join-email" className="block font-medium text-ink">
-                    {t("工作邮箱", "Work Email")}
+                    {t("邮箱", "Email")}
                   </label>
                   <div className="group relative flex items-center">
                     <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
@@ -1808,7 +1810,7 @@ export function AuthScreen({
                       required
                       value={joinEmail}
                       onChange={(e) => setJoinEmail(e.target.value)}
-                      placeholder="you@yourteam.com"
+                      placeholder={t("输入邮箱", "Enter email")}
                       className={hairlineIconInputCls}
                     />
                   </div>
@@ -1817,7 +1819,7 @@ export function AuthScreen({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="rossy-join-password" className="font-medium text-ink">
-                      {t("设置登录密码", "Set Password")}
+                      {t("密码", "Password")}
                     </label>
                     <span
                       className={`inline-flex items-center gap-1 text-caption transition-colors ${
@@ -1840,7 +1842,7 @@ export function AuthScreen({
                       minLength={6}
                       value={joinPassword}
                       onChange={(e) => setJoinPassword(e.target.value)}
-                      placeholder={t("输入至少 6 位密码", "At least 6 characters")}
+                      placeholder={t("至少 6 位密码", "At least 6 characters")}
                       className={hairlinePwdInputCls}
                     />
                     <button
@@ -1913,15 +1915,15 @@ export function AuthScreen({
                   {renderPrimaryCta(
                     invitePreview?.workspaceName
                       ? t(`加入 ${invitePreview.workspaceName}`, `Join ${invitePreview.workspaceName}`)
-                      : t("加入空间并配置 AI", "Join Workspace & Connect AI"),
-                    t("正在加入团队…", "Joining team…"),
+                      : t("加入团队", "Join Team"),
+                    t("加入中…", "Joining…"),
                     busy || !status,
                   )}
                 </div>
 
                 {renderGithubSsoSection(
-                  "使用 GitHub 一键加入团队",
-                  "Join workspace with GitHub",
+                  "使用 GitHub 加入团队",
+                  "Join with GitHub",
                   parseInviteInput(inviteRaw).inviteCode || undefined,
                 )}
               </div>
@@ -1936,10 +1938,8 @@ export function AuthScreen({
               e.preventDefault();
               void handleBootstrap();
             }}
-            className="rossy-fade-up space-y-3 text-caption"
+            className="rossy-fade-up space-y-2.5 text-caption"
           >
-            {renderServerField()}
-
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="block font-medium text-ink">{t("工作空间名称", "Workspace")}</label>
@@ -2034,8 +2034,8 @@ export function AuthScreen({
 
             <div className="pt-1">
               {renderPrimaryCta(
-                t("创建工作空间", "Initialize Workspace"),
-                t("正在创建…", "Creating…"),
+                t("创建空间", "Create Workspace"),
+                t("创建中…", "Creating…"),
                 busy,
               )}
             </div>
@@ -2179,8 +2179,8 @@ export function AuthScreen({
 
                 <div className="pt-1">
                   {renderPrimaryCta(
-                    t("确认重置密码", "Reset Password"),
-                    t("正在重置密码…", "Resetting password…"),
+                    t("确认重置", "Reset Password"),
+                    t("重置中…", "Resetting…"),
                     busy,
                     "reset-submit",
                   )}
@@ -2191,19 +2191,42 @@ export function AuthScreen({
         )}
       </div>
 
-      {/* Archival Privacy Footer inside Auth Sheet */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-sunken/45 px-7 py-3 text-caption text-ink-2">
+      {/* Expandable self-hosted server switcher panel (hidden by default when reachable) */}
+      {renderServerPanel()}
+
+      {/* Archival Privacy & Quiet Server Switcher Footer inside Auth Sheet */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-sunken/45 px-6 py-2.5 text-caption text-ink-2 xl:px-7">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <Check className="h-3.5 w-3.5 shrink-0 text-done" />
-            <span>{t("个人草稿 403 隔离", "403 draft isolation")}</span>
+            <span>{t("草稿 403 隔离", "403 isolation")}</span>
           </span>
           <span className="inline-flex items-center gap-1">
             <Check className="h-3.5 w-3.5 shrink-0 text-done" />
-            <span>{t("本地 SQLite 存储", "Local SQLite storage")}</span>
+            <span>{t("本地 SQLite", "Local SQLite")}</span>
           </span>
         </div>
-        <span className="font-mono text-caption text-ink-3">MIT · v0.1</span>
+        <button
+          type="button"
+          data-testid="toggle-server-config-btn"
+          onClick={() => {
+            setShowServerEditor((prev) => {
+              const next = !prev;
+              if (next) {
+                setTimeout(() => {
+                  serverInputRef.current?.focus();
+                  serverInputRef.current?.select();
+                }, 0);
+              }
+              return next;
+            });
+          }}
+          className="text-caption text-ink-3 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
+        >
+          {isTauriRuntime()
+            ? t(`当前服务：${formatHostLabel(serverUrl)} · 切换`, `Server: ${formatHostLabel(serverUrl)} · Switch`)
+            : t("切换自托管服务器", "Switch server")}
+        </button>
       </div>
     </div>
   );
@@ -2212,7 +2235,7 @@ export function AuthScreen({
   if (mode === "modal") {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4">
-        <div className="relative max-h-[90vh] w-full max-w-[464px] overflow-y-auto rounded-modal shadow-modal">
+        <div className="relative max-h-[90vh] w-full max-w-[448px] overflow-y-auto rounded-modal shadow-modal">
           {onClose && (
             <button
               type="button"
@@ -2229,7 +2252,7 @@ export function AuthScreen({
     );
   }
 
-  // Fullscreen Approved V2-Final Home & AuthScreen
+  // Fullscreen Approved V2-Final Home & AuthScreen (zero vertical scroll on laptop 1280x720 / 1440x750)
   return (
     <div
       className="relative flex h-screen w-screen flex-col overflow-y-auto overflow-x-hidden bg-paper text-ink"
@@ -2239,46 +2262,32 @@ export function AuthScreen({
         backgroundPosition: "-1px 0",
       }}
     >
-      {/* TOP 52px FULL-WIDTH ARCHITECTURAL MASTHEAD BAR (ZERO redundant Rossy logo/text) */}
-      <header className="relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-rule bg-paper/90 px-5 sm:px-8 xl:px-10 min-[1380px]:px-14">
+      {/* TOP 44px FULL-WIDTH ARCHITECTURAL MASTHEAD BAR (zero healthy server badge) */}
+      <header className="relative z-20 flex h-11 shrink-0 items-center justify-between gap-4 border-b border-rule bg-paper/90 px-5 sm:px-8 xl:px-10 min-[1380px]:px-14">
         <div className="inline-flex min-w-0 items-center gap-2 font-mono text-caption tracking-wider text-ink-3">
           <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-sm bg-accent" />
           <span className="truncate">MULTI-HUMAN × HETEROGENEOUS AGENTS</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-3 text-caption text-ink-2">
-          {/* Live Server Status Pill */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowServerEditor(true);
-              serverInputRef.current?.focus();
-              serverInputRef.current?.select();
-            }}
-            title={t("点击编辑服务器地址", "Click to edit server URL")}
-            className="hidden h-7 items-center gap-1.5 rounded-tag border border-rule bg-surface px-2.5 text-caption transition-colors hover:border-rule-strong sm:inline-flex"
-          >
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                checking ? "bg-ink-3" : status ? "bg-done" : "bg-collide"
-              }`}
-            />
-            <span className="font-mono text-ink">{formatHostLabel(serverUrl)}</span>
-            <span className="text-rule-strong">·</span>
-            <span
-              className={`font-medium ${
-                checking ? "text-ink-3" : status ? "text-done" : "text-collide"
-              }`}
+          {/* Show subtle inline reconnect pill ONLY when server is genuinely unreachable */}
+          {!checking && !status && Boolean(serverError) && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowServerEditor(true);
+                setTimeout(() => {
+                  serverInputRef.current?.focus();
+                  serverInputRef.current?.select();
+                }, 0);
+              }}
+              className="inline-flex h-7 items-center gap-1.5 rounded-tag border border-collide/40 bg-collide-soft px-2.5 text-caption font-medium text-collide transition-colors hover:border-collide"
             >
-              {checking
-                ? t("连接中…", "Probing…")
-                : status
-                  ? isLocalServerUrl(serverUrl)
-                    ? t("本地服务就绪", "Local ready")
-                    : t("服务就绪", "Ready")
-                  : t("未连接", "Offline")}
-            </span>
-          </button>
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-collide" />
+              <span className="font-mono">{formatHostLabel(serverUrl)}</span>
+              <span>· {t("无法连接", "Unreachable")}</span>
+            </button>
+          )}
 
           {!isTauriRuntime() && (
             <a
@@ -2328,8 +2337,8 @@ export function AuthScreen({
         </div>
       </header>
 
-      {/* MAIN 58% / 42% STRUCTURAL SPLIT */}
-      <div className="relative grid flex-1 lg:grid-cols-[minmax(0,58fr)_minmax(440px,42fr)]">
+      {/* MAIN 58% / 42% STRUCTURAL SPLIT (fills remaining calc(100vh - 44px) cleanly) */}
+      <div className="relative grid min-h-0 flex-1 lg:grid-cols-[minmax(0,58fr)_minmax(420px,42fr)]">
         {/* Subtle Architectural Seam Crosshair at Header/Column Intersection */}
         <span
           aria-hidden
@@ -2340,150 +2349,172 @@ export function AuthScreen({
         </span>
 
         {/* LEFT 58%: OPEN-LINEN WATERCOLOR ROSSY + BORDERLESS LIVE 3-NODE DAG */}
-        <section className="relative hidden flex-col border-r border-rule px-8 pb-6 pt-5 lg:flex xl:px-10 min-[1380px]:px-14">
-          {/* Hand-painted translucent watercolor Rossy (Light) / Vibrant carbon ribbon (Dark) */}
-          <div className="flex items-start">
-            {resolvedTheme === "dark" ? (
-              <img
-                src="/rossy-wordmark-dark.png"
-                alt="Rossy"
-                className="rossy-wordmark-dark mix-blend-lighten -ml-5 h-auto w-[370px] max-w-full xl:w-[420px]"
-              />
-            ) : (
-              <img
-                src="/rossy-wordmark-watercolor.png"
-                alt="Rossy"
-                className="rossy-wordmark-watercolor -ml-4 h-auto w-[360px] max-w-full xl:w-[416px]"
-              />
-            )}
-          </div>
-
-          <h1 className="mt-0.5 text-[28px] font-medium leading-[1.24] tracking-[-0.025em] text-ink xl:text-[32px]">
-            {t("各自趁手的 AI，同一张实时协作图", "Bring your own AI. One live team graph.")}
-          </h1>
-
-          <p className="mt-2 max-w-[528px] text-body leading-relaxed text-ink-2">
-            {t(
-              "每个人继续用自己最顺手的个人 Agent。Rossy 把分散的文档、代码分支与验收流程连成一张活图，并在关键交接处留出清晰的人类确认边界。",
-              "Keep the personal Agent you already love. Rossy connects scattered docs, code branches, and delivery sign-offs into one live graph with explicit human consent gates.",
-            )}
-          </p>
-
-          {/* 100% Borderless Open-Linen 3-Node Live DAG */}
-          <HeroOpenLinenDag t={t} />
-
-          {/* Bottom 3-Column Hairline Value Grid */}
-          <div className="mt-auto grid grid-cols-3 border-t border-rule pt-5">
-            <div className="flex flex-col gap-1 border-r border-rule/75 pr-5">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-caption font-medium text-accent">01</span>
-                <span className="text-body font-semibold text-ink">
-                  {t("零越权直读", "Consent-First Read")}
-                </span>
-              </div>
-              <p className="text-caption leading-relaxed text-ink-2">
-                {t(
-                  "未经本人点头，Agent 严禁读取文档正文；批准后自动注入并回写已读回执。",
-                  "Agents stay blocked until you approve; once granted, hooks inject context and stamp read receipts.",
-                )}
-              </p>
+        <section
+          className="relative hidden min-h-0 flex-col border-r border-rule px-8 lg:flex xl:px-10 min-[1380px]:px-14"
+          style={{
+            paddingTop: "clamp(10px, 2vh, 28px)",
+            paddingBottom: "clamp(10px, 2vh, 24px)",
+          }}
+        >
+          <div className="mx-auto flex h-full w-full max-w-[740px] flex-col">
+            {/* Hand-painted translucent watercolor Rossy (Light) / Vibrant carbon ribbon (Dark) */}
+            <div className="flex shrink-0 items-start">
+              {resolvedTheme === "dark" ? (
+                <img
+                  src="/rossy-wordmark-dark.png"
+                  alt="Rossy"
+                  style={{ height: "clamp(92px, 16vh, 178px)", width: "auto" }}
+                  className="rossy-wordmark-dark mix-blend-lighten -ml-2 max-w-full"
+                />
+              ) : (
+                <img
+                  src="/rossy-wordmark-watercolor.png"
+                  alt="Rossy"
+                  style={{ height: "clamp(88px, 16vh, 172px)", width: "auto" }}
+                  className="rossy-wordmark-watercolor -ml-2 max-w-full"
+                />
+              )}
             </div>
 
-            <div className="flex flex-col gap-1 border-r border-rule/75 px-5">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-caption font-medium text-done">02</span>
-                <span className="text-body font-semibold text-ink">
-                  {t("双轨客观同步", "Objective Dual-Track")}
-                </span>
+            <h1
+              className="mt-1 shrink-0 font-medium tracking-[-0.025em] text-ink"
+              style={{ fontSize: "clamp(22px, 3.1vh, 32px)", lineHeight: 1.22 }}
+            >
+              {t("各自趁手的 AI，同一张实时协作图", "Bring your own AI. One live team graph.")}
+            </h1>
+
+            <p className="mt-1.5 max-w-[540px] shrink-0 text-body leading-[1.52] text-ink-2">
+              {t(
+                "每个人继续用自己最顺手的个人 Agent。Rossy 把分散的文档、代码分支与验收流程连成一张活图，并在关键交接处留出清晰的人类确认边界。",
+                "Keep the personal Agent you already love. Rossy connects scattered docs, code branches, and delivery sign-offs into one live graph with explicit human consent gates.",
+              )}
+            </p>
+
+            {/* 100% Borderless Open-Linen 3-Node Live DAG */}
+            <HeroOpenLinenDag t={t} />
+
+            {/* Bottom 3-Column Hairline Value Grid */}
+            <div
+              className="mt-auto grid shrink-0 grid-cols-3 border-t border-rule"
+              style={{ paddingTop: "clamp(10px, 1.8vh, 20px)" }}
+            >
+              <div className="flex flex-col gap-0.5 border-r border-rule/75 pr-4 xl:pr-5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="font-mono text-caption font-medium text-accent">01</span>
+                  <span className="text-body font-semibold text-ink">
+                    {t("零越权直读", "Consent-First Read")}
+                  </span>
+                </div>
+                <p className="text-caption leading-[1.48] text-ink-2">
+                  {t(
+                    "未经本人点头，Agent 严禁读取文档正文；批准后自动注入并回写已读回执。",
+                    "Agents stay blocked until you approve; once granted, hooks inject context and stamp read receipts.",
+                  )}
+                </p>
               </div>
-              <p className="text-caption leading-relaxed text-ink-2">
-                {t(
-                  "研发分支、PR 校验与产品验收同图流转，节点状态由事实客观推断。",
-                  "Engineering branches, PR checks, and non-dev sign-offs live on one graph with inferred state.",
-                )}
-              </p>
+
+              <div className="flex flex-col gap-0.5 border-r border-rule/75 px-4 xl:px-5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="font-mono text-caption font-medium text-done">02</span>
+                  <span className="text-body font-semibold text-ink">
+                    {t("双轨客观同步", "Objective Dual-Track")}
+                  </span>
+                </div>
+                <p className="text-caption leading-[1.48] text-ink-2">
+                  {t(
+                    "研发分支、PR 校验与产品验收同图流转，节点状态由事实客观推断。",
+                    "Engineering branches, PR checks, and non-dev sign-offs live on one graph with inferred state.",
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-0.5 pl-4 xl:pl-5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="font-mono text-caption font-medium text-ink-3">03</span>
+                  <span className="text-body font-semibold text-ink">
+                    {t("开源本地自托管", "Open & Self-Hostable")}
+                  </span>
+                </div>
+                <p className="text-caption leading-[1.48] text-ink-2">
+                  {t(
+                    "零外部运行时依赖，协作图与团队记忆留存本机 SQLite，支持一键私有部署。",
+                    "Zero external runtime deps. Your graph and Team Lore stay in local SQLite or private Docker.",
+                  )}
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-col gap-1 pl-5">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-caption font-medium text-ink-3">03</span>
-                <span className="text-body font-semibold text-ink">
-                  {t("开源本地自托管", "Open & Self-Hostable")}
+            {/* Quiet Monochrome WORKS WITH Ecosystem Bar */}
+            <div
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-rule/70"
+              style={{
+                marginTop: "clamp(8px, 1.4vh, 16px)",
+                paddingTop: "clamp(8px, 1.2vh, 12px)",
+              }}
+            >
+              <span className="shrink-0 font-mono text-caption tracking-wider text-ink-3">
+                WORKS WITH
+              </span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <AntigravityIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>Antigravity</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <CodexIcon className="h-3 w-3 shrink-0 opacity-75 grayscale" />
+                  <span>Codex</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <ClaudeIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>Claude</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>WorkBuddy</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <FeishuIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>{t("飞书", "Feishu")}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <DingTalkIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>{t("钉钉", "DingTalk")}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <WeComIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>{t("企微", "WeCom")}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <GitHubIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                  <span>GitHub</span>
                 </span>
               </div>
-              <p className="text-caption leading-relaxed text-ink-2">
-                {t(
-                  "零外部运行时依赖，协作图与团队记忆留存本机 SQLite，支持一键私有部署。",
-                  "Zero external runtime deps. Your graph and Team Lore stay in local SQLite or private Docker.",
-                )}
-              </p>
-            </div>
-          </div>
-
-          {/* Quiet Monochrome WORKS WITH Ecosystem Bar */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-rule/70 pt-3">
-            <span className="shrink-0 font-mono text-caption tracking-wider text-ink-3">
-              WORKS WITH
-            </span>
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-caption text-ink-2">
-              <span className="inline-flex items-center gap-1.5">
-                <AntigravityIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>Antigravity</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <CodexIcon className="h-3 w-3 shrink-0 opacity-75 grayscale" />
-                <span>Codex</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <ClaudeIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>Claude</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>WorkBuddy</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <FeishuIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>{t("飞书", "Feishu")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <DingTalkIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>{t("钉钉", "DingTalk")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <WeComIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>{t("企微", "WeCom")}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <GitHubIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
-                <span>GitHub</span>
-              </span>
             </div>
           </div>
         </section>
 
         {/* RIGHT 42%: CRISP ARCHIVAL PAPER AUTH SHEET */}
-        <main className="flex flex-col items-center justify-center px-5 py-8 sm:px-10 xl:px-12">
+        <main className="flex min-h-0 flex-col items-center justify-center px-5 py-4 sm:px-8 xl:px-12">
           {/* Compact mobile/narrow-screen watercolor Rossy wordmark */}
-          <div className="mb-4 flex w-full max-w-[448px] items-center justify-start lg:hidden">
+          <div className="mb-3 flex w-full max-w-[432px] items-center justify-start lg:hidden">
             {resolvedTheme === "dark" ? (
               <img
                 src="/rossy-wordmark-dark.png"
                 alt="Rossy"
-                className="rossy-wordmark-dark mix-blend-lighten -ml-2 h-auto w-[210px]"
+                className="rossy-wordmark-dark mix-blend-lighten -ml-2 h-[84px] w-auto"
               />
             ) : (
               <img
                 src="/rossy-wordmark-watercolor.png"
                 alt="Rossy"
-                className="rossy-wordmark-watercolor -ml-2 h-auto w-[200px]"
+                className="rossy-wordmark-watercolor -ml-2 h-[80px] w-auto"
               />
             )}
           </div>
 
-          <div className="w-full max-w-[448px]">{authSheetCard}</div>
+          <div className="w-full max-w-[432px]">{authSheetCard}</div>
 
-          <p className="mt-4 max-w-[448px] text-center text-caption text-ink-3">
+          <p className="mt-3 max-w-[432px] text-center text-caption text-ink-3">
             {t(
               "登录后可在 3 分钟内通过单人演练体验完整跨 Agent 直读交接闭环",
               "Try the full cross-Agent zero-copy handoff drill solo in 3 minutes after signing in",
