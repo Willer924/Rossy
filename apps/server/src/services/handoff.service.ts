@@ -1402,7 +1402,10 @@ export class HandoffService {
 
     const refreshedProj = this.store.getProject(projectId) ?? project;
     const currentMemberIds = refreshedProj.memberIds ?? [];
-    if (!currentMemberIds.includes(demoMemberId)) {
+    // Only append demoMemberId when the project already uses an explicit member allowlist.
+    // Leaving an empty `memberIds: []` untouched preserves workspace-wide visibility so other
+    // teammates are never silently locked out (403) during or after running the solo drill.
+    if (currentMemberIds.length > 0 && !currentMemberIds.includes(demoMemberId)) {
       this.store.upsertProject({
         ...refreshedProj,
         memberIds: Array.from(new Set([...currentMemberIds, auth.memberId, demoMemberId])),

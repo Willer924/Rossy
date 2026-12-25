@@ -637,3 +637,143 @@ test("Project archive, unarchive, and hard delete clean simulated teammate data 
     await srv.close();
   }
 });
+
+test("simulate-handoff preserves workspace-open visibility (memberIds: []) and explicit allowlists for all teammates", async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Alice registers workspace (initial project is workspace-open: memberIds = [])
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName: "Alice",
+        email: "alice-sim@example.com",
+        password: "password1234",
+        workspaceName: "多人演练空间",
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const aliceReg = (await regRes.json()) as {
+      sessionToken: string;
+      user: { member: { id: string } };
+      project: { id: string };
+    };
+    const aliceHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${aliceReg.sessionToken}`,
+    };
+
+    // Invite Bob & Carol
+    const invRes = await fetch(`${srv.baseUrl}/api/v1/workspace/invites`, {
+      method: "POST",
+      headers: aliceHeaders,
+      body: JSON.stringify({ role: "member", maxUses: 5, expiresInHours: 24 }),
+    });
+    assert.equal(invRes.status, 201);
+    const invCode = ((await invRes.json()) as { invite: { code: string } }).invite.code;
+
+    const bobJoin = (await (
+      await fetch(`${srv.baseUrl}/api/v1/auth/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inviteCode: invCode,
+          displayName: "Bob",
+          email: "bob-sim@example.com",
+          password: "password1234",
+        }),
+      })
+    ).json()) as { sessionToken: string; user: { member: { id: string } } };
+    const carolJoin = (await (
+      await fetch(`${srv.baseUrl}/api/v1/auth/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inviteCode: invCode,
+          displayName: "Carol",
+          email: "carol-sim@example.com",
+          password: "password1234",
+        }),
+      })
+    ).json()) as { sessionToken: string; user: { member: { id: string } } };
+
+    const bobHeaders = { Authorization: `Bearer ${bobJoin.sessionToken}` };
+    const carolHeaders = { Authorization: `Bearer ${carolJoin.sessionToken}` };
+
+    // 2. Workspace-open project (memberIds: []): Alice runs & clears simulate-handoff -> Bob & Carol NEVER get 403!
+    const openProjId = aliceReg.project.id;
+    const simOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/simulate-handoff`, {
+      method: "POST",
+      headers: aliceHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.equal(simOpen.status, 201);
+
+    const bobDuringOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/snapshot`, {
+      headers: bobHeaders,
+    });
+    assert.equal(bobDuringOpen.status, 200);
+    const carolDuringOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/snapshot`, {
+      headers: carolHeaders,
+    });
+    assert.equal(carolDuringOpen.status, 200);
+
+    const clearOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/simulate-handoff`, {
+      method: "DELETE",
+      headers: aliceHeaders,
+    });
+    assert.equal(clearOpen.status, 200);
+
+    const bobAfterOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/snapshot`, {
+      headers: bobHeaders,
+    });
+    assert.equal(bobAfterOpen.status, 200);
+    const carolAfterOpen = await fetch(`${srv.baseUrl}/api/v1/projects/${openProjId}/snapshot`, {
+      headers: carolHeaders,
+    });
+    assert.equal(carolAfterOpen.status, 200);
+
+    // 3. Explicit allowlist project (memberIds: [alice, bob]): Bob keeps access, Carol stays 403, demoMember cleaned on clear
+    const privProjRes = await fetch(`${srv.baseUrl}/api/v1/projects`, {
+      method: "POST",
+      headers: aliceHeaders,
+      body: JSON.stringify({
+        name: "白名单专属项目",
+        memberIds: [aliceReg.user.member.id, bobJoin.user.member.id],
+      }),
+    });
+    assert.equal(privProjRes.status, 201);
+    const privProjId = ((await privProjRes.json()) as { project: { id: string } }).project.id;
+
+    const simPriv = await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/simulate-handoff`, {
+      method: "POST",
+      headers: aliceHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.equal(simPriv.status, 201);
+    assert.equal(
+      (await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/snapshot`, { headers: bobHeaders })).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/snapshot`, { headers: carolHeaders })).status,
+      403,
+    );
+
+    const clearPriv = await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/simulate-handoff`, {
+      method: "DELETE",
+      headers: aliceHeaders,
+    });
+    assert.equal(clearPriv.status, 200);
+    assert.equal(
+      (await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/snapshot`, { headers: bobHeaders })).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${srv.baseUrl}/api/v1/projects/${privProjId}/snapshot`, { headers: carolHeaders })).status,
+      403,
+    );
+  } finally {
+    await srv.close();
+  }
+});
