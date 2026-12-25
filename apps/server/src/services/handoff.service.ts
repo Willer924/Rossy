@@ -183,6 +183,11 @@ export class HandoffService {
     handoffToMemberIds?: string[];
     uploadedByMemberId: string;
     uploadedByAgentId?: string;
+    providerOverride?: ArtifactProvider;
+    sourceUrl?: string;
+    externalDocToken?: string;
+    externalRevision?: string;
+    lastSyncedAt?: string;
   }): { node: StoredWorkNode; artifact: ArtifactRef } {
     const node = this.store.getNode(input.nodeId);
     if (!node) throw this.host.access.httpError(`Node not found: ${input.nodeId}`, 404);
@@ -342,14 +347,15 @@ export class HandoffService {
     const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, safeFileName);
     const { nextRefs, nextVersion } = resolveVersionAndSupersede(node.artifactRefs, logicalKey);
 
+    const effectiveProvider: ArtifactProvider = input.providerOverride ?? "local";
     const artifact: ArtifactRef = {
       id: artifactId,
-      kind: this.inferArtifactKindFromExt(ext, "local"),
+      kind: this.inferArtifactKindFromExt(ext, effectiveProvider),
       title,
       uri: `/api/v1/artifacts/${artifactId}/content`,
       mimeType: canonicalMime,
       sizeBytes: buffer.length,
-      provider: "local",
+      provider: effectiveProvider,
       role,
       status: "delivered",
       logicalKey,
@@ -359,6 +365,10 @@ export class HandoffService {
       ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
       uploadedByMemberId: input.uploadedByMemberId,
       ...(input.uploadedByAgentId ? { uploadedByAgentId: input.uploadedByAgentId } : {}),
+      ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
+      ...(input.externalDocToken ? { externalDocToken: input.externalDocToken } : {}),
+      ...(input.externalRevision ? { externalRevision: input.externalRevision } : {}),
+      ...(input.lastSyncedAt ? { lastSyncedAt: input.lastSyncedAt } : {}),
       ...(previewText !== undefined ? { previewText } : {}),
       updatedAt: now,
     };

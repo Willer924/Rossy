@@ -9,6 +9,8 @@ import {
   evaluateAgentAccess,
   isWorkspaceAdmin,
   requiredScopeForRestRoute,
+  type AcceptanceBriefPrRef,
+  type AcceptanceCheckItemStatus,
   type AgentExecutionMode,
   type AgentExecutionStatus,
   type AgentIdentity,
@@ -25,9 +27,11 @@ import {
   type CoordinatorScenario,
   type GitHubPrInfo,
   type GroupColor,
+  type ImChannelPlatform,
   type InferredNodeStatus,
   type McpAuditStatus,
   type Member,
+  type NegotiationActionKind,
   type NodeGroupVisibility,
   type OwnershipVerdict,
   type PresenceActivityMode,
@@ -37,10 +41,12 @@ import {
   type ProjectTrack,
   type ProposedDownstreamRequest,
   type RiskFlag,
+  type StructuredContractSpec,
   type WorkspaceRole,
   type WorktreeSnapshot,
 } from "../../../packages/protocol/src/index.ts";
 import { SlidingWindowRateLimiter } from "./auth.ts";
+import { parseFeishuDocUrl } from "./channels/index.ts";
 import { normalizeLocale } from "./email.ts";
 import { resolveSafeReturnOrigin } from "./githubOAuth.ts";
 import type { AgentAuthContext, RossyService } from "./service.ts";
@@ -570,6 +576,10 @@ export function createRossyHttpServer(
   const emailCodeRateLimiter = new SlidingWindowRateLimiter({
     maxAttempts: options.disableRateLimit ? 10000 : 8,
     windowMs: 60 * 60 * 1000,
+  });
+  const imCallbackRateLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: options.disableRateLimit ? 10000 : 120,
+    windowMs: 60 * 1000,
   });
 
   return createServer(async (req, res) => {
@@ -1850,6 +1860,199 @@ export function createRossyHttpServer(
         }
       }
 
+      // ---- Bidirectional Enterprise IM App Integrations (Feishu / DingTalk / WeCom) ----
+      const imCallbackMatch =
+        /^\/api\/v1\/integrations\/im\/(feishu|dingtalk|wecom)\/([^/]+)\/callback$/.exec(path);
+      if ((method === "GET" || method === "POST") && imCallbackMatch) {
+        const platform = imCallbackMatch[1]! as ImChannelPlatform;
+        const integrationId = decodeURIComponent(imCallbackMatch[2]!);
+        imCallbackRateLimiter.checkAndRecord(`im-callback:${remoteIp}:${integrationId}`);
+        const rawBody = method === "POST" ? await readRawBody(req) : "";
+        const normalizedHeaders: Record<string, string | undefined> = {};
+        for (const [hk, hv] of Object.entries(req.headers)) {
+          normalizedHeaders[hk.toLowerCase()] = Array.isArray(hv) ? hv[0] : hv;
+        }
+        const cbRes = await service.imChannels.handlePlatformCallback(platform, integrationId, {
+          method,
+          query: url.searchParams,
+          headers: normalizedHeaders,
+          rawBody,
+        });
+        if (typeof cbRes.body === "string") {
+          setCors(req, res, service.authMode);
+          res.statusCode = cbRes.statusCode;
+          res.setHeader("content-type", cbRes.contentType);
+          res.end(cbRes.body);
+          return;
+        }
+        reply(cbRes.statusCode, cbRes.body);
+        return;
+      }
+
+      const projImIntsMatch = /^\/api\/v1\/projects\/([^/]+)\/im-integrations$/.exec(path);
+      if (projImIntsMatch) {
+        const projectId = decodeURIComponent(projImIntsMatch[1]!);
+        const auth = resolveAuth(req, service);
+        if (method === "GET") {
+          service.assertCanAccessProject(auth, projectId);
+          const integrations = service.imChannels.listProjectIntegrations(projectId, auth.memberId);
+          reply(200, { integrations });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const integration = service.imChannels.createProjectImIntegration(auth, projectId, {
+            platform: String(body.platform ?? "") as ImChannelPlatform,
+            name: String(body.name ?? ""),
+            appId: String(body.appId ?? ""),
+            appSecret: String(body.appSecret ?? ""),
+            ...(typeof body.agentId === "string" ? { agentId: body.agentId } : {}),
+            ...(typeof body.defaultChatId === "string" ? { defaultChatId: body.defaultChatId } : {}),
+            ...(typeof body.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
+            ...(typeof body.verificationToken === "string"
+              ? { verificationToken: body.verificationToken }
+              : {}),
+            ...(typeof body.encryptKey === "string" ? { encryptKey: body.encryptKey } : {}),
+            ...(typeof body.enableInteractiveCards === "boolean"
+              ? { enableInteractiveCards: body.enableInteractiveCards }
+              : {}),
+            ...(typeof body.enableInboundIntake === "boolean"
+              ? { enableInboundIntake: body.enableInboundIntake }
+              : {}),
+            ...(typeof body.enableCloudDocSync === "boolean"
+              ? { enableCloudDocSync: body.enableCloudDocSync }
+              : {}),
+            ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+          });
+          reply(201, { integration });
+          return;
+        }
+      }
+
+      const projImIntTestMatch =
+        /^\/api\/v1\/projects\/([^/]+)\/im-integrations\/([^/]+)\/test$/.exec(path);
+      if (method === "POST" && projImIntTestMatch) {
+        const projectId = decodeURIComponent(projImIntTestMatch[1]!);
+        const integrationId = decodeURIComponent(projImIntTestMatch[2]!);
+        const auth = resolveAuth(req, service);
+        const result = await service.imChannels.testProjectImIntegration(
+          auth,
+          projectId,
+          integrationId,
+        );
+        reply(result.ok ? 200 : 502, result);
+        return;
+      }
+
+      const projImIntItemMatch =
+        /^\/api\/v1\/projects\/([^/]+)\/im-integrations\/([^/]+)$/.exec(path);
+      if (projImIntItemMatch) {
+        const projectId = decodeURIComponent(projImIntItemMatch[1]!);
+        const integrationId = decodeURIComponent(projImIntItemMatch[2]!);
+        const auth = resolveAuth(req, service);
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const integration = service.imChannels.updateProjectImIntegration(
+            auth,
+            projectId,
+            integrationId,
+            {
+              ...(typeof body.name === "string" ? { name: body.name } : {}),
+              ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+              ...(typeof body.appId === "string" ? { appId: body.appId } : {}),
+              ...(typeof body.appSecret === "string" ? { appSecret: body.appSecret } : {}),
+              ...(typeof body.agentId === "string" ? { agentId: body.agentId } : {}),
+              ...(typeof body.defaultChatId === "string"
+                ? { defaultChatId: body.defaultChatId }
+                : {}),
+              ...(typeof body.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
+              ...(typeof body.verificationToken === "string"
+                ? { verificationToken: body.verificationToken }
+                : {}),
+              ...(typeof body.clearVerificationToken === "boolean"
+                ? { clearVerificationToken: body.clearVerificationToken }
+                : {}),
+              ...(typeof body.encryptKey === "string" ? { encryptKey: body.encryptKey } : {}),
+              ...(typeof body.clearEncryptKey === "boolean"
+                ? { clearEncryptKey: body.clearEncryptKey }
+                : {}),
+              ...(typeof body.enableInteractiveCards === "boolean"
+                ? { enableInteractiveCards: body.enableInteractiveCards }
+                : {}),
+              ...(typeof body.enableInboundIntake === "boolean"
+                ? { enableInboundIntake: body.enableInboundIntake }
+                : {}),
+              ...(typeof body.enableCloudDocSync === "boolean"
+                ? { enableCloudDocSync: body.enableCloudDocSync }
+                : {}),
+            },
+          );
+          reply(200, { integration });
+          return;
+        }
+        if (method === "DELETE") {
+          const resDelete = service.imChannels.deleteProjectImIntegration(
+            auth,
+            projectId,
+            integrationId,
+          );
+          reply(200, resDelete);
+          return;
+        }
+      }
+
+      if (path === "/api/v1/workspace/im-bindings") {
+        const auth = resolveAuth(req, service);
+        if (method === "GET") {
+          const rawPlatform = url.searchParams.get("platform");
+          const platform =
+            rawPlatform === "feishu" || rawPlatform === "dingtalk" || rawPlatform === "wecom"
+              ? rawPlatform
+              : undefined;
+          const bindings = service.imChannels.listWorkspaceImBindings(auth, platform);
+          reply(200, { bindings });
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const binding = service.imChannels.upsertWorkspaceImBinding(auth, {
+            memberId: String(body.memberId ?? auth.memberId),
+            platform: String(body.platform ?? "") as ImChannelPlatform,
+            externalUserId: String(body.externalUserId ?? ""),
+            ...(typeof body.externalEmail === "string"
+              ? { externalEmail: body.externalEmail }
+              : {}),
+            ...(typeof body.externalDisplayName === "string"
+              ? { externalDisplayName: body.externalDisplayName }
+              : {}),
+          });
+          reply(201, { binding });
+          return;
+        }
+      }
+
+      if (method === "POST" && path === "/api/v1/workspace/im-bindings/auto-match") {
+        const auth = resolveAuth(req, service);
+        const body = await readJsonBody(req);
+        const projectId = String(body.projectId ?? "");
+        const result = await service.imChannels.autoMatchImBindingsByEmail(
+          auth,
+          projectId,
+          typeof body.integrationId === "string" ? body.integrationId : undefined,
+        );
+        reply(200, result);
+        return;
+      }
+
+      const imBindingItemMatch = /^\/api\/v1\/workspace\/im-bindings\/([^/]+)$/.exec(path);
+      if (method === "DELETE" && imBindingItemMatch) {
+        const auth = resolveAuth(req, service);
+        const bindingId = decodeURIComponent(imBindingItemMatch[1]!);
+        const resDelete = service.imChannels.deleteWorkspaceImBinding(auth, bindingId);
+        reply(200, resDelete);
+        return;
+      }
+
       // ---- Solo Onboarding: Simulated Teammate Handoff & Ghost Graph Drill ----
       const simHandoffMatch = /^\/api\/v1\/projects\/([^/]+)\/simulate-handoff$/.exec(path);
       if (simHandoffMatch) {
@@ -2051,6 +2254,72 @@ export function createRossyHttpServer(
           body.role === "handoff" || body.role === "reference" || body.role === "working_draft"
             ? body.role
             : undefined;
+        const targetNodeForArtifact = service.store.getNode(nodeId);
+        // Only auto-sync arbitrary new Feishu cloud doc URLs on human user sessions (prevents Agent confused-deputy reads)
+        const shouldAutoSyncFeishuDoc =
+          auth.principalKind === "user_session" &&
+          mode === "link" &&
+          body.syncCloudDoc !== false &&
+          typeof body.uri === "string" &&
+          Boolean(parseFeishuDocUrl(body.uri.trim())) &&
+          Boolean(
+            targetNodeForArtifact &&
+              service.imChannels.findActiveFeishuDocIntegration(targetNodeForArtifact.projectId),
+          );
+        if (
+          shouldAutoSyncFeishuDoc &&
+          typeof body.uri === "string" &&
+          body.uri.trim()
+        ) {
+          try {
+            const synced = await service.imChannels.syncFeishuDocArtifact({
+              auth,
+              nodeId,
+              docUrl: body.uri.trim(),
+              ...(typeof body.title === "string" && body.title.trim() ? { title: body.title } : {}),
+              ...(typeof body.logicalKey === "string" ? { logicalKey: body.logicalKey } : {}),
+              ...(role ? { role } : {}),
+              ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+              ...(Array.isArray(body.contractHighlights)
+                ? { contractHighlights: body.contractHighlights.map((c) => String(c)) }
+                : {}),
+              ...(Array.isArray(body.handoffToMemberIds)
+                ? { handoffToMemberIds: body.handoffToMemberIds.map(String) }
+                : {}),
+              ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
+            });
+            reply(201, { ...synced, cloudDocSynced: true });
+            return;
+          } catch (syncErr) {
+            // Gracefully fall back to standard link artifact with actionable hint if doc permission isn't granted
+            const hint = syncErr instanceof Error ? syncErr.message : String(syncErr);
+            const fallbackSummary = [
+              typeof body.summary === "string" ? body.summary.trim() : "",
+              `（云文档正文未拉取：${hint}）`,
+            ]
+              .filter(Boolean)
+              .join(" ");
+            const fallbackRes = service.addNodeArtifact({
+              nodeId,
+              mode: "link",
+              title: String(body.title ?? ""),
+              uri: body.uri.trim(),
+              ...(role ? { role } : {}),
+              ...(typeof body.logicalKey === "string" ? { logicalKey: body.logicalKey } : {}),
+              summary: fallbackSummary,
+              ...(Array.isArray(body.contractHighlights)
+                ? { contractHighlights: body.contractHighlights.map((c) => String(c)) }
+                : {}),
+              ...(Array.isArray(body.handoffToMemberIds)
+                ? { handoffToMemberIds: body.handoffToMemberIds.map(String) }
+                : {}),
+              uploadedByMemberId: effectiveActorMemberId(auth, service, body.uploadedByMemberId),
+              ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
+            });
+            reply(201, { ...fallbackRes, cloudDocSynced: false, cloudDocSyncError: hint });
+            return;
+          }
+        }
         const result = service.addNodeArtifact({
           nodeId,
           mode,
@@ -2072,6 +2341,54 @@ export function createRossyHttpServer(
           uploadedByMemberId: effectiveActorMemberId(auth, service, body.uploadedByMemberId),
           ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
         });
+        reply(201, result);
+        return;
+      }
+
+      const syncFeishuDocMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts\/sync-feishu-doc$/.exec(
+        path,
+      );
+      if (method === "POST" && syncFeishuDocMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(syncFeishuDocMatch[1]!);
+        const body = await readJsonBody(req);
+        const uploadedByAgentId =
+          typeof body.uploadedByAgentId === "string" || auth.principalKind === "agent_token"
+            ? service.resolveActingAgentId(auth, body.uploadedByAgentId)
+            : undefined;
+        const role =
+          body.role === "handoff" || body.role === "reference" || body.role === "working_draft"
+            ? body.role
+            : undefined;
+        const result = await service.imChannels.syncFeishuDocArtifact({
+          auth,
+          nodeId,
+          docUrl: String(body.docUrl ?? body.uri ?? ""),
+          ...(typeof body.title === "string" ? { title: body.title } : {}),
+          ...(typeof body.logicalKey === "string" ? { logicalKey: body.logicalKey } : {}),
+          ...(role ? { role } : {}),
+          ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          ...(Array.isArray(body.contractHighlights)
+            ? { contractHighlights: body.contractHighlights.map((c) => String(c)) }
+            : {}),
+          ...(Array.isArray(body.handoffToMemberIds)
+            ? { handoffToMemberIds: body.handoffToMemberIds.map(String) }
+            : {}),
+          ...(typeof body.integrationId === "string" ? { integrationId: body.integrationId } : {}),
+          ...(uploadedByAgentId ? { uploadedByAgentId } : {}),
+        });
+        reply(201, result);
+        return;
+      }
+
+      const resyncDocMatch = /^\/api\/v1\/nodes\/([^/]+)\/artifacts\/([^/]+)\/resync-doc$/.exec(
+        path,
+      );
+      if (method === "POST" && resyncDocMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(resyncDocMatch[1]!);
+        const artifactId = decodeURIComponent(resyncDocMatch[2]!);
+        const result = await service.imChannels.resyncFeishuDocArtifact(auth, nodeId, artifactId);
         reply(201, result);
         return;
       }
@@ -3240,6 +3557,9 @@ export function createRossyHttpServer(
             ...(typeof body.federatedTimeoutSeconds === "number"
               ? { federatedTimeoutSeconds: body.federatedTimeoutSeconds }
               : {}),
+            ...(typeof body.maxNegotiationRounds === "number"
+              ? { maxNegotiationRounds: body.maxNegotiationRounds }
+              : {}),
             ...(typeof body.allowMemberAgentReview === "boolean"
               ? { allowMemberAgentReview: body.allowMemberAgentReview }
               : {}),
@@ -3376,6 +3696,10 @@ export function createRossyHttpServer(
           ...(typeof body.commentNodeId === "string" ? { commentNodeId: body.commentNodeId } : {}),
           ...(typeof body.commentBody === "string" ? { commentBody: body.commentBody } : {}),
           ...(typeof body.note === "string" ? { note: body.note } : {}),
+          ...(typeof body.chosenOptionId === "string" && body.chosenOptionId.trim()
+            ? { chosenOptionId: body.chosenOptionId.trim() }
+            : {}),
+          ...(body.saveConsensusToLore === true ? { saveConsensusToLore: true } : {}),
         });
         reply(200, result);
         return;
@@ -3436,6 +3760,8 @@ export function createRossyHttpServer(
           "open",
           "converged_noop",
           "converged_proposed",
+          "converged_consensus",
+          "escalated_matrix",
           "fallback_cloud",
           "fallback_rules",
           "expired",
@@ -3517,6 +3843,183 @@ export function createRossyHttpServer(
             : {}),
           ...(Array.isArray(body.localFilesInspected)
             ? { localFilesInspected: body.localFilesInspected.map((f) => String(f)) }
+            : {}),
+          ...(typeof body.negotiationAction === "string"
+            ? { negotiationAction: body.negotiationAction as NegotiationActionKind }
+            : {}),
+          ...(Array.isArray(body.hardConstraints)
+            ? { hardConstraints: body.hardConstraints.map((s) => String(s)) }
+            : {}),
+          ...(Array.isArray(body.flexibilities)
+            ? { flexibilities: body.flexibilities.map((s) => String(s)) }
+            : {}),
+          ...(body.proposedContract && typeof body.proposedContract === "object"
+            ? {
+                proposedContract: {
+                  title: String((body.proposedContract as Record<string, unknown>).title ?? ""),
+                  items: Array.isArray((body.proposedContract as Record<string, unknown>).items)
+                    ? ((body.proposedContract as Record<string, unknown>).items as unknown[]).map(
+                        String,
+                      )
+                    : [],
+                  ...(typeof (body.proposedContract as Record<string, unknown>).compatibilityNote ===
+                  "string"
+                    ? {
+                        compatibilityNote: String(
+                          (body.proposedContract as Record<string, unknown>).compatibilityNote,
+                        ),
+                      }
+                    : {}),
+                } as StructuredContractSpec,
+              }
+            : {}),
+          ...(typeof body.acceptedContractHash === "string"
+            ? { acceptedContractHash: body.acceptedContractHash }
+            : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const coordClaimLocalMatch =
+        /^\/api\/v1\/coordinator\/tickets\/([^/]+)\/claim-local-eval$/.exec(path);
+      if (method === "POST" && coordClaimLocalMatch) {
+        const auth = resolveAuth(req, service);
+        const ticketId = decodeURIComponent(coordClaimLocalMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = service.claimLocalEvalForTicket(auth, ticketId, {
+          deviceId: String(body.deviceId ?? ""),
+          ...(typeof body.leaseSeconds === "number" ? { leaseSeconds: body.leaseSeconds } : {}),
+        });
+        reply(result.granted ? 200 : 409, result);
+        return;
+      }
+
+      const coordReleaseLocalMatch =
+        /^\/api\/v1\/coordinator\/tickets\/([^/]+)\/release-local-eval$/.exec(path);
+      if (method === "POST" && coordReleaseLocalMatch) {
+        const auth = resolveAuth(req, service);
+        const ticketId = decodeURIComponent(coordReleaseLocalMatch[1]!);
+        const body = await readJsonBody(req);
+        const result = service.releaseLocalEvalForTicket(auth, ticketId, {
+          ...(typeof body.deviceId === "string" ? { deviceId: body.deviceId } : {}),
+        });
+        reply(200, result);
+        return;
+      }
+
+      // ---- Phase 1: Engineering -> Non-Dev Acceptance Briefs ----
+      const projAcceptanceMatch = /^\/api\/v1\/projects\/([^/]+)\/acceptance-briefs$/.exec(path);
+      if (method === "GET" && projAcceptanceMatch) {
+        const auth = resolveAuth(req, service);
+        const projectId = decodeURIComponent(projAcceptanceMatch[1]!);
+        service.assertCanAccessProject(auth, projectId);
+        const briefs = service.acceptance.listProjectAcceptanceBriefs(projectId, auth.memberId);
+        reply(200, { briefs });
+        return;
+      }
+
+      const nodeAcceptanceMatch = /^\/api\/v1\/nodes\/([^/]+)\/acceptance-briefs$/.exec(path);
+      if (method === "POST" && nodeAcceptanceMatch) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(nodeAcceptanceMatch[1]!);
+        const body = await readJsonBody(req);
+        const checklist = Array.isArray(body.checklist)
+          ? (body.checklist as Array<Record<string, unknown>>)
+              .filter((c) => c && typeof c.title === "string")
+              .map((c) => ({
+                ...(typeof c.id === "string" ? { id: c.id } : {}),
+                title: String(c.title),
+                ...(typeof c.expectedBehavior === "string"
+                  ? { expectedBehavior: c.expectedBehavior }
+                  : {}),
+                ...(typeof c.sourceRef === "string" ? { sourceRef: c.sourceRef } : {}),
+                ...(typeof c.evidence === "string" ? { evidence: c.evidence } : {}),
+              }))
+          : undefined;
+        const prRefs = Array.isArray(body.prRefs)
+          ? (body.prRefs as AcceptanceBriefPrRef[])
+          : undefined;
+        const brief = service.acceptance.createAcceptanceBrief(auth, nodeId, {
+          ...(typeof body.humanSummary === "string" ? { humanSummary: body.humanSummary } : {}),
+          ...(typeof body.testEntryUrl === "string" ? { testEntryUrl: body.testEntryUrl } : {}),
+          ...(typeof body.testCredentialsHint === "string"
+            ? { testCredentialsHint: body.testCredentialsHint }
+            : {}),
+          ...(checklist ? { checklist } : {}),
+          ...(Array.isArray(body.regressionRisks)
+            ? { regressionRisks: body.regressionRisks.map(String) }
+            : {}),
+          ...(Array.isArray(body.caveats) ? { caveats: body.caveats.map(String) } : {}),
+          ...(Array.isArray(body.reviewerMemberIds)
+            ? { reviewerMemberIds: body.reviewerMemberIds.map(String) }
+            : {}),
+          ...(prRefs ? { prRefs } : {}),
+          ...(body.sendImmediately === true ? { sendImmediately: true } : {}),
+        });
+        reply(201, { brief });
+        return;
+      }
+
+      const sendAcceptanceMatch = /^\/api\/v1\/acceptance-briefs\/([^/]+)\/send$/.exec(path);
+      if (method === "POST" && sendAcceptanceMatch) {
+        const auth = resolveAuth(req, service);
+        const briefId = decodeURIComponent(sendAcceptanceMatch[1]!);
+        const body = await readJsonBody(req);
+        const checklist = Array.isArray(body.checklist)
+          ? (body.checklist as Array<Record<string, unknown>>)
+              .filter((c) => c && typeof c.title === "string")
+              .map((c) => ({
+                ...(typeof c.id === "string" ? { id: c.id } : {}),
+                title: String(c.title),
+                ...(typeof c.expectedBehavior === "string"
+                  ? { expectedBehavior: c.expectedBehavior }
+                  : {}),
+                ...(typeof c.sourceRef === "string" ? { sourceRef: c.sourceRef } : {}),
+                ...(typeof c.evidence === "string" ? { evidence: c.evidence } : {}),
+              }))
+          : undefined;
+        const brief = service.acceptance.sendAcceptanceBrief(auth, briefId, {
+          ...(typeof body.humanSummary === "string" ? { humanSummary: body.humanSummary } : {}),
+          ...(typeof body.testEntryUrl === "string" ? { testEntryUrl: body.testEntryUrl } : {}),
+          ...(typeof body.testCredentialsHint === "string"
+            ? { testCredentialsHint: body.testCredentialsHint }
+            : {}),
+          ...(Array.isArray(body.reviewerMemberIds)
+            ? { reviewerMemberIds: body.reviewerMemberIds.map(String) }
+            : {}),
+          ...(checklist ? { checklist } : {}),
+        });
+        reply(200, { brief });
+        return;
+      }
+
+      const updateAcceptanceItemMatch =
+        /^\/api\/v1\/acceptance-briefs\/([^/]+)\/items\/([^/]+)$/.exec(path);
+      if (method === "POST" && updateAcceptanceItemMatch) {
+        const auth = resolveAuth(req, service);
+        const briefId = decodeURIComponent(updateAcceptanceItemMatch[1]!);
+        const itemId = decodeURIComponent(updateAcceptanceItemMatch[2]!);
+        const body = await readJsonBody(req);
+        const brief = service.acceptance.updateCheckItem(auth, briefId, itemId, {
+          status: String(body.status ?? "pending") as AcceptanceCheckItemStatus,
+          ...(typeof body.note === "string" ? { note: body.note } : {}),
+        });
+        reply(200, { brief });
+        return;
+      }
+
+      const decideAcceptanceMatch = /^\/api\/v1\/acceptance-briefs\/([^/]+)\/decision$/.exec(path);
+      if (method === "POST" && decideAcceptanceMatch) {
+        const auth = resolveAuth(req, service);
+        const briefId = decodeURIComponent(decideAcceptanceMatch[1]!);
+        const body = await readJsonBody(req);
+        const decision = body.decision === "request_changes" ? "request_changes" : "accept";
+        const result = service.acceptance.decideAcceptanceBrief(auth, briefId, {
+          decision,
+          ...(typeof body.note === "string" ? { note: body.note } : {}),
+          ...(Array.isArray(body.failedItemIds)
+            ? { failedItemIds: body.failedItemIds.map(String) }
             : {}),
         });
         reply(200, result);

@@ -32,9 +32,11 @@ import {
   type CoordinatorStatusSummary,
   type CoordinatorVisibilityScope,
   type Member,
+  type NegotiationActionKind,
   type Project,
   type ProjectGroup,
   type SteeringDirective,
+  type StructuredContractSpec,
   type ThreadItem,
 } from "../../../../packages/protocol/src/index.ts";
 import { runBoundedCoordinatorAgentLoop } from "../coordinator/agent-loop.ts";
@@ -42,8 +44,9 @@ import { dispatchProjectChatBots } from "../chatBots.ts";
 import { buildTaskChainDossier } from "../coordinator/chain-dossier.ts";
 import { CoordinatorSecretCipher, maskApiKeyHint } from "../coordinator/crypto.ts";
 import {
-  aggregateFederatedAssessments,
   buildInPlaceProposalEnrichment,
+  evaluateNegotiationRound,
+  normalizeStructuredContract,
 } from "../coordinator/federated-aggregator.ts";
 import {
   normalizeOpenAiBaseUrl,
@@ -233,6 +236,7 @@ export class CoordinatorService {
       mode: def.mode,
       fallbackPolicy: def.fallbackPolicy,
       federatedTimeoutSeconds: def.federatedTimeoutSeconds,
+      maxNegotiationRounds: def.maxNegotiationRounds ?? 2,
       allowMemberAgentReview: def.allowMemberAgentReview ?? true,
       llmProvider: def.llmProvider,
       apiBaseUrl: def.apiBaseUrl,
@@ -296,6 +300,7 @@ export class CoordinatorService {
       mode: stored.mode,
       fallbackPolicy: stored.fallbackPolicy,
       federatedTimeoutSeconds: stored.federatedTimeoutSeconds,
+      maxNegotiationRounds: stored.maxNegotiationRounds,
       allowMemberAgentReview: stored.allowMemberAgentReview,
       llmProvider: stored.llmProvider,
       apiBaseUrl: displayUrl,
@@ -333,6 +338,7 @@ export class CoordinatorService {
       mode?: CoordinatorMode;
       fallbackPolicy?: CoordinatorFallbackPolicy;
       federatedTimeoutSeconds?: number;
+      maxNegotiationRounds?: number;
       allowMemberAgentReview?: boolean;
       llmProvider?: string;
       apiBaseUrl?: string;
@@ -397,6 +403,11 @@ export class CoordinatorService {
       input.federatedTimeoutSeconds !== undefined
         ? Math.max(5, Math.min(900, Math.round(Number(input.federatedTimeoutSeconds) || 120)))
         : current.federatedTimeoutSeconds;
+
+    const nextMaxNegotiationRounds =
+      input.maxNegotiationRounds !== undefined
+        ? Math.max(1, Math.min(3, Math.round(Number(input.maxNegotiationRounds) || 2)))
+        : current.maxNegotiationRounds;
 
     if (nextMode === "trial_llm" && !this.trialLlm) {
       throw this.host.access.httpError("当前服务端未开启免费体验模式，请选择基础规则模式或接入 AI 模型", 400);
@@ -490,6 +501,7 @@ export class CoordinatorService {
       mode: nextMode,
       fallbackPolicy: nextFallbackPolicy,
       federatedTimeoutSeconds: nextFederatedTimeoutSeconds,
+      maxNegotiationRounds: nextMaxNegotiationRounds,
       allowMemberAgentReview:
         typeof input.allowMemberAgentReview === "boolean"
           ? input.allowMemberAgentReview
@@ -1849,6 +1861,8 @@ export class CoordinatorService {
               : {}),
             ...(input.triggerMeta?.logicalKey ? { logicalKey: input.triggerMeta.logicalKey } : {}),
           },
+          round: 1,
+          maxRounds: Math.max(1, Math.min(3, input.settings.maxNegotiationRounds ?? 2)),
           assessments: [],
           status: "open",
           runId,
@@ -2049,6 +2063,7 @@ export class CoordinatorService {
     ticket: CoordinationTicket;
     run: CoordinatorRun;
     proposal?: CoordinatorProposal;
+    advancedToRound?: number;
   } {
     this.clearTicketDeadlineTimer(ticket.id);
     const startedAt = Date.now();
@@ -2060,7 +2075,7 @@ export class CoordinatorService {
     const memberNameById = new Map(members.map((m) => [m.id, m.displayName]));
     const validMemberIds = new Set(members.map((m) => m.id));
 
-    const converged = aggregateFederatedAssessments({
+    const roundDecision = evaluateNegotiationRound({
       ticket,
       nodesById,
       memberNameById,
@@ -2074,9 +2089,92 @@ export class CoordinatorService {
       groupIds: ticket.groupIds,
     };
 
+    // Case 1: Advance to Next Bounded Negotiation Round (R1 -> R2 or R2 -> R3)
+    if (roundDecision.action === "advance_round") {
+      const settings = project ? this.loadOrDefaultStoredSettings(project) : null;
+      const nextRoundTimeoutMs =
+        this.federatedTimeoutMsOverride !== undefined
+          ? this.federatedTimeoutMsOverride
+          : Math.min(this.federatedTimeoutMsFor(settings ?? ({ federatedTimeoutSeconds: 90 } as StoredCoordinatorSettings)), 90_000);
+      const nextDeadlineAt = new Date(Date.now() + nextRoundTimeoutMs).toISOString();
+      const updatedTicket: CoordinationTicket = {
+        ...ticket,
+        round: roundDecision.nextRound,
+        roundBriefText: roundDecision.roundBriefText,
+        roundHistory: [...(ticket.roundHistory ?? []), roundDecision.archivedRound],
+        seenContractHashes: roundDecision.seenContractHashes,
+        assessments: [],
+        status: "open",
+        runId,
+        deadlineAt: nextDeadlineAt,
+        updatedAt: nowIso,
+      };
+      this.store.upsertCoordinationTicket(updatedTicket);
+      this.armTicketDeadlineTimer(updatedTicket);
+
+      const onlyMemberIds = this.resolveVisibilityBroadcastRecipients(ticket.projectId, scope);
+      this.realtime.broadcast({
+        event: "coordinator.round_advanced",
+        workspaceId: updatedTicket.workspaceId,
+        projectId: updatedTicket.projectId,
+        ...(onlyMemberIds ? { onlyMemberIds } : {}),
+        data: {
+          ticketId: updatedTicket.id,
+          scenario: updatedTicket.scenario,
+          round: updatedTicket.round,
+          maxRounds: updatedTicket.maxRounds,
+          requestedMemberIds: updatedTicket.requestedMemberIds,
+          involvedNodeIds: updatedTicket.involvedNodeIds,
+          roundBriefText: updatedTicket.roundBriefText,
+          deadlineAt: updatedTicket.deadlineAt,
+        },
+      });
+
+      const run: CoordinatorRun = {
+        id: runId,
+        workspaceId,
+        projectId: ticket.projectId,
+        scenario: ticket.scenario,
+        triggerSummary: ticket.triggerSummary,
+        engine: `federated_negotiation_r${ticket.round}`,
+        outcome: "awaiting_agents",
+        outcomeReason: roundDecision.reason,
+        steps: [
+          {
+            step: 1,
+            toolName: "negotiation_advance_round",
+            argsSummary: JSON.stringify({
+              ticketId: ticket.id,
+              fromRound: ticket.round,
+              toRound: roundDecision.nextRound,
+              maxRounds: ticket.maxRounds,
+            }),
+            outputSummary: roundDecision.reason,
+            durationMs: Math.max(1, Date.now() - startedAt),
+            isTerminal: true,
+            ok: true,
+          },
+        ],
+        promptTokens: 0,
+        completionTokens: 0,
+        durationMs: Math.max(1, Date.now() - startedAt),
+        proposalIds: [],
+        visibilityScope: scope,
+        createdAt: nowIso,
+      };
+      this.store.insertCoordinatorRun(run);
+      return { ticket: updatedTicket, run, advancedToRound: roundDecision.nextRound };
+    }
+
+    const converged = roundDecision.result;
+    const nextHistory = roundDecision.archivedRound
+      ? [...(ticket.roundHistory ?? []), roundDecision.archivedRound]
+      : ticket.roundHistory;
+
     if (converged.outcome === "noop" || !converged.draft) {
       const updatedTicket: CoordinationTicket = {
         ...ticket,
+        ...(nextHistory ? { roundHistory: nextHistory } : {}),
         status: "converged_noop",
         runId,
         updatedAt: nowIso,
@@ -2098,6 +2196,7 @@ export class CoordinatorService {
             toolName: "federated_convergence",
             argsSummary: JSON.stringify({
               ticketId: ticket.id,
+              round: ticket.round,
               responses: ticket.assessments.length,
               partialTimeout: options.partialTimeout,
             }),
@@ -2148,6 +2247,7 @@ export class CoordinatorService {
     if (!val.accepted) {
       const updatedTicket: CoordinationTicket = {
         ...ticket,
+        ...(nextHistory ? { roundHistory: nextHistory } : {}),
         status: "converged_noop",
         runId,
         updatedAt: nowIso,
@@ -2199,9 +2299,17 @@ export class CoordinatorService {
       expiresAt,
     });
 
+    const finalTicketStatus: CoordinationTicketStatus =
+      roundDecision.action === "converge_consensus"
+        ? "converged_consensus"
+        : roundDecision.action === "escalate_matrix"
+          ? "escalated_matrix"
+          : "converged_proposed";
+
     const updatedTicket: CoordinationTicket = {
       ...ticket,
-      status: "converged_proposed",
+      ...(nextHistory ? { roundHistory: nextHistory } : {}),
+      status: finalTicketStatus,
       proposalId: proposal.id,
       runId,
       updatedAt: nowIso,
@@ -2220,13 +2328,23 @@ export class CoordinatorService {
       steps: [
         {
           step: 1,
-          toolName: "federated_convergence",
+          toolName:
+            roundDecision.action === "converge_consensus"
+              ? "negotiation_consensus"
+              : roundDecision.action === "escalate_matrix"
+                ? "negotiation_decision_matrix"
+                : "federated_convergence",
           argsSummary: JSON.stringify({
             ticketId: ticket.id,
+            round: ticket.round,
             responses: ticket.assessments.length,
-            partialTimeout: options.partialTimeout,
           }),
-          outputSummary: `汇聚 ${ticket.assessments.length} 位成员 Agent 评估，生成联合提案`,
+          outputSummary:
+            roundDecision.action === "converge_consensus"
+              ? `第 ${ticket.round} 轮达成多方联合共识，生成签字卡`
+              : roundDecision.action === "escalate_matrix"
+                ? `第 ${ticket.round} 轮收敛为方案对比决策矩阵，交由人工拍板`
+                : `汇聚 ${ticket.assessments.length} 位成员 Agent 评估，生成联合提案`,
           durationMs: Math.max(1, Date.now() - startedAt),
           isTerminal: true,
           ok: true,
@@ -2312,6 +2430,9 @@ export class CoordinatorService {
     triggerSummary: string;
     involvedNodeIds: string[];
     proposalId?: string;
+    round: number;
+    maxRounds: number;
+    roundBriefText?: string;
     deadlineAt: string;
     chainDossierText: string;
   }> {
@@ -2335,6 +2456,9 @@ export class CoordinatorService {
       triggerSummary: string;
       involvedNodeIds: string[];
       proposalId?: string;
+      round: number;
+      maxRounds: number;
+      roundBriefText?: string;
       deadlineAt: string;
       chainDossierText: string;
     }> = [];
@@ -2362,11 +2486,78 @@ export class CoordinatorService {
         triggerSummary: t.triggerSummary,
         involvedNodeIds: t.involvedNodeIds,
         ...(t.proposalId ? { proposalId: t.proposalId } : {}),
+        round: t.round ?? 1,
+        maxRounds: t.maxRounds ?? 2,
+        ...(t.roundBriefText ? { roundBriefText: t.roundBriefText } : {}),
         deadlineAt: t.deadlineAt,
         chainDossierText: t.chainDossierText.slice(0, 1800),
       });
     }
     return out;
+  }
+
+  /**
+   * Phase 3: Multi-device atomic lease so two desktop apps logged in as the same member
+   * never spawn duplicate local read-only CLI evaluations for the same ticket/round.
+   */
+  claimLocalEvalForTicket(
+    auth: AgentAuthContext,
+    ticketId: string,
+    input: { deviceId: string; leaseSeconds?: number },
+  ): { granted: boolean; holderDeviceId: string; expiresAt: string; ticket: CoordinationTicket } {
+    const ticket = this.store.getCoordinationTicket(ticketId);
+    if (!ticket) {
+      throw this.host.access.httpError(`协同评估工单不存在：${ticketId}`, 404);
+    }
+    const project = this.host.access.assertCanAccessProject(auth, ticket.projectId);
+    const viewer = this.store.getMember(auth.memberId);
+    const groups = this.store.listGroupsForProject(project.id, false);
+    if (
+      !this.canViewerSeeVisibilityScope(
+        { groupVisibility: ticket.groupVisibility, groupIds: ticket.groupIds },
+        project,
+        groups,
+        viewer,
+      )
+    ) {
+      throw this.host.access.httpError("无权认领该私密小组的协同评估工单", 403);
+    }
+    if (ticket.status !== "open") {
+      throw this.host.access.httpError(`工单当前状态为 ${ticket.status}，无需本地评估`, 409);
+    }
+    if (!ticket.requestedMemberIds.includes(auth.memberId)) {
+      throw this.host.access.httpError("该工单未要求你参与评估", 403);
+    }
+    if (ticket.assessments.some((a) => a.memberId === auth.memberId)) {
+      throw this.host.access.httpError("本轮你已提交过评估结论", 409);
+    }
+    const deviceId = String(input.deviceId ?? "").trim().slice(0, 80);
+    if (!deviceId) {
+      throw this.host.access.httpError("缺少 deviceId", 400);
+    }
+    const entityKey = `ticket:${ticket.id}:r${ticket.round ?? 1}:m:${auth.memberId}`;
+    const claim = this.store.claimLocalEvalLease({
+      entityKey,
+      memberId: auth.memberId,
+      deviceId,
+      leaseSeconds: input.leaseSeconds ?? 90,
+    });
+    return {
+      ...claim,
+      ticket: this.sanitizeTicketForViewer(ticket),
+    };
+  }
+
+  releaseLocalEvalForTicket(
+    auth: AgentAuthContext,
+    ticketId: string,
+    input: { deviceId?: string } = {},
+  ): { released: boolean } {
+    const ticket = this.store.getCoordinationTicket(ticketId);
+    if (!ticket) return { released: false };
+    const entityKey = `ticket:${ticket.id}:r${ticket.round ?? 1}:m:${auth.memberId}`;
+    const released = this.store.releaseLocalEvalLease(entityKey, auth.memberId, input.deviceId);
+    return { released };
   }
 
   submitCoordinationAssessment(
@@ -2388,9 +2579,21 @@ export class CoordinatorService {
       suggestedPriority?: "normal" | "urgent";
       suggestedCommentBody?: string;
       localFilesInspected?: string[];
+      negotiationAction?: NegotiationActionKind;
+      hardConstraints?: string[];
+      flexibilities?: string[];
+      proposedContract?: StructuredContractSpec;
+      acceptedContractHash?: string;
     },
   ): {
-    status: "recorded_awaiting_peers" | "converged_noop" | "converged_proposed" | "enriched_in_place";
+    status:
+      | "recorded_awaiting_peers"
+      | "advanced_to_next_round"
+      | "converged_noop"
+      | "converged_proposed"
+      | "converged_consensus"
+      | "escalated_matrix"
+      | "enriched_in_place";
     ticket: CoordinationTicket;
     proposal?: CoordinatorProposal;
     pendingMemberIds: string[];
@@ -2455,6 +2658,36 @@ export class CoordinatorService {
         quote: e.quote.trim().slice(0, 400),
       }));
 
+    const allowedNegotiationActions: NegotiationActionKind[] = [
+      "position",
+      "accept_counter",
+      "counter_propose",
+      "split_scope",
+      "deadlock_escalate",
+    ];
+    const negotiationAction: NegotiationActionKind | undefined =
+      input.negotiationAction && allowedNegotiationActions.includes(input.negotiationAction)
+        ? input.negotiationAction
+        : undefined;
+    // Mathematical halting guarantee for Round 3 (Final Vote Only): reject new counter-proposals!
+    if ((ticket.round ?? 1) >= 3 && negotiationAction === "counter_propose") {
+      throw this.host.access.httpError(
+        "第 3 轮为最终表决轮，仅允许返回 accept_counter 或 deadlock_escalate，禁止再提出新方案",
+        400,
+      );
+    }
+    const normalizedContract = normalizeStructuredContract(input.proposedContract);
+    const cleanHardConstraints = Array.isArray(input.hardConstraints)
+      ? input.hardConstraints.map((s) => String(s).trim().slice(0, 220)).filter(Boolean).slice(0, 8)
+      : undefined;
+    const cleanFlexibilities = Array.isArray(input.flexibilities)
+      ? input.flexibilities.map((s) => String(s).trim().slice(0, 220)).filter(Boolean).slice(0, 8)
+      : undefined;
+    const cleanAcceptedHash =
+      typeof input.acceptedContractHash === "string" && input.acceptedContractHash.trim()
+        ? input.acceptedContractHash.trim().slice(0, 40)
+        : undefined;
+
     const assessment: CoordinationAssessment = {
       memberId: auth.memberId,
       ...(viewer?.displayName ? { memberName: viewer.displayName } : {}),
@@ -2485,6 +2718,16 @@ export class CoordinatorService {
               .slice(0, 12),
           }
         : {}),
+      round: ticket.round ?? 1,
+      ...(negotiationAction ? { negotiationAction } : {}),
+      ...(cleanHardConstraints && cleanHardConstraints.length > 0
+        ? { hardConstraints: cleanHardConstraints }
+        : {}),
+      ...(cleanFlexibilities && cleanFlexibilities.length > 0
+        ? { flexibilities: cleanFlexibilities }
+        : {}),
+      ...(normalizedContract ? { proposedContract: normalizedContract } : {}),
+      ...(cleanAcceptedHash ? { acceptedContractHash: cleanAcceptedHash } : {}),
       submittedAt: nowIso,
     };
 
@@ -2607,8 +2850,23 @@ export class CoordinatorService {
 
     if (pendingMemberIds.length === 0) {
       const converged = this.convergeFederatedTicket(updatedTicket, { partialTimeout: false });
+      if (converged.advancedToRound) {
+        return {
+          status: "advanced_to_next_round",
+          ticket: this.sanitizeTicketForViewer(converged.ticket),
+          pendingMemberIds: converged.ticket.requestedMemberIds,
+        };
+      }
+      const finalStatus =
+        converged.ticket.status === "converged_consensus"
+          ? "converged_consensus"
+          : converged.ticket.status === "escalated_matrix"
+            ? "escalated_matrix"
+            : converged.proposal
+              ? "converged_proposed"
+              : "converged_noop";
       return {
-        status: converged.proposal ? "converged_proposed" : "converged_noop",
+        status: finalStatus,
         ticket: this.sanitizeTicketForViewer(converged.ticket),
         ...(converged.proposal ? { proposal: converged.proposal } : {}),
         pendingMemberIds: [],
@@ -2727,6 +2985,8 @@ export class CoordinatorService {
               ? { logicalKey: proposal.actionPayload.logicalKey }
               : {}),
           },
+          round: 1,
+          maxRounds: 1,
           assessments: [],
           status: "open",
           proposalId: proposal.id,
@@ -2909,11 +3169,16 @@ export class CoordinatorService {
       commentNodeId?: string;
       commentBody?: string;
       note?: string;
+      /** Phase 2: selected optionId when resolving a `negotiation_decision_matrix` proposal. */
+      chosenOptionId?: string;
+      /** Phase 2: when true on consensus/decision, also persist agreed contract to Project Team Lore. */
+      saveConsensusToLore?: boolean;
     },
   ): {
     proposal: CoordinatorProposal;
     createdSteerings: SteeringDirective[];
     createdComment?: ThreadItem;
+    createdLoreId?: string;
   } {
     const proposal = this.store.getCoordinatorProposal(proposalId);
     if (!proposal) {
@@ -2973,15 +3238,34 @@ export class CoordinatorService {
 
     const createdSteerings: SteeringDirective[] = [];
     let createdComment: ThreadItem | undefined;
+    let createdLoreId: string | undefined;
     const createdEntityIds: string[] = [];
 
-    // Determine steering items to push
+    // Phase 2: Decision Matrix Option Selection (still strictly enforces Consent-First!)
+    const chosenOption =
+      input.chosenOptionId && Array.isArray(proposal.actionPayload.decisionOptions)
+        ? proposal.actionPayload.decisionOptions.find((o) => o.optionId === input.chosenOptionId)
+        : undefined;
+    if (input.chosenOptionId && !chosenOption) {
+      throw this.host.access.httpError(`无效的决策方案选项：${input.chosenOptionId}`, 400);
+    }
+
+    const effectiveSourceTargets = chosenOption
+      ? chosenOption.steeringTargets
+      : (proposal.actionPayload.steeringTargets ?? []);
+
+    // Determine steering items to push (for chosenOption, only auto-select caller's own owned targets;
+    // teammates' nodes receive a public decision alignment comment so Consent-First is NEVER violated)
     const requestedSteerings =
       input.applySteerings !== undefined
         ? input.applySteerings
         : !input.postComment
-          ? (proposal.actionPayload.steeringTargets ?? [])
-              .filter((t) => t.targetMemberId === auth.memberId)
+          ? effectiveSourceTargets
+              .filter((t) => {
+                if (t.targetMemberId !== auth.memberId) return false;
+                const n = this.store.getNode(t.targetNodeId);
+                return Boolean(n?.ownerMemberIds.includes(auth.memberId));
+              })
               .map((t) => ({
                 targetNodeId: t.targetNodeId,
                 targetMemberId: t.targetMemberId,
@@ -3014,10 +3298,11 @@ export class CoordinatorService {
       }
     }
 
-    // If caller attempted accept without owning any target node and without postComment, fail clearly
+    // If caller attempted accept without owning any target node and without postComment/chosenOption, fail clearly
     if (
       requestedSteerings.length === 0 &&
       !input.postComment &&
+      !chosenOption &&
       (proposal.actionPayload.steeringTargets?.length ?? 0) > 0
     ) {
       throw this.host.access.httpError(
@@ -3055,7 +3340,7 @@ export class CoordinatorService {
       createdEntityIds.push(directive.id);
     }
 
-    if (input.postComment) {
+    if (input.postComment || chosenOption) {
       const targetNodeId =
         input.commentNodeId?.trim() ||
         proposal.actionPayload.suggestedCommentNodeId ||
@@ -3064,9 +3349,10 @@ export class CoordinatorService {
         throw this.host.access.httpError("评论目标节点不在当前提案关联节点内", 400);
       }
       this.host.access.assertCanAccessNode(auth, targetNodeId);
-      const body =
-        (input.commentBody ?? proposal.actionPayload.suggestedCommentBody ?? "").trim() ||
-        `【协调对齐】${proposal.title}\n${proposal.rationale}`;
+      const body = chosenOption
+        ? `【多轮协商拍板】已决定采用 ${chosenOption.label}：${chosenOption.summary}${noteClean ? `\n备注：${noteClean}` : ""}`
+        : (input.commentBody ?? proposal.actionPayload.suggestedCommentBody ?? "").trim() ||
+          `【协调对齐】${proposal.title}\n${proposal.rationale}`;
       createdComment = this.host.collab.addComment({
         nodeId: targetNodeId,
         authorMemberId: auth.memberId,
@@ -3075,13 +3361,48 @@ export class CoordinatorService {
       createdEntityIds.push(createdComment.id);
     }
 
+    // Optional Phase 2 Consensus -> Team Lore persistence
+    if (input.saveConsensusToLore) {
+      const loreTitle =
+        chosenOption?.contract?.title
+          ? `协商拍板：${chosenOption.contract.title}`
+          : proposal.actionPayload.suggestedLoreTitle ?? proposal.title;
+      const loreBody = chosenOption?.contract
+        ? `${chosenOption.contract.items.join("；")}${chosenOption.contract.compatibilityNote ? `（兼容：${chosenOption.contract.compatibilityNote}）` : ""}`
+        : proposal.actionPayload.suggestedLoreBody ?? proposal.rationale;
+      try {
+        const lore = this.host.intel.createProjectLore({
+          auth,
+          projectId: project.id,
+          title: loreTitle.slice(0, 120),
+          body: loreBody.slice(0, 800),
+          category: "decision",
+          ...(proposal.relatedNodeIds[0] ? { sourceNodeId: proposal.relatedNodeIds[0] } : {}),
+          pinned: true,
+        });
+        createdLoreId = lore.id;
+        createdEntityIds.push(lore.id);
+      } catch {
+        // Non-fatal if lore creation fails
+      }
+    }
+
     const nextStatus: CoordinatorProposalStatus =
       input.decision === "edit_and_accept" ? "edited_and_accepted" : "accepted";
 
     this.store.updateCoordinatorProposalResolution(proposal.id, {
       status: nextStatus,
       resolvedByMemberId: auth.memberId,
-      ...(noteClean ? { resolvedActionNote: noteClean } : {}),
+      ...(noteClean || chosenOption
+        ? {
+            resolvedActionNote: [
+              chosenOption ? `已采用 ${chosenOption.label}` : "",
+              noteClean ?? "",
+            ]
+              .filter(Boolean)
+              .join("；"),
+          }
+        : {}),
       createdEntityIds,
       updatedAt: nowIso,
     });
@@ -3101,6 +3422,7 @@ export class CoordinatorService {
       data: {
         proposalId: proposal.id,
         status: updated.status,
+        ...(chosenOption ? { chosenOptionId: chosenOption.optionId } : {}),
         createdEntityIds,
       },
     });
@@ -3109,6 +3431,7 @@ export class CoordinatorService {
       proposal: updated,
       createdSteerings,
       ...(createdComment ? { createdComment } : {}),
+      ...(createdLoreId ? { createdLoreId } : {}),
     };
   }
 

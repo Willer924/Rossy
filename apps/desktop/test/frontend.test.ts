@@ -30,6 +30,15 @@ import {
   SETTINGS_SECTIONS,
 } from "../src/components/settings/types.ts";
 import {
+  buildCommandPaletteItems,
+  filterCommandPaletteItems,
+} from "../src/utils/commandPalette.ts";
+import {
+  applySavedViewPreset,
+  BUILTIN_SAVED_VIEWS,
+  groupNodesForListView,
+} from "../src/utils/listGrouping.ts";
+import {
   buildRemoteMcpGuide,
   normalizeMcpEndpoint,
 } from "../src/utils/mcpSnippet.ts";
@@ -67,6 +76,10 @@ import {
   stepNavForward,
   type NavEntry,
 } from "../src/utils/navHistory.ts";
+import {
+  buildReadonlyTicketEvalPrompt,
+  parseReadonlyEvalJson,
+} from "../src/utils/proactiveResponderCore.ts";
 import {
   canMemberApproveChangeSetOp,
   canMemberDeleteNode,
@@ -1326,4 +1339,363 @@ test("Settings 2.0: 4-group x 14-section IA, legacy deep-link aliases & Config-a
     bottleneckNodes: [],
   });
   assert.ok(csv.includes('"Alice, Antigravity",antigravity,Alice,5,4,1,0,80%,20%,2,42,2,1'));
+});
+
+test("Command Palette & Calm Grouped List View: pending approvals, MCP URI, fuzzy ranking & dual-view bucketing", () => {
+  const mkNode = (
+    id: string,
+    title: string,
+    status: EnrichedWorkNode["derivedState"]["status"],
+    extra: Partial<EnrichedWorkNode> = {},
+  ): EnrichedWorkNode => ({
+    id,
+    projectId: "p_dual",
+    title,
+    description: "",
+    track: "engineering",
+    priority: "P1",
+    ownerMemberIds: ["m_alice"],
+    dependsOn: [],
+    artifactRefs: [],
+    threadVersion: 1,
+    posX: 0,
+    posY: 0,
+    createdAt: "2026-12-20T00:00:00.000Z",
+    updatedAt: "2026-12-23T10:00:00.000Z",
+    derivedState: {
+      status,
+      isManualOverride: false,
+      reasons: [],
+      unmetDependencyIds: [],
+      openRequestIds: [],
+      openElicitationIds: [],
+      pendingOwnerDraftCount: 0,
+      completionPercent: status === "completed" ? 100 : 40,
+    },
+    ...extra,
+  });
+
+  const n1 = mkNode("n_spec", "飞书 PRD 规范", "completed", {
+    track: "general",
+    ownerMemberIds: ["m_alice"],
+  });
+  const n2 = mkNode("n_api", "支付回调接口", "blocked", {
+    priority: "P0",
+    ownerMemberIds: ["m_bob"],
+    dependsOn: ["n_spec"],
+  });
+  const n3 = mkNode("n_ui", "前端错误提示", "active", {
+    priority: "P2",
+    ownerMemberIds: ["m_alice"],
+    dependsOn: ["n_api"],
+  });
+  const n4 = mkNode("n_unclaimed", "回归测试补齐", "unassigned", {
+    ownerMemberIds: [],
+  });
+
+  const snap: ProjectSnapshot = {
+    project: {
+      id: "p_dual",
+      name: "Dual View Project",
+      description: "",
+      defaultTrack: "engineering",
+      maxAutoHops: 2,
+      repoUrls: [],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    },
+    members: [
+      {
+        id: "m_alice",
+        displayName: "Alice",
+        defaultAutonomy: "L2_SEMI_AUTO",
+        manifest: { roles: [], keywords: [], ownedPaths: [] },
+      },
+      {
+        id: "m_bob",
+        displayName: "Bob",
+        defaultAutonomy: "L2_SEMI_AUTO",
+        manifest: { roles: [], keywords: [], ownedPaths: [] },
+      },
+    ],
+    groups: [
+      {
+        id: "g_core",
+        projectId: "p_dual",
+        name: "支付核心组",
+        description: "",
+        color: "terracotta",
+        memberIds: ["m_alice", "m_bob"],
+        createdByMemberId: "m_alice",
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      },
+    ],
+    agents: [],
+    nodes: [n1, n2, n3, n4],
+    threadItems: [],
+    elicitations: [],
+    ownerDrafts: [],
+    worktrees: [],
+    conflicts: [],
+    recentWebhooks: [],
+    recentAuditLogs: [],
+    agentDispatches: [
+      {
+        id: "dsp_pay_1",
+        projectId: "p_dual",
+        targetKind: "artifact",
+        nodeId: "n_api",
+        sourceNodeId: "n_spec",
+        artifactId: "art_1",
+        artifactVersion: 2,
+        recipientMemberId: "m_bob",
+        senderMemberId: "m_alice",
+        title: "支付规范 v2",
+        summary: "新增风控错误码",
+        status: "awaiting_consent",
+        createdAt: "2026-12-23T09:00:00.000Z",
+        updatedAt: "2026-12-23T09:00:00.000Z",
+      },
+    ],
+  };
+
+  // 1. Command Palette items include pending consent dispatch for Bob + MCP URI for nodes + Settings jumps
+  const paletteItems = buildCommandPaletteItems({
+    snapshot: snap,
+    projects: [snap.project],
+    activeProjectId: "p_dual",
+    currentMemberId: "m_bob",
+    workflowViewMode: "map",
+    hasActiveFilter: false,
+  });
+  const pendingDispatchItem = paletteItems.find((i) => i.id === "pending:dispatch:dsp_pay_1");
+  assert.ok(pendingDispatchItem);
+  assert.equal(pendingDispatchItem.category, "pending");
+  assert.deepEqual(pendingDispatchItem.action, {
+    type: "approve_dispatch",
+    dispatchId: "dsp_pay_1",
+    title: "支付规范 v2",
+  });
+
+  const apiNodeItem = paletteItems.find((i) => i.id === "node:n_api");
+  assert.equal(apiNodeItem?.mcpUri, "rossy://nodes/n_api/context");
+
+  const filteredPay = filterCommandPaletteItems(paletteItems, "支付");
+  assert.ok(filteredPay.length >= 2);
+  assert.ok(filteredPay.some((i) => i.id === "node:n_api"));
+
+  const filteredFeishuSetting = filterCommandPaletteItems(paletteItems, "飞书");
+  assert.ok(filteredFeishuSetting.some((i) => i.id === "settings:integrations"));
+
+  // 2. Calm Grouped List View: status bucketing puts blocked first and completed last (defaultCollapsed)
+  const statusBuckets = groupNodesForListView(snap.nodes, "status", {
+    members: snap.members,
+    groups: snap.groups,
+    currentMemberId: "m_alice",
+  });
+  assert.equal(statusBuckets[0]?.id, "status:blocked");
+  assert.equal(statusBuckets[statusBuckets.length - 1]?.id, "status:completed");
+  assert.equal(statusBuckets[statusBuckets.length - 1]?.defaultCollapsed, true);
+
+  // Owner bucketing places currentMemberId ("m_alice") first and unassigned last
+  const ownerBuckets = groupNodesForListView(snap.nodes, "owner", {
+    members: snap.members,
+    groups: snap.groups,
+    currentMemberId: "m_alice",
+  });
+  assert.equal(ownerBuckets[0]?.id, "owner:m_alice");
+  assert.equal(ownerBuckets[ownerBuckets.length - 1]?.id, "owner:unassigned");
+
+  // Built-in presets: related_to_me includes Bob's node (n_api) plus 1-hop upstream (n_spec) & downstream (n_ui)
+  const relatedPreset = BUILTIN_SAVED_VIEWS.find((v) => v.presetKind === "related_to_me")!;
+  const bobRelated = applySavedViewPreset(snap.nodes, snap.nodes, relatedPreset, "m_bob");
+  assert.deepEqual(
+    bobRelated.map((n) => n.id).sort(),
+    ["n_api", "n_spec", "n_ui"],
+  );
+
+  const attentionPreset = BUILTIN_SAVED_VIEWS.find((v) => v.presetKind === "attention_needed")!;
+  const attentionNodes = applySavedViewPreset(snap.nodes, snap.nodes, attentionPreset, "m_bob");
+  assert.deepEqual(
+    attentionNodes.map((n) => n.id),
+    ["n_api"],
+  );
+});
+
+test("Phases 1-3 desktop utils: parseReadonlyEvalJson, buildReadonlyTicketEvalPrompt, Inbox pendingAcceptanceBriefs & WeeklyReport acceptedDeliveriesInPeriod", () => {
+  // 1. parseReadonlyEvalJson handles raw JSON, fenced JSON, Claude --output-format json wrapper, and invalid text
+  const raw = parseReadonlyEvalJson(
+    '{"verdict":"conflict","confidence":0.91,"summary":"字段类型不一致","negotiationAction":"counter_propose","hardConstraints":["保留旧字段"],"proposedContract":{"title":"支付契约","items":["status: number"]}}',
+  );
+  assert.equal(raw?.verdict, "conflict");
+  assert.equal(raw?.negotiationAction, "counter_propose");
+  assert.deepEqual(raw?.hardConstraints, ["保留旧字段"]);
+  assert.equal(raw?.proposedContract?.title, "支付契约");
+
+  const fenced = parseReadonlyEvalJson(
+    '分析完成，结论如下：\n```json\n{"verdict":"aligned","confidence":0.95,"summary":"本地代码完全兼容","localFilesInspected":["src/api.ts"]}\n```',
+  );
+  assert.equal(fenced?.verdict, "aligned");
+  assert.deepEqual(fenced?.localFilesInspected, ["src/api.ts"]);
+
+  const claudeWrapped = parseReadonlyEvalJson(
+    JSON.stringify({
+      type: "result",
+      result:
+        '{"verdict":"impacted","confidence":0.88,"summary":"上游契约新增字段","acceptedContractHash":"ctr_123456"}',
+    }),
+  );
+  assert.equal(claudeWrapped?.verdict, "impacted");
+  assert.equal(claudeWrapped?.acceptedContractHash, "ctr_123456");
+
+  assert.equal(parseReadonlyEvalJson("not json at all"), null);
+  assert.equal(parseReadonlyEvalJson('{"verdict":"invalid_verdict","summary":"bad"}'), null);
+
+  // 2. buildReadonlyTicketEvalPrompt includes round-specific instructions & roundBriefText
+  const r1Prompt = buildReadonlyTicketEvalPrompt(
+    {
+      id: "ctkt_1",
+      workspaceId: "ws_1",
+      projectId: "p1",
+      scenario: "plan_alignment",
+      dedupeKey: "k1",
+      triggerSummary: "接口字段冲突",
+      involvedNodeIds: ["n1"],
+      requestedMemberIds: ["m_bob"],
+      groupVisibility: "project",
+      groupIds: [],
+      chainDossierText: "上游 PRD -> 后端接口",
+      contextPayload: {},
+      round: 1,
+      maxRounds: 3,
+      assessments: [],
+      status: "open",
+      deadlineAt: "2026-12-25T12:00:00.000Z",
+      createdAt: "2026-12-25T11:00:00.000Z",
+      updatedAt: "2026-12-25T11:00:00.000Z",
+    },
+    "后端接口研发",
+  );
+  assert.ok(r1Prompt.includes("第 1 轮独立代码核查"));
+
+  const r3Prompt = buildReadonlyTicketEvalPrompt(
+    {
+      id: "ctkt_3",
+      workspaceId: "ws_1",
+      projectId: "p1",
+      scenario: "plan_alignment",
+      dedupeKey: "k3",
+      triggerSummary: "最终表决",
+      involvedNodeIds: ["n1"],
+      requestedMemberIds: ["m_bob"],
+      groupVisibility: "project",
+      groupIds: [],
+      chainDossierText: "上游 -> 下游",
+      contextPayload: {},
+      round: 3,
+      maxRounds: 3,
+      roundBriefText: "上一轮契约哈希 ctr_aaa vs ctr_bbb",
+      assessments: [],
+      status: "open",
+      deadlineAt: "2026-12-25T12:00:00.000Z",
+      createdAt: "2026-12-25T11:00:00.000Z",
+      updatedAt: "2026-12-25T11:00:00.000Z",
+    },
+    "前端研发",
+  );
+  assert.ok(r3Prompt.includes("第 3 轮最终表决轮"));
+  assert.ok(r3Prompt.includes("上一轮契约哈希 ctr_aaa vs ctr_bbb"));
+
+  // 3. selectInboxSummary surfaces pendingAcceptanceBriefs per role (dev draft vs reviewer pending)
+  const devNode = makeNode({ id: "n_dev", title: "后端核销接口", ownerMemberIds: ["m_bob"] });
+  const nowIso = new Date().toISOString();
+  const snap = makeSnapshot([devNode]);
+  snap.acceptanceBriefs = [
+    {
+      id: "acb_draft",
+      workspaceId: "ws_1",
+      projectId: "p1",
+      sourceNodeId: "n_dev",
+      targetNodeIds: [],
+      reviewerMemberIds: ["m_chen"],
+      authorMemberId: "m_bob",
+      version: 1,
+      status: "draft_dev_review",
+      humanSummary: "待研发确认",
+      checklist: [{ id: "c1", title: "满减校验", expectedBehavior: "正常扣减", status: "pending" }],
+      regressionRisks: [],
+      caveats: [],
+      prRefs: [],
+      groupVisibility: "project",
+      groupIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "acb_sent",
+      workspaceId: "ws_1",
+      projectId: "p1",
+      sourceNodeId: "n_dev",
+      targetNodeIds: [],
+      reviewerMemberIds: ["m_chen"],
+      authorMemberId: "m_bob",
+      version: 2,
+      status: "awaiting_acceptance",
+      humanSummary: "待产品验收",
+      checklist: [{ id: "c2", title: "过期提示", expectedBehavior: "中文提示", status: "pending" }],
+      regressionRisks: [],
+      caveats: [],
+      prRefs: [],
+      groupVisibility: "project",
+      groupIds: [],
+      sentAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: "acb_done",
+      workspaceId: "ws_1",
+      projectId: "p1",
+      sourceNodeId: "n_dev",
+      targetNodeIds: [],
+      reviewerMemberIds: ["m_chen"],
+      authorMemberId: "m_bob",
+      version: 3,
+      status: "accepted",
+      humanSummary: "已通过业务验收",
+      checklist: [{ id: "c3", title: "全部通过", expectedBehavior: "通过", status: "passed" }],
+      regressionRisks: [],
+      caveats: [],
+      prRefs: [],
+      groupVisibility: "project",
+      groupIds: [],
+      decidedByMemberId: "m_chen",
+      decidedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  const bobInbox = selectInboxSummary(snap, "m_bob");
+  assert.deepEqual(
+    bobInbox.pendingAcceptanceBriefs.map((b) => b.id),
+    ["acb_draft"],
+  );
+  assert.equal(bobInbox.inboxCount, 1);
+
+  const chenInbox = selectInboxSummary(snap, "m_chen");
+  assert.deepEqual(
+    chenInbox.pendingAcceptanceBriefs.map((b) => b.id),
+    ["acb_sent"],
+  );
+  assert.equal(chenInbox.inboxCount, 1);
+
+  // 4. buildWeeklyReport counts acceptedDeliveriesInPeriod
+  const report = buildWeeklyReport({
+    snapshot: snap,
+    workspaceName: "测试空间",
+    locale: "zh",
+    rangeDays: 7,
+  });
+  assert.equal(report.summary.acceptedDeliveriesInPeriod, 1);
 });

@@ -384,6 +384,18 @@ export class SnapshotService {
           Boolean(!viewer || isAdminViewer || bot.createdByMemberId === viewer.id),
         ),
       );
+    const imIntegrations = this.host.imChannels.listProjectIntegrations(
+      projectId,
+      viewerMemberId,
+    );
+    const imIdentityBindings = this.host.imChannels.listVisibleImBindingsForViewer(
+      wsId,
+      viewerMemberId,
+    );
+    const acceptanceBriefs = this.host.acceptance.listProjectAcceptanceBriefs(
+      projectId,
+      viewerMemberId,
+    );
 
     const fileLeases = this.host.intel.listActiveFileLeases(projectId, viewerMemberId);
     const projectLore = this.host.intel.listProjectLore(projectId, viewerMemberId, {
@@ -417,6 +429,9 @@ export class SnapshotService {
       agentRuns,
       agentDispatches,
       chatBotChannels,
+      imIntegrations,
+      imIdentityBindings,
+      acceptanceBriefs,
       pendingGraphChangeSets,
       edgeOrigins,
       fileLeases,

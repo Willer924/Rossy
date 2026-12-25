@@ -339,6 +339,16 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
   },
   presencePrivacy: "full",
   sidebarPinned: false,
+  proactiveResponder: {
+    enabled: false,
+    runner: "auto",
+    timeoutSeconds: 60,
+    maxRunsPerHour: 10,
+    autoVoteTriage: true,
+    autoEvalTickets: true,
+    respectDnd: true,
+    activeCodexThreadId: "",
+  },
   notifications: {
     desktopEnabled: true,
     requests: true,
@@ -384,6 +394,10 @@ export function loadDeviceSettings(): DeviceSettingsV2 {
           showLeases: parsed.canvasOverlays?.showLeases ?? true,
           showPresence: parsed.canvasOverlays?.showPresence ?? true,
           showCoordinatorBadges: parsed.canvasOverlays?.showCoordinatorBadges ?? true,
+        },
+        proactiveResponder: {
+          ...DEFAULT_DEVICE_SETTINGS.proactiveResponder!,
+          ...(parsed.proactiveResponder ?? {}),
         },
         notifications: {
           ...DEFAULT_DEVICE_SETTINGS.notifications,

@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Command,
   Eye,
   FileText,
   GitBranch,
@@ -74,6 +75,11 @@ import { ToastStack, type ToastNotice } from "./components/ui/ToastStack";
 const AdminMetricsView = lazy(() =>
   import("./components/AdminMetricsView").then((m) => ({ default: m.AdminMetricsView })),
 );
+const CommandPaletteModal = lazy(() =>
+  import("./components/CommandPaletteModal").then((m) => ({
+    default: m.CommandPaletteModal,
+  })),
+);
 const AuthScreen = lazy(() =>
   import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
 );
@@ -124,6 +130,11 @@ const WorktreeRadarView = lazy(() =>
 );
 import { useTrackpadSwipeNav } from "./hooks/useTrackpadSwipeNav";
 import { setIdentityOrder } from "./tokens";
+import type { CommandPaletteAction } from "./utils/commandPalette";
+import {
+  enqueueProactiveTicketEval,
+  tryHotInjectToActiveCodex,
+} from "./utils/proactiveResponder";
 import type {
   DeviceSettingsV2,
   EnrichedWorkNode,
@@ -361,6 +372,10 @@ export function App() {
   const isApplyingNavRef = useRef(false);
 
   // Modals
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [requestedListView, setRequestedListView] = useState<{ id: string; nonce: number } | null>(
+    null,
+  );
   const [showNewNodeModal, setShowNewNodeModal] = useState(false);
   const [showWeeklyReportModal, setShowWeeklyReportModal] = useState(false);
   const [showTeamLoreModal, setShowTeamLoreModal] = useState(false);
@@ -894,7 +909,8 @@ export function App() {
   }, [serverOnline, offlineFailures, activeProfile, loadProjectsAndSnapshot]);
 
   const hasBlockingDialog = Boolean(
-    showNewNodeModal ||
+    showCommandPalette ||
+      showNewNodeModal ||
       showWeeklyReportModal ||
       showTeamLoreModal ||
       showEfficiencyModal ||
@@ -974,9 +990,7 @@ export function App() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSettingsSection(null);
-        setActiveTab("workflow");
-        setTimeout(() => searchInputRef.current?.focus(), 20);
+        setShowCommandPalette((v) => !v);
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
@@ -986,6 +1000,12 @@ export function App() {
       }
       if (hasOpenModal) return;
       if (inEditable) return;
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setActiveTab("workflow");
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+        return;
+      }
       if (e.key === "Escape" && reviewingChangeSetId) {
         e.preventDefault();
         handleCloseChangeSetReview();
@@ -1340,17 +1360,77 @@ export function App() {
               data.severity === "urgent",
             );
           }
-        } else if (eventType === "coordinator.ticket_opened") {
+        } else if (
+          eventType === "coordinator.ticket_opened" ||
+          eventType === "coordinator.round_advanced"
+        ) {
           const reqMembers = Array.isArray(data.requestedMemberIds)
             ? (data.requestedMemberIds as string[])
             : [];
+          const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
+          const roundNum = typeof data.round === "number" ? data.round : 1;
           if (reqMembers.includes(memberId)) {
             notify(
               "coordinationTickets",
-              "Rossy：跨成员联合评估工单",
-              "你的个人 Agent 收到一份新的跨节点协同评估工单",
+              roundNum > 1
+                ? `Rossy：第 ${roundNum} 轮多方协商推进`
+                : "Rossy：跨成员联合评估工单",
+              roundNum > 1
+                ? "你的个人 Agent 收到新一轮协商简报，等待复核回应"
+                : "你的个人 Agent 收到一份新的跨节点协同评估工单",
             );
+            // Phase 3: Opt-in local read-only background responder
+            const pCfg = ds.proactiveResponder;
+            const dndBlocked = Boolean(
+              pCfg?.respectDnd && ds.notifications.dndEnabled,
+            );
+            if (pCfg?.enabled && pCfg.autoEvalTickets && ticketId && !dndBlocked) {
+              const snap = snapshotRef.current;
+              const me = snap?.members.find((m) => m.id === memberId);
+              enqueueProactiveTicketEval({
+                ticketId,
+                projectId,
+                memberSummary: me?.manifest.summary ?? "研发成员",
+                deviceSettings: ds,
+                onDirtyWorkspaceDetected: () => {
+                  const latestDs = deviceSettingsRef.current;
+                  handleUpdateDeviceSettings({
+                    ...latestDs,
+                    proactiveResponder: {
+                      ...(latestDs.proactiveResponder ?? pCfg),
+                      enabled: false,
+                    },
+                  });
+                  showToast("安全熔断：后台只读评估检测到工作区变动，已自动关闭主动响应器");
+                },
+                onSubmitted: (summary) => {
+                  showToast(`本地只读 Agent 已自动提交评估：${summary.slice(0, 48)}`);
+                },
+              });
+            }
           }
+        } else if (eventType === "acceptance_brief.created") {
+          showToast("已生成研发交付验收清单草稿，请确认测试环境后发给验收方");
+        } else if (eventType === "acceptance_brief.sent") {
+          const reviewers = Array.isArray(data.reviewerMemberIds)
+            ? (data.reviewerMemberIds as string[])
+            : [];
+          if (reviewers.includes(memberId)) {
+            notify(
+              "handoffs",
+              "Rossy：收到研发交付待验收清单",
+              "研发已发出新版验收清单，点击打开逐条核验或一键通过",
+              true,
+            );
+            showToast("收到研发交付验收清单，请在节点文档页查看并核验");
+          }
+        } else if (eventType === "acceptance_brief.decided") {
+          const dec = typeof data.decision === "string" ? data.decision : "";
+          showToast(
+            dec === "accept"
+              ? "验收清单已通过，下游流程已同步放行"
+              : "验收清单已被打回修改，已在研发节点创建阻塞修复请求",
+          );
         } else if (eventType === "agent_session.updated") {
           const st = typeof data.state === "string" ? data.state : "";
           const planStatus = typeof data.planStatus === "string" ? data.planStatus : "";
@@ -1381,6 +1461,14 @@ export function App() {
               steerBody.slice(0, 80),
               isUrgent,
             );
+            if (ds.proactiveResponder?.enabled && ds.proactiveResponder.activeCodexThreadId?.trim()) {
+              void tryHotInjectToActiveCodex({
+                deviceSettings: ds,
+                projectId,
+                targetId: String(data.directiveId ?? "steering"),
+                message: `[Rossy 中途纠偏指令] ${steerBody}`,
+              });
+            }
           }
         } else if (eventType === "file_lease.updated") {
           const conflictCount = Number(data.conflictCount ?? 0);
@@ -1396,12 +1484,30 @@ export function App() {
         } else if (eventType === "agent_dispatch.updated") {
           const reason = typeof data.reason === "string" ? data.reason : "";
           const targetMember = typeof data.memberId === "string" ? data.memberId : "";
+          const recipientMember = typeof data.recipientMemberId === "string" ? data.recipientMemberId : "";
+          const status = typeof data.status === "string" ? data.status : "";
           const agentLabel = typeof data.agentName === "string" ? data.agentName : "个人 Agent";
           if (
             (reason === "artifact.read_by_agent" || reason === "agent_dispatch.consumed") &&
             targetMember === memberId
           ) {
             showToast(`${agentLabel} 已自动读取你同意的交接内容`);
+          } else if (
+            status === "approved_for_agent" &&
+            recipientMember === memberId &&
+            ds.proactiveResponder?.enabled &&
+            ds.proactiveResponder.activeCodexThreadId?.trim()
+          ) {
+            const dspId = typeof data.dispatchId === "string" ? data.dispatchId : "dispatch";
+            const artId = typeof data.artifactId === "string" ? data.artifactId : "";
+            void tryHotInjectToActiveCodex({
+              deviceSettings: ds,
+              projectId,
+              targetId: dspId,
+              message: artId
+                ? `我已同意你读取 Rossy 交接文档 (artifactId=${artId})，请调用 rossy_read_artifact 读取完整正文并核对当前实现。`
+                : `我已同意你读取 Rossy 最新交接任务 (dispatchId=${dspId})，请调用 rossy_get_my_inbox 同步并处理。`,
+            });
           }
         }
       },
@@ -3171,8 +3277,18 @@ export function App() {
                   )}
                 </div>
 
-                {/* Right: Compact Search + Filter Popover + Only Mine + Map/List + New Node */}
+                {/* Right: Command Palette + Compact Search + Filter Popover + Only Mine + Map/List + New Node */}
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="header-command-palette-btn"
+                    onClick={() => setShowCommandPalette(true)}
+                    title={t(`全局命令面板（${SHORTCUTS.search}）`, `Command Palette (${SHORTCUTS.search})`)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-rule bg-surface px-2 text-caption font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
+                  >
+                    <Command className="h-3.5 w-3.5" />
+                    <span className="font-mono text-ink-3">{SHORTCUTS.search}</span>
+                  </button>
                   {activeTab === "workflow" && (
                     <>
                       <div className="relative w-32 transition-[width] focus-within:w-44">
@@ -3181,7 +3297,7 @@ export function App() {
                           ref={searchInputRef}
                           value={filter.q}
                           onChange={(e) => setFilter((f) => ({ ...f, q: e.target.value }))}
-                          placeholder={t(`搜索 ${SHORTCUTS.search}`, `Search ${SHORTCUTS.search}`)}
+                          placeholder={t("筛选 /", "Filter /")}
                           aria-label={t("搜索事项", "Search nodes")}
                           className="h-8 w-full rounded-btn border border-transparent bg-sunken pl-8 pr-2 text-caption text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-rule-strong focus:bg-surface"
                         />
@@ -3622,7 +3738,15 @@ export function App() {
                       snapshot={snapshot}
                       filteredNodes={filteredNodes}
                       currentMemberId={currentMemberId}
+                      filter={filter}
+                      requestedViewId={requestedListView}
+                      onApplyFilter={(patch) => setFilter((prev) => ({ ...prev, ...patch }))}
                       onLocateOnMap={(nid) => handleSelectNode(nid)}
+                      onSwitchToCanvas={(nid) => {
+                        setWorkflowViewMode("map");
+                        handleSelectNode(nid);
+                        setInspectorCollapsed(false);
+                      }}
                       onRequestDeleteNode={setPendingDeleteNode}
                       onRefresh={refreshWorkspace}
                       onToast={showToast}
@@ -4297,6 +4421,95 @@ export function App() {
           </div>
         );
       })()}
+
+      {/* Global Command Palette (Cmd/Ctrl+K) */}
+      {showCommandPalette && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={showCommandPalette}
+            snapshot={snapshot}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            currentMemberId={currentMemberId}
+            workflowViewMode={workflowViewMode}
+            hasActiveFilter={hasActiveFilter}
+            onClose={() => setShowCommandPalette(false)}
+            onToast={showToast}
+            onExecute={async (action: CommandPaletteAction) => {
+              switch (action.type) {
+                case "approve_dispatch":
+                  try {
+                    await rossyApi.approveAgentDispatch(action.dispatchId);
+                    showToast(`已同意并推给个人 Agent: ${action.title}`);
+                    await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
+                  } catch (err) {
+                    showToast(trError(err instanceof Error ? err.message : String(err)));
+                  }
+                  break;
+                case "select_node":
+                  setSettingsSection(null);
+                  setActiveTab("workflow");
+                  if (action.switchToMap) setWorkflowViewMode("map");
+                  handleSelectNode(action.nodeId);
+                  setInspectorCollapsed(false);
+                  break;
+                case "switch_tab":
+                  setSettingsSection(null);
+                  setActiveTab(action.tab);
+                  break;
+                case "switch_workflow_mode":
+                  setSettingsSection(null);
+                  setActiveTab("workflow");
+                  setWorkflowViewMode(action.mode);
+                  break;
+                case "new_node":
+                  setSettingsSection(null);
+                  setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
+                  setShowNewNodeModal(true);
+                  break;
+                case "filter_mine":
+                  setSettingsSection(null);
+                  setActiveTab("workflow");
+                  setFilter((f) => ({ ...f, memberId: currentMemberId }));
+                  break;
+                case "filter_blocked":
+                  setSettingsSection(null);
+                  setActiveTab("workflow");
+                  setFilter(INITIAL_FILTER);
+                  setWorkflowViewMode("list");
+                  setRequestedListView({ id: "builtin_attention", nonce: Date.now() });
+                  break;
+                case "clear_filters":
+                  setFilter(INITIAL_FILTER);
+                  showToast("已清除全部筛选");
+                  break;
+                case "open_team_lore":
+                  setSettingsSection(null);
+                  setShowTeamLoreModal(true);
+                  break;
+                case "open_efficiency":
+                  setSettingsSection(null);
+                  setShowEfficiencyModal(true);
+                  break;
+                case "open_weekly_report":
+                  setSettingsSection(null);
+                  setShowWeeklyReportModal(true);
+                  break;
+                case "switch_project":
+                  setSettingsSection(null);
+                  setSelectedNodeId(null);
+                  handleCloseChangeSetReview();
+                  setFilter(INITIAL_FILTER);
+                  await loadProjectsAndSnapshot(action.projectId, currentMemberId);
+                  break;
+                case "open_settings":
+                  setSettingsSection(action.sectionId);
+                  break;
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Bottom-right Toast Stack with Undo support */}
       <ToastStack

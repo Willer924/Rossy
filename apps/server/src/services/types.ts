@@ -1,4 +1,5 @@
 import type {
+  AcceptanceBrief,
   AgentDispatchItem,
   AgentExecutionRun,
   AgentSession,
@@ -11,10 +12,12 @@ import type {
   GraphChangeSet,
   McpAuditLogEntry,
   Member,
+  MemberImIdentityBinding,
   PrivateDraft,
   Project,
   ProjectChatBotChannel,
   ProjectGroup,
+  ProjectImAppIntegration,
   ProjectLoreEntry,
   ProjectPresenceMember,
   SteeringDirective,
@@ -51,6 +54,9 @@ export interface ProjectSnapshot {
   /** Strictly scoped to viewerMemberId only (consent queue & Agent read receipts). */
   agentDispatches: AgentDispatchItem[];
   chatBotChannels: ProjectChatBotChannel[];
+  imIntegrations?: ProjectImAppIntegration[];
+  imIdentityBindings?: MemberImIdentityBinding[];
+  acceptanceBriefs?: AcceptanceBrief[];
   pendingGraphChangeSets: GraphChangeSet[];
   edgeOrigins: EdgeOriginRecord[];
   fileLeases: FileLease[];
@@ -109,4 +115,9 @@ export interface RossyServiceOptions {
   maxNodesPerProject?: number;
   maxUploadBytesPerWorkspace?: number;
   coordinatorOptions?: CoordinatorServiceOptions;
+  imChannelOptions?: {
+    fetchImpl?: typeof fetch;
+    secretEncryptionKey?: string;
+    allowPrivateApiHosts?: boolean;
+  };
 }

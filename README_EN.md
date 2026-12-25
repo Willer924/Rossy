@@ -12,9 +12,10 @@
     <a href="https://getrossy.me/?lang=en"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.5%20(17%20Tools)-c4452b.svg" alt="MCP v0.5" />
+    <img src="https://img.shields.io/badge/MCP-v0.5%20(26%20Tools)-c4452b.svg" alt="MCP v0.5 (26 Tools)" />
+    <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
-    <img src="https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
+    <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
   </p>
 </div>
 
@@ -49,23 +50,23 @@ Rossy **never replaces your favorite personal AI agent** and never locks your te
 
 ## Key Capabilities
 
-1. **Consent-First Zero-Copy Spec Handoff (Native Hook Plugins)**
-   - Upstream teammates or agents publish versioned (`v1 / v2`) Markdown handoff specs via `rossy_publish_artifact`, automatically routed along dependency edges to downstream owners.
-   - **Strict Human Consent Boundary**: Neither Hooks nor MCP ever expose spec bodies until the recipient clicks **Approve &amp; Push to Agent**. Once approved, native plugins for **Antigravity (`PreInvocation`)** and **Codex / WorkBuddy / Claude Code (`UserPromptSubmit`)** inject the full spec automatically on your next prompt and write back live green read receipts (`Read by <Agent>`).
-2. **1-Click GitHub OAuth &amp; 30-Second "Send to AI to Auto-Install"**
-   - Sign in instantaneously with **GitHub OAuth** (or email verification) and pick your OS (`macOS / Linux` or `Windows`) + AI tool in the onboarding wizard.
-   - Send a single copyable prompt straight to your AI agent (or run one shell command) to install **MCP + Collaboration Skill + Zero-Copy Hook** in 30 seconds — then run the built-in 30-second **Simulated Teammate Handoff Drill** solo before inviting your team.
-3. **AI Ghost Graph Proposals (`GraphChangeSet`)**
-   - Agents submit structured graph &amp; dependency proposals over MCP that render directly on the canvas as dashed ghost previews. Confirm or dismiss in one click with full undo support.
-   - Blocking requests automatically match or materialize pending-owner nodes to keep cross-person dependencies accurate.
-4. **Zero-Manual-Status Dual-Track Canvas (Engineering + General)**
-   - Node states (`In Progress / Needs Review / Awaiting Owner / Blocked / Done / Not Started`) are derived automatically from threads, upstream dependencies, local Git worktrees, GitHub PR/CI webhooks, and agent actions.
-   - Clean 3-tab right inspector (**Discussion / Docs / Details**) keeps handoff specs and version history front and center.
-5. **Slack / Feishu / DingTalk / WeCom Group Bot Alerts**
-   - Project-level webhooks with native **Slack Block Kit**, **Feishu Interactive Cards (HMAC-signed)**, **DingTalk Markdown (HMAC-signed)**, and **WeCom Markdown** adapters.
-   - Automatically posts deep links to nodes on new blocking requests, handoff specs, and pending ghost graph proposals — with built-in SSRF validation and strict `group_only` privacy filtering.
-6. **Self-Hosted Private &amp; Multi-Tenant Cloud — Full Data Sovereignty**
-   - Single-file SQLite WAL persistence with strict `workspace_id` isolation, scoped per-member agent tokens, instant rotation/revocation, and zero external runtime dependencies.
+1. **Consent-First Zero-Copy Spec Handoff + Feishu Cloud Doc Snapshots (Native Hook Plugins)**
+   - Upstream teammates or agents publish versioned (`v1 / v2`) Markdown handoff specs via `rossy_publish_artifact`, or paste **Feishu Docx / Wiki URLs** to automatically snapshot structured Markdown into Rossy (with 1-click re-sync & inline Diff).
+   - **Strict Human Consent Boundary**: Neither Hooks nor MCP expose spec bodies until the recipient clicks **Approve &amp; Push to Agent**. Once approved, native plugins for **Antigravity (`PreInvocation`)** and **Codex / WorkBuddy / Claude Code (`UserPromptSubmit`)** inject the full spec, mid-flight steering directives, and matched Team Lore on your next prompt and write back live green read receipts (`Read by <Agent>`).
+2. **Bidirectional Enterprise IM App Bridge (Feishu / DingTalk / WeCom) + Webhook Fallback**
+   - Connect self-built enterprise apps (credentials AES-256-GCM encrypted at rest) for 5-second in-chat workflows: `@Rossy` inbound intake (auto-snapshotting attached Feishu Docs), **1-on-1 DM interactive cards** for Consent-First handoffs, `owner_private` draft sign-offs, and Steward steering, plus **group clarification cards** (with strict `group_only` isolation) and member email auto-mapping.
+   - Keeps zero-config **Feishu / DingTalk / WeCom / Slack Group Webhooks** (7 event types + weekly digests) as a lightweight fallback.
+3. **Collab-Intel Suite &amp; Rossy Steward 4-Tier Federated Co-Coordination**
+   - **Pre-Edit Collision Guardrails**: local Git Worktree Conflict Radar + **Advisory File &amp; Glob Leases** (`FileLease`) with protected-path advisories;
+   - **Project Team Lore, Live Sessions, Mid-Flight Steering, Multiplayer Presence &amp; Efficiency Dashboard**: exportable to `AGENTS.md` and Cursor `.mdc` rules;
+   - **Rossy Steward**: `Layer 0 0-token gatekeeper → Redacted-Hop privacy-safe multi-hop dossier → 1-round federated local Agent co-review → bounded 5-step sandboxed loop` (BYOK / local Ollama / trial pool / 0-token rules fallback) catching handoff contract drift, plan collisions, and cascade blockers.
+4. **Dual-Track DAG Canvas ↔ Grouped List View + `⌘K` Command Palette + Ghost Graph Proposals**
+   - Objective zero-manual-status inference from threads, dependencies, worktrees, and GitHub PR/CI webhooks, paired with `GraphChangeSet` ghost previews and atomic undo.
+   - Built-in **`⌘K` Command Palette** (instant pending handoff approvals, fuzzy node jump, 1-click MCP URI copy, project &amp; Settings jumps) and **Grouped List View with Saved Views** (`By Status / Owner / Track / Group / Flat`).
+5. **30-Second Auto-Install + Settings Center 2.0 (4 Groups · 14 Pages)**
+   - Sign in with **GitHub OAuth** or email, send one copyable prompt to your AI to install **26 MCP Tools + Skill + Zero-Copy Hook**, run the 30-second simulated teammate drill, and manage sessions, federation, leases, bots, and MCP audit logs in Settings Center 2.0.
+6. **Zero Runtime Dependencies · Self-Hosted Private &amp; Multi-Tenant Cloud**
+   - Pure Node 24 server (`node:sqlite` WAL + `node:crypto` + `node:http` SSE/Streamable HTTP MCP), SHA-256 hashed agent tokens, PoW anti-abuse shield, **macOS &amp; Windows Tauri 2 native desktop apps**, and embedded **Web Companion**.
 
 ---
 
@@ -125,11 +126,11 @@ npm run tauri:build
 ```text
 Rossy/
 ├── apps/
-│   ├── server/          # Sync Server (Node 24+ node:sqlite WAL + SSE + Streamable HTTP MCP + OAuth + Chat Bots)
-│   └── desktop/         # Tauri 2 + React + Vite + React Flow (also builds the embedded Web Companion)
+│   ├── server/          # Sync Server (Zero runtime deps · Node 24 node:sqlite WAL + SSE + Streamable HTTP MCP + Steward + Feishu/DingTalk/WeCom Bridge)
+│   └── desktop/         # Tauri 2 (macOS/Windows) + React 19 + Vite + React Flow (⌘K Command Palette, Grouped List View, Settings 2.0 & Web Companion)
 ├── packages/
-│   ├── protocol/        # Status inference, dual-track permissions, workspace isolation, conflict & GraphChangeSet rules
-│   ├── mcp-server/      # Standard Rossy MCP Server (17 Tools) & Zero-Copy Hook Runner (rossy-hook.mjs)
+│   ├── protocol/        # Status inference, dual-track permissions, workspace isolation, leases/conflicts, GraphChangeSet & Steward rules
+│   ├── mcp-server/      # Standard Rossy MCP Server (26 Tools + 4 Resources + 4 Prompts) & Zero-Copy Hook Runner (rossy-hook.mjs)
 │   ├── plugins/         # Antigravity / Codex / WorkBuddy / Claude Code plugin templates & cross-platform installer
 │   └── skill/           # Universal Agent Collaboration SOP (SKILL.md v0.5)
 ├── connectors/          # Heterogeneous Agent connector templates (OpenClaw / LangGraph / custom)

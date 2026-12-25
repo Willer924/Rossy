@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, findFileLeaseConflicts, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type AgentSessionState, type ArtifactRole, type CoordinationAssessmentVerdict, type CoordinatorConflictKind, type CoordinatorEvidenceSourceKind, type FileConflictAdvisory, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectLoreCategory, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
+import { agentHasScope, detectWorktreeConflicts, evaluateAgentAccess, findFileLeaseConflicts, getAllParentIds, requiredScopeForMcpResource, requiredScopeForMcpTool, type AgentScope, type AgentSessionState, type ArtifactRole, type CoordinationAssessmentVerdict, type CoordinatorConflictKind, type CoordinatorEvidenceSourceKind, type FileConflictAdvisory, type GraphChangeSetSource, type GraphOp, type InferredNodeStatus, type McpAuditLogEntry, type NegotiationActionKind, type OwnershipVerdict, type PriorityLevel, type Project, type ProjectLoreCategory, type ProjectTrack, type RiskFlag, type SimilarItemMatch, type StructuredContractSpec, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
 import { ROSSY_MCP_PROMPTS, ROSSY_MCP_RESOURCES, ROSSY_MCP_RESOURCE_TEMPLATES, ROSSY_MCP_TOOLS } from "../../../../packages/mcp-server/src/tools.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredAgentIdentity } from "../store.ts";
@@ -1179,7 +1179,76 @@ export class McpService {
           ...(Array.isArray(args.localFilesInspected)
             ? { localFilesInspected: args.localFilesInspected.map(String) }
             : {}),
+          ...(typeof args.negotiationAction === "string"
+            ? { negotiationAction: args.negotiationAction as NegotiationActionKind }
+            : {}),
+          ...(Array.isArray(args.hardConstraints)
+            ? { hardConstraints: args.hardConstraints.map(String) }
+            : {}),
+          ...(Array.isArray(args.flexibilities)
+            ? { flexibilities: args.flexibilities.map(String) }
+            : {}),
+          ...(args.proposedContract && typeof args.proposedContract === "object"
+            ? {
+                proposedContract: {
+                  title: String((args.proposedContract as Record<string, unknown>).title ?? ""),
+                  items: Array.isArray((args.proposedContract as Record<string, unknown>).items)
+                    ? ((args.proposedContract as Record<string, unknown>).items as unknown[]).map(
+                        String,
+                      )
+                    : [],
+                  ...(typeof (args.proposedContract as Record<string, unknown>).compatibilityNote ===
+                  "string"
+                    ? {
+                        compatibilityNote: String(
+                          (args.proposedContract as Record<string, unknown>).compatibilityNote,
+                        ),
+                      }
+                    : {}),
+                } as StructuredContractSpec,
+              }
+            : {}),
+          ...(typeof args.acceptedContractHash === "string"
+            ? { acceptedContractHash: args.acceptedContractHash }
+            : {}),
         });
+      }
+
+      case "rossy_publish_acceptance_brief": {
+        const nodeId = String(args.nodeId ?? "").trim();
+        if (!nodeId) throw this.host.access.httpError("缺少 nodeId", 400);
+        const checklist = Array.isArray(args.checklist)
+          ? (args.checklist as Array<Record<string, unknown>>)
+              .filter((c) => c && typeof c.title === "string")
+              .map((c) => ({
+                title: String(c.title),
+                ...(typeof c.expectedBehavior === "string"
+                  ? { expectedBehavior: c.expectedBehavior }
+                  : {}),
+                ...(typeof c.sourceRef === "string" ? { sourceRef: c.sourceRef } : {}),
+                ...(typeof c.evidence === "string" ? { evidence: c.evidence } : {}),
+              }))
+          : undefined;
+        const brief = this.host.acceptance.createAcceptanceBrief(auth, nodeId, {
+          ...(typeof args.humanSummary === "string" ? { humanSummary: args.humanSummary } : {}),
+          ...(typeof args.testEntryUrl === "string" ? { testEntryUrl: args.testEntryUrl } : {}),
+          ...(typeof args.testCredentialsHint === "string"
+            ? { testCredentialsHint: args.testCredentialsHint }
+            : {}),
+          ...(checklist ? { checklist } : {}),
+          ...(Array.isArray(args.regressionRisks)
+            ? { regressionRisks: args.regressionRisks.map(String) }
+            : {}),
+          ...(Array.isArray(args.caveats) ? { caveats: args.caveats.map(String) } : {}),
+          ...(Array.isArray(args.reviewerMemberIds)
+            ? { reviewerMemberIds: args.reviewerMemberIds.map(String) }
+            : {}),
+        });
+        return {
+          status: brief.status,
+          brief,
+          hint: "验收清单草稿已生成（draft_dev_review），待研发负责人 5 秒确认测试环境就绪后即可一键发送给非研发验收方。",
+        };
       }
 
       default:

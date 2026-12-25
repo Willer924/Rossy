@@ -18,6 +18,8 @@ import { McpService } from "./services/mcp.service.ts";
 import { AuthWorkspaceService } from "./services/auth-workspace.service.ts";
 import { GraphChangeSetService } from "./services/graph-changeset.service.ts";
 import { ChatBotService } from "./services/chatbot.service.ts";
+import { ImChannelService } from "./services/im-channel.service.ts";
+import { AcceptanceBriefService } from "./services/acceptance.service.ts";
 import { CollaborationIntelService } from "./services/collaboration-intel.service.ts";
 import { CoordinatorService } from "./services/coordinator.service.ts";
 import type {
@@ -94,6 +96,8 @@ export class RossyService {
   readonly auth: AuthWorkspaceService;
   readonly graph: GraphChangeSetService;
   readonly chatBots: ChatBotService;
+  readonly imChannels: ImChannelService;
+  readonly acceptance: AcceptanceBriefService;
   readonly intel: CollaborationIntelService;
   readonly coordinator: CoordinatorService;
 
@@ -195,6 +199,8 @@ export class RossyService {
     this.auth = new AuthWorkspaceService(this);
     this.graph = new GraphChangeSetService(this);
     this.chatBots = new ChatBotService(this);
+    this.imChannels = new ImChannelService(this, options.imChannelOptions);
+    this.acceptance = new AcceptanceBriefService(this);
     this.intel = new CollaborationIntelService(this);
     this.coordinator = new CoordinatorService(this, options.coordinatorOptions);
 
@@ -203,9 +209,11 @@ export class RossyService {
     this.graph.startStaleSweeper();
     this.collab.recoverPendingTriages();
     this.coordinator.start();
+    this.imChannels.start();
   }
 
   dispose(): void {
+    this.imChannels.dispose();
     this.coordinator.dispose();
     this.snapshot.dispose();
     this.collab.dispose();
@@ -1526,5 +1534,17 @@ export class RossyService {
     ...args: Parameters<CoordinatorService["forceConvergeTicket"]>
   ) {
     return this.coordinator.forceConvergeTicket(...args);
+  }
+
+  claimLocalEvalForTicket(
+    ...args: Parameters<CoordinatorService["claimLocalEvalForTicket"]>
+  ) {
+    return this.coordinator.claimLocalEvalForTicket(...args);
+  }
+
+  releaseLocalEvalForTicket(
+    ...args: Parameters<CoordinatorService["releaseLocalEvalForTicket"]>
+  ) {
+    return this.coordinator.releaseLocalEvalForTicket(...args);
   }
 }

@@ -67,7 +67,13 @@ function formatEngineBadge(
   };
 }
 
-function scenarioBadgeLabel(scenario: CoordinatorProposal["scenario"], isZh: boolean): string {
+function scenarioBadgeLabel(
+  scenario: CoordinatorProposal["scenario"],
+  kind: CoordinatorProposal["kind"],
+  isZh: boolean,
+): string {
+  if (kind === "negotiation_consensus") return isZh ? "多轮协商共识" : "Negotiated Consensus";
+  if (kind === "negotiation_decision_matrix") return isZh ? "协商待拍板矩阵" : "Decision Matrix";
   if (scenario === "handoff_drift") return isZh ? "文档更新提醒" : "Doc Update";
   if (scenario === "plan_alignment") return isZh ? "方案冲突预警" : "Plan Conflict";
   return isZh ? "进度卡滞提醒" : "Blocker Alert";
@@ -88,6 +94,9 @@ function formatTraceStepName(toolName: string, isZh: boolean): string {
     deterministic_handoff_drift: { zh: "识别新版交接文档", en: "Detect updated handoff" },
     deterministic_plan_overlap: { zh: "识别文件重叠", en: "Detect file overlap" },
     open_federated_ticket: { zh: "分发给成员个人 AI", en: "Dispatch to team Agents" },
+    negotiation_advance_round: { zh: "推进下一轮结构化协商", en: "Advance negotiation round" },
+    negotiation_consensus: { zh: "多轮协商达成共识", en: "Consensus reached" },
+    negotiation_decision_matrix: { zh: "汇总方案对比决策矩阵", en: "Synthesize decision matrix" },
     federated_convergence: { zh: "收敛各方 AI 结论", en: "Converge Agent assessments" },
     federated_in_place_enrichment: { zh: "本地 AI 就地复核升级", en: "Local Agent in-place upgrade" },
     dag_blocker_patrol: { zh: "巡检关键路径阻断", en: "Scan critical-path blockers" },
@@ -164,6 +173,9 @@ export function CoordinatorProposalCard({
       `${proposal.title}: ${proposal.rationale}`,
   );
   const [showCommentEditor, setShowCommentEditor] = useState(false);
+  const [saveToLore, setSaveToLore] = useState(
+    proposal.kind === "negotiation_consensus",
+  );
 
   async function toggleTrace() {
     const next = !showTrace;
@@ -195,6 +207,9 @@ export function CoordinatorProposalCard({
           body: (editedBodies[target.targetNodeId] ?? target.suggestedSteeringBody).trim(),
           priority: target.priority,
         })),
+        ...(saveToLore && proposal.kind === "negotiation_consensus"
+          ? { saveConsensusToLore: true }
+          : {}),
       });
       onMarkRead?.();
       onToast(
@@ -204,6 +219,28 @@ export function CoordinatorProposalCard({
         ),
       );
       setEditing(false);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChooseDecisionOption(optionId: string, optionLabel: string) {
+    setBusy(true);
+    try {
+      const res = await rossyApi.resolveCoordinatorProposal(proposal.id, {
+        decision: "accept",
+        chosenOptionId: optionId,
+        ...(saveToLore ? { saveConsensusToLore: true } : {}),
+      });
+      onMarkRead?.();
+      onToast(
+        res.createdLoreId
+          ? t(`已拍板采用 ${optionLabel} 并写入团队记忆`, `Selected ${optionLabel} and saved to Team Lore`)
+          : t(`已拍板采用 ${optionLabel} 并同步至节点`, `Selected ${optionLabel}`),
+      );
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -326,8 +363,15 @@ export function CoordinatorProposalCard({
             ) : (
               <Compass className="h-3 w-3" />
             )}
-            {scenarioBadgeLabel(proposal.scenario, isZh)}
+            {scenarioBadgeLabel(proposal.scenario, proposal.kind, isZh)}
           </span>
+          {typeof proposal.actionPayload.negotiationRoundsCompleted === "number" && (
+            <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-2">
+              {isZh
+                ? `${proposal.actionPayload.negotiationRoundsCompleted} 轮协商`
+                : `${proposal.actionPayload.negotiationRoundsCompleted} rounds`}
+            </span>
+          )}
           <span className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 font-medium ${engineBadge.cls}`}>
             <Sparkles className="h-3 w-3" />
             {engineBadge.label}
@@ -368,6 +412,102 @@ export function CoordinatorProposalCard({
       <p className="mt-1 text-caption leading-relaxed text-ink-2">
         {proposal.rationale}
       </p>
+
+      {/* Phase 2: Negotiated Consensus Contract Summary */}
+      {proposal.kind === "negotiation_consensus" && proposal.actionPayload.consensusContract && (
+        <div className="mt-2.5 space-y-1.5 rounded-btn border border-rule bg-paper p-2.5 text-caption">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-ink">
+              {proposal.actionPayload.consensusContract.title}
+            </span>
+            {proposal.actionPayload.consensusContract.contractHash && (
+              <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-3">
+                {proposal.actionPayload.consensusContract.contractHash}
+              </span>
+            )}
+          </div>
+          <ul className="list-disc space-y-0.5 pl-4 text-ink">
+            {proposal.actionPayload.consensusContract.items.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+          {proposal.actionPayload.consensusContract.compatibilityNote && (
+            <div className="text-ink-2">
+              {t("兼容方案：", "Compatibility: ")}
+              {proposal.actionPayload.consensusContract.compatibilityNote}
+            </div>
+          )}
+          <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
+            <input
+              type="checkbox"
+              checked={saveToLore}
+              onChange={(e) => setSaveToLore(e.target.checked)}
+              className="accent-ink"
+            />
+            {t("签字生效时同步固化为项目团队记忆 (Team Lore)", "Also save agreed contract to Team Lore")}
+          </label>
+        </div>
+      )}
+
+      {/* Phase 2: Structured Option A vs Option B Decision Matrix */}
+      {proposal.kind === "negotiation_decision_matrix" &&
+        (proposal.actionPayload.decisionOptions?.length ?? 0) > 0 && (
+          <div className="mt-2.5 space-y-2 text-caption">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {proposal.actionPayload.decisionOptions!.map((opt) => (
+                <div
+                  key={opt.optionId}
+                  className="flex flex-col justify-between space-y-2 rounded-btn border border-rule bg-paper p-2.5"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold text-ink">{opt.label}</span>
+                      <span className="font-mono text-ink-3">{opt.proposedByAgentName}</span>
+                    </div>
+                    <div className="text-ink">{opt.summary}</div>
+                    {opt.hardConstraints.length > 0 && (
+                      <div className="text-ink-2">
+                        <span className="font-medium text-warn">{t("硬约束：", "Constraints: ")}</span>
+                        {opt.hardConstraints.join("；")}
+                      </div>
+                    )}
+                    {opt.tradeoffs.length > 0 && (
+                      <div className="text-ink-3">
+                        <span className="font-medium">{t("权衡：", "Tradeoffs: ")}</span>
+                        {opt.tradeoffs.join("；")}
+                      </div>
+                    )}
+                    {opt.affectedFiles.length > 0 && (
+                      <div className="truncate font-mono text-ink-3">
+                        {opt.affectedFiles.join(", ")}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleChooseDecisionOption(opt.optionId, opt.label);
+                    }}
+                    className="w-full rounded-btn bg-ink px-2.5 py-1 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                  >
+                    {t(`拍板采用 ${opt.label}`, `Select ${opt.label}`)}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
+              <input
+                type="checkbox"
+                checked={saveToLore}
+                onChange={(e) => setSaveToLore(e.target.checked)}
+                className="accent-ink"
+              />
+              {t("拍板后同步将选定方案写入团队记忆 (Team Lore)", "Save chosen decision to Team Lore")}
+            </label>
+          </div>
+        )}
 
       {/* Evidence Quotes */}
       {proposal.evidence.length > 0 && (

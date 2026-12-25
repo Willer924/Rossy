@@ -12,9 +12,10 @@
     <a href="https://getrossy.me"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.5%20(17%20Tools)-c4452b.svg" alt="MCP v0.5" />
+    <img src="https://img.shields.io/badge/MCP-v0.5%20(26%20Tools)-c4452b.svg" alt="MCP v0.5 (26 Tools)" />
+    <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
-    <img src="https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
+    <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
   </p>
 </div>
 
@@ -49,24 +50,24 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 
 ## 核心特性
 
-1. **AI 文档交接 + 本人同意后零复制自动注入（Consent-First Hook Plugins）**
-   - 上游成员或 Agent 通过 `rossy_publish_artifact` 发布带版本管理（`v1 / v2`）的 Markdown 交接文档后，系统按依赖边自动投递给下游负责人；
-   - **严格的人类同意边界**：未获本人点击 **同意并推给 Agent** 前，Hook 与 MCP 绝不泄露正文内容；点击同意后，**Antigravity（`PreInvocation`）、Codex / WorkBuddy / Claude Code（`UserPromptSubmit`）** 插件会在下一次对话自动注入完整正文，并实时回写绿色已读回执（`已由 <Agent> 读取`）。
-2. **30 秒「发给 AI 自动装」+ 4 步毛玻璃新手引导流**
-   - 无需手动折腾配置文件或终端：内置显眼的 **macOS / Linux 与 Windows 切换开关**，默认支持「发给 AI 自动装」一句话指令（也提供终端一行命令与桌面端免复制一键写入），10 秒装齐 **MCP + Skill + 零复制 Hook**；
-   - 新注册空间自动进入 **4 步毛玻璃聚焦引导**：`① 接入个人 AI → ② 30 秒模拟队友实景演练（左下角实时任务卡）→ ③ 一键邀请队友（可选）→ ④ 毕业新建正式项目并隐藏或彻底删除快速上手沙盒`。
-3. **跨人依赖与画布直出 AI 待确认节点（`GraphChangeSet`）**
-   - Agent 可通过 MCP 提交结构化建图/连线提案，直接在画布上渲染为虚线预览节点，本人点一下 **确认新建 / 忽略** 即可正式落图并支持一键撤回；
-   - 遇到阻塞请求时自动匹配或物化待认领节点，打通完整依赖闭环。
-4. **零手动状态 + 研发/非研发双轨同图 + 清爽三栏右侧栏**
-   - 节点状态（`进行中 / 待确认 / 待本人确认 / 已阻塞 / 已完成 / 未开始`）由讨论线程、上下游依赖、Git Worktree 遥测、GitHub PR/CI 与 Agent 动作自动推导；
-   - 右侧栏聚焦为 **讨论 / 文档 / 详情** 三页签与按需展开输入区，上游交接文档与版本演进一目了然。
-5. **飞书 / 钉钉 / 企业微信 / Slack 群机器人实时推送**
-   - 项目级配置多通道群机器人 Webhook，原生适配 **飞书交互卡片（支持加签）、钉钉 Markdown（支持加签）、企业微信 Markdown、Slack Block Kit**；
-   - 针对 **新协作请求 / AI 交接文档 / 待确认建图提案** 自动推送带节点直达链接的提醒（内置 SSRF 校验，且仅限小组可见的私密节点绝不外泄至公共群）。
-6. **私有自托管 & 多租户公测双模式 · 数据主权在你手里**
-   - 默认单团队私有模式（`ROSSY_PUBLIC_SIGNUP=false`），全部数据落在单文件 SQLite WAL；
-   - 开启 `ROSSY_PUBLIC_SIGNUP=true` 后自动切换为严格按 `workspace_id` 隔离的多租户公测模式，支持 **Resend 邮箱验证码注册 / 找回密码**、**全自托管零第三方依赖无感防刷**（开/关 VPN 及桌面端全兼容）与项目归档隐藏/删除；所有个人 Agent 令牌均按成员隔离，支持细粒度权限开关、一键轮换与立即吊销。
+1. **AI 文档交接 + 飞书云文档正文快照 + Consent-First 零复制自动注入（Hook Plugins）**
+   - 上游成员或 Agent 通过 `rossy_publish_artifact` 发布带版本管理（`v1 / v2`）的 Markdown 交接文档，或直接粘贴**飞书云文档 `/docx/` 与知识库 `/wiki/` 链接**自动拉取转为结构化 Markdown 快照并支持一键同步新版（含在线行级 Diff）；
+   - **严格的人类同意边界**：未获本人点击 **同意并推给 Agent** 前，Hook 与 MCP 绝不泄露正文内容；点击同意后，**Antigravity（`PreInvocation`）、Codex / WorkBuddy / Claude Code（`UserPromptSubmit`）** 插件会在下一次对话自动注入完整正文、中途纠偏指令与团队记忆，并实时回写绿色已读回执（`已由 <Agent> 读取`）。
+2. **飞书 / 钉钉 / 企业微信双向企业应用桥（`ChannelAdapter`）+ 群机器人兜底**
+   - 接入团队自建应用（凭证经 AES-256-GCM 静态加密存储）后，直接在 **飞书 / 钉钉 / 企业微信** 内完成 5 秒高频闭环：① 群聊 `@Rossy` 一句话提单（附飞书文档自动拉取快照）；② **1v1 私聊交互卡片**一键「同意并推给 Agent」或批复 `owner_private` 草稿与 Steward 纠偏；③ **项目群卡片**原地认领/分派统一澄清卡（`group_only` 私密节点绝不外泄至公共群）；④ 成员账号映射与按邮箱自动匹配；
+   - 同步保留免配置的 **飞书 / 钉钉 / 企业微信 / Slack 群机器人 Webhook**（7 类事件 + 周报分发）作为轻量兜底。
+3. **Collab-Intel 协同情报套件 & Rossy Steward 4 层隐私安全联合协同**
+   - **事前双层防撞**：本机 Git Worktree 实时冲突雷达 + **协商式文件/Glob 租约（`FileLease`）**与敏感路径保护；
+   - **团队共享记忆（Team Lore）与中途纠偏（`SteeringDirective`）**：架构决策/避坑红线按路径权重自动注入异构 Agent，一键导出 `AGENTS.md` 与 Cursor `.mdc`；支持多人画布在线态势（Presence）与协同效能看板；
+   - **Rossy Steward 渐进联合协同**：`Layer 0 0-Token 守门员 → 跨私密小组 Redacted Hop 脱敏多跳案卷 → 联邦个人 Agent 1 轮背靠背本地代码复核 → 受限 5 步沙箱 Loop（支持 BYOK / Ollama / 公测 Trial Pool / 0-Token 规则降级）`，自动捕获交接契约漂移、方案冲突与阻塞传导。
+4. **双轨 DAG 画布 ↔ 分组列表同源双视图 + `⌘K` 全局命令面板 + 幽灵建图提案**
+   - 节点状态由讨论线程、上下游依赖、Git Worktree、GitHub PR/CI 与 Agent 动作自动推导（零手动拖拽改状态）；支持 **`GraphChangeSet` 幽灵虚线建图预览**、操作级授权与一键撤回；
+   - 内置 **`⌘K` 全局命令面板**（直达待办一键审批、节点定位、复制 MCP URI、切换项目与设置）及 **「DAG 画布 ↔ 分组列表 + 常用视图保存」** 同源双视图，同时兼顾研发拓扑排查与非研发清单一览。
+5. **30 秒「发给 AI 自动装」+ 4 步实景演练引导 + Settings Center 2.0（4 组 14 页）**
+   - 内置 macOS / Linux 与 Windows 切换开关，一句话发给 AI 自动配齐 **26 Tools MCP + Skill + 零复制 Hook**；新空间附带 30 秒模拟队友交接沙盒；
+   - 模块化 4 组 14 页设置中心覆盖多设备会话治理、Agent 联邦参与、本机执行器、文件租约守卫、项目导出与全员 Agent 紧急吊销/MCP 审计。
+6. **零第三方运行时依赖 · 私有自托管 & 多租户公测双模式**
+   - 后端纯 Node 24 原生库（`node:sqlite` WAL 单文件 38 张表 + `node:crypto` + `node:http` SSE/Streamable HTTP MCP），Agent Token 仅存 SHA-256 哈希，支持 GitHub OAuth、Resend 邮箱 OTP 与零外部依赖 PoW 无感防刷；前端同时提供 **macOS / Windows Tauri 2 原生桌面端** 与内置 **跨平台 Web 伴侣端**。
 
 ---
 
@@ -126,11 +127,11 @@ npm run tauri:build
 ```text
 Rossy/
 ├── apps/
-│   ├── server/          # Sync Server（Node 24+ node:sqlite WAL + SSE + Streamable HTTP MCP + 群机器人推送）
-│   └── desktop/         # Tauri 2 + React + Vite + React Flow（同时输出内置 Web 伴侣端）
+│   ├── server/          # Sync Server（零运行时依赖 · Node 24 node:sqlite WAL + SSE + Streamable HTTP MCP + Steward + 飞书/钉钉/企微双向桥）
+│   └── desktop/         # Tauri 2 (macOS/Windows) + React 19 + Vite + React Flow（含 ⌘K 命令面板、分组列表双视图、Settings 2.0 及内置 Web 伴侣端）
 ├── packages/
-│   ├── protocol/        # 状态推导、双轨权限、跨空间守卫、冲突检测、GraphChangeSet 校验
-│   ├── mcp-server/      # 标准 Rossy MCP Server（17 Tools）与零复制 Hook Runner（rossy-hook.mjs）
+│   ├── protocol/        # 状态推导、双轨权限、跨空间守卫、文件租约/冲突检测、GraphChangeSet 与 Steward 协议
+│   ├── mcp-server/      # 标准 Rossy MCP Server（26 Tools + 4 Resources + 4 Prompts）与零复制 Hook Runner（rossy-hook.mjs）
 │   ├── plugins/         # Antigravity / Codex / WorkBuddy / Claude Code 插件模板与跨平台安装器
 │   └── skill/           # 通用 Agent 协同 SOP（SKILL.md v0.5）
 ├── connectors/          # 多异构 Agent 接入模板（OpenClaw / LangGraph 等）

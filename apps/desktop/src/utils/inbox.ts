@@ -1,4 +1,5 @@
 import type {
+  AcceptanceBrief,
   AgentDispatchItem,
   CoordinatorProposal,
   EnrichedWorkNode,
@@ -65,6 +66,7 @@ export interface InboxSummary {
   pendingClaimNodes: EnrichedWorkNode[];
   pendingHandoffDispatches: AgentDispatchItem[];
   pendingCoordinatorProposals: CoordinatorProposal[];
+  pendingAcceptanceBriefs: AcceptanceBrief[];
   conflicts: FileConflictAdvisory[];
   myConflicts: FileConflictAdvisory[];
   /** Unified count for Left Sidebar "待处理", Inbox page, and Right Inspector summary (excludes conflicts). */
@@ -91,6 +93,7 @@ export function selectInboxSummary(
       pendingClaimNodes: [],
       pendingHandoffDispatches: [],
       pendingCoordinatorProposals: [],
+      pendingAcceptanceBriefs: [],
       conflicts: [],
       myConflicts: [],
       inboxCount: 0,
@@ -147,6 +150,16 @@ export function selectInboxSummary(
         p.relatedNodeIds.some((nid) => ownedNodeIds.has(nid))),
   );
 
+  const pendingAcceptanceBriefs = (snapshot.acceptanceBriefs ?? []).filter((b) => {
+    if (b.status === "draft_dev_review") {
+      return b.authorMemberId === currentMemberId || ownedNodeIds.has(b.sourceNodeId);
+    }
+    if (b.status === "awaiting_acceptance") {
+      return b.reviewerMemberIds.includes(currentMemberId);
+    }
+    return false;
+  });
+
   const conflicts = snapshot.conflicts;
   const myConflicts = conflicts.filter((c) =>
     c.participants.some((p) => p.memberId === currentMemberId),
@@ -159,7 +172,8 @@ export function selectInboxSummary(
     pendingGraphChangeSets.length +
     pendingClaimNodes.length +
     awaitingArtifactDispatchesCount +
-    pendingCoordinatorProposals.length;
+    pendingCoordinatorProposals.length +
+    pendingAcceptanceBriefs.length;
 
   return {
     incomingRequests,
@@ -171,6 +185,7 @@ export function selectInboxSummary(
     pendingClaimNodes,
     pendingHandoffDispatches,
     pendingCoordinatorProposals,
+    pendingAcceptanceBriefs,
     conflicts,
     myConflicts,
     inboxCount,

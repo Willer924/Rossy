@@ -35,7 +35,9 @@ export const ALL_COORDINATOR_SCENARIOS: CoordinatorScenario[] = [
 export type CoordinatorProposalKind =
   | "steering_suggestion"
   | "plan_alignment_alert"
-  | "blocker_cascade";
+  | "blocker_cascade"
+  | "negotiation_consensus"
+  | "negotiation_decision_matrix";
 
 export type CoordinatorSeverity = "info" | "warn" | "urgent";
 
@@ -106,6 +108,8 @@ export interface CoordinatorSettings {
   fallbackPolicy: CoordinatorFallbackPolicy;
   /** Wait window (seconds) for user Agents to reply to a coordination ticket before falling back. */
   federatedTimeoutSeconds: number;
+  /** Maximum bounded negotiation rounds for conflicting assessments (1 = single-round, 2-3 = multi-round). */
+  maxNegotiationRounds?: number;
   /** Whether non-admin project members may click "Let my AI deep-review" on fallback proposals (default true). */
   allowMemberAgentReview?: boolean;
   llmProvider: string;
@@ -153,6 +157,52 @@ export type CoordinatorConflictKind =
   | "lore_violation"
   | "duplicate_work";
 
+export interface StructuredContractSpec {
+  /** Short title of the proposed interface/contract (e.g. "Login Error Response Schema"). */
+  title: string;
+  /** Key machine-verifiable contract items (endpoints, fields, error codes, file boundaries). */
+  items: string[];
+  /** Optional compatibility or migration note (e.g. "Keep legacy `code` field for 1 release"). */
+  compatibilityNote?: string;
+  /** Deterministic SHA-256 short digest computed by server for stagnation & consensus checks. */
+  contractHash?: string;
+}
+
+export type NegotiationActionKind =
+  | "position"
+  | "accept_counter"
+  | "counter_propose"
+  | "split_scope"
+  | "deadlock_escalate";
+
+export interface NegotiationDecisionOption {
+  optionId: string;
+  label: string;
+  proposedByMemberId: string;
+  proposedByAgentName: string;
+  summary: string;
+  contract?: StructuredContractSpec;
+  hardConstraints: string[];
+  tradeoffs: string[];
+  affectedFiles: string[];
+  steeringTargets: CoordinatorSteeringTarget[];
+}
+
+export interface CoordinationRoundSnapshot {
+  round: number;
+  briefText: string;
+  assessments: CoordinationAssessment[];
+  outcome:
+    | "advanced"
+    | "converged_noop"
+    | "converged_proposed"
+    | "converged_consensus"
+    | "escalated_matrix"
+    | "stagnation_escalated"
+    | "timeout_partial";
+  closedAt: string;
+}
+
 export interface CoordinatorProposalActionPayload {
   conflictKind?: CoordinatorConflictKind;
   sourceNodeId?: string;
@@ -170,6 +220,17 @@ export interface CoordinatorProposalActionPayload {
   needsLocalVerification?: boolean;
   /** Linked federated coordination ticket ID, allowing late/manual local Agent assessments to enrich in-place. */
   ticketId?: string;
+  /** Negotiated consensus contract agreed across participating Agents (Phase 2). */
+  consensusContract?: StructuredContractSpec;
+  /** Candidate Lore rule extracted from a multi-round consensus (optional human opt-in on sign-off). */
+  suggestedLoreTitle?: string;
+  suggestedLoreBody?: string;
+  /** Structured A vs B options when multi-round negotiation hit a hard-constraint deadlock or stagnation. */
+  decisionOptions?: NegotiationDecisionOption[];
+  /** Number of negotiation rounds completed to produce this proposal. */
+  negotiationRoundsCompleted?: number;
+  /** Selected option ID once resolved via decision matrix. */
+  chosenOptionId?: string;
 }
 
 export interface CoordinatorProposalEnrichment {
@@ -282,6 +343,8 @@ export type CoordinationTicketStatus =
   | "open"
   | "converged_noop"
   | "converged_proposed"
+  | "converged_consensus"
+  | "escalated_matrix"
   | "fallback_cloud"
   | "fallback_rules"
   | "expired";
@@ -308,6 +371,13 @@ export interface CoordinationAssessment {
   suggestedPriority?: "normal" | "urgent";
   suggestedCommentBody?: string;
   localFilesInspected?: string[];
+  /** Phase 2 bounded multi-round negotiation fields (optional; 100% backward compatible). */
+  round?: number;
+  negotiationAction?: NegotiationActionKind;
+  hardConstraints?: string[];
+  flexibilities?: string[];
+  proposedContract?: StructuredContractSpec;
+  acceptedContractHash?: string;
   submittedAt: string;
 }
 
@@ -325,6 +395,15 @@ export interface CoordinationTicket {
   /** Pre-compiled multi-hop DAG dossier (with group_only redacted hops) so Agents & cloud fallback share rich context. */
   chainDossierText: string;
   contextPayload: Record<string, unknown>;
+  /** Current round (1..maxRounds) for bounded multi-round negotiation (defaults to 1). */
+  round?: number;
+  maxRounds?: number;
+  /** Sanitized compact brief of the previous round (populated when round >= 2). */
+  roundBriefText?: string;
+  /** Completed prior round snapshots for audit & decision matrix synthesis. */
+  roundHistory?: CoordinationRoundSnapshot[];
+  /** Deterministic hashes of contracts proposed in previous rounds for stagnation detection. */
+  seenContractHashes?: string[];
   assessments: CoordinationAssessment[];
   status: CoordinationTicketStatus;
   proposalId?: string;
@@ -378,6 +457,7 @@ export function createDefaultCoordinatorSettings(
     mode: "federated_agents",
     fallbackPolicy: "cloud_then_rules",
     federatedTimeoutSeconds: 120,
+    maxNegotiationRounds: 2,
     allowMemberAgentReview: true,
     llmProvider: "openai_compat",
     apiBaseUrl: "",

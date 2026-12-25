@@ -45,6 +45,7 @@ export function requiredScopeForMcpTool(
       return args.mode === "recommend" ? "read" : "write_collab";
     case "rossy_report_progress":
     case "rossy_publish_artifact":
+    case "rossy_publish_acceptance_brief":
     case "rossy_reserve_files":
     case "rossy_release_file_leases":
     case "rossy_update_agent_session":
@@ -114,6 +115,9 @@ export function requiredScopeForRestRoute(
     return null;
   }
   if (path === "/api/v1/integrations/github/webhook") return null;
+  if (/^\/api\/v1\/integrations\/im\/(feishu|dingtalk|wecom)\/[^/]+\/callback$/.test(path)) {
+    return null;
+  }
 
   // Identity, governance and owner-only decisions are reserved for humans.
   if (
@@ -134,6 +138,9 @@ export function requiredScopeForRestRoute(
     path.startsWith("/api/v1/auth/sessions") ||
     (m === "DELETE" && /^\/api\/v1\/agent-sessions\/[^/]+$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/coordinator\/tickets\/[^/]+\/converge$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/coordinator\/tickets\/[^/]+\/(claim-local-eval|release-local-eval)$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/acceptance-briefs\/[^/]+\/(send|decision)$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/acceptance-briefs\/[^/]+\/items\/[^/]+$/.test(path)) ||
     /^\/api\/v1\/drafts\/[^/]+\/decision$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/governance$/.test(path) ||
     (m === "DELETE" && /^\/api\/v1\/nodes\/[^/]+$/.test(path)) ||
@@ -146,6 +153,9 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/artifacts\/[^/]+\/dispatch-agent$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/dispatch-agent$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/chat-bots(\/[^/]+(\/test)?)?$/.test(path) ||
+    /^\/api\/v1\/projects\/[^/]+\/im-integrations(\/[^/]+(\/test)?)?$/.test(path) ||
+    /^\/api\/v1\/workspace\/im-bindings(\/[^/]+)?$/.test(path) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/artifacts\/sync-feishu-doc$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/weekly-report\/push$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/simulate-handoff$/.test(path) ||
     (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/archive$/.test(path)) ||
@@ -184,7 +194,9 @@ export function requiredScopeForRestRoute(
     /^\/api\/v1\/nodes\/[^/]+\/file-leases$/.test(path) ||
     /^\/api\/v1\/file-leases\/[^/]+\/release$/.test(path) ||
     /^\/api\/v1\/nodes\/[^/]+\/agent-session$/.test(path) ||
-    /^\/api\/v1\/steering\/[^/]+\/ack$/.test(path)
+    /^\/api\/v1\/steering\/[^/]+\/ack$/.test(path) ||
+    /^\/api\/v1\/nodes\/[^/]+\/artifacts\/[^/]+\/resync-doc$/.test(path) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/acceptance-briefs$/.test(path))
   ) {
     return "write_progress";
   }

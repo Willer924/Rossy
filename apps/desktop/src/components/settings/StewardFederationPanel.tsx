@@ -29,6 +29,7 @@ export function StewardFederationPanel({ ctx }: { ctx: SettingsSharedContext }) 
   const [loadingTickets, setLoadingTickets] = useState(false);
   const [convergingId, setConvergingId] = useState<string | null>(null);
   const [allowMemberReview, setAllowMemberReview] = useState(true);
+  const [maxNegotiationRounds, setMaxNegotiationRounds] = useState(2);
   const [savingReviewToggle, setSavingReviewToggle] = useState(false);
 
   const policy = resolveProjectCollabPolicy(snapshot?.project.collabPolicy);
@@ -54,6 +55,7 @@ export function StewardFederationPanel({ ctx }: { ctx: SettingsSharedContext }) 
       ]);
       setTickets(tkRes.tickets);
       setAllowMemberReview(stRes.settings.allowMemberAgentReview !== false);
+      setMaxNegotiationRounds(stRes.settings.maxNegotiationRounds ?? 2);
     } catch {
       setTickets([]);
     } finally {
@@ -102,6 +104,27 @@ export function StewardFederationPanel({ ctx }: { ctx: SettingsSharedContext }) 
         next
           ? t("已允许项目成员一键触发本地 AI 深度复核", "Members may trigger AI deep review")
           : t("已限制仅项目管理员可触发 AI 深度复核", "Restricted AI deep review to admins"),
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingReviewToggle(false);
+    }
+  }
+
+  async function handleChangeMaxRounds(next: number) {
+    if (!snapshot || !isProjectAdmin) return;
+    const clamped = Math.max(1, Math.min(3, next));
+    setMaxNegotiationRounds(clamped);
+    setSavingReviewToggle(true);
+    try {
+      await rossyApi.updateCoordinatorSettings(snapshot.project.id, {
+        maxNegotiationRounds: clamped,
+      });
+      onToast(
+        clamped === 1
+          ? t("已设为单轮背靠背复核（关闭多轮协商）", "Set to 1-round review (multi-round disabled)")
+          : t(`已设为有界 ${clamped} 轮结构化协商`, `Set bounded negotiation cap to ${clamped} rounds`),
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -179,6 +202,9 @@ export function StewardFederationPanel({ ctx }: { ctx: SettingsSharedContext }) 
                       <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-ink-2">
                         {tk.scenario}
                       </span>
+                      <span className="rounded-tag border border-rule bg-surface px-1.5 py-0.5 font-mono text-ink-2">
+                        R{tk.round ?? 1}/{tk.maxRounds ?? 2}
+                      </span>
                       <span className="text-body font-medium text-ink">{tk.triggerSummary}</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -248,6 +274,30 @@ export function StewardFederationPanel({ ctx }: { ctx: SettingsSharedContext }) 
               {t("仅项目管理员可修改", "Admin only")}
             </span>
           )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-tag border border-rule bg-paper px-3.5 py-2.5">
+          <div>
+            <div className="text-body font-medium text-ink">
+              {t("有界多轮结构化协商上限", "Bounded Multi-Round Negotiation Cap")}
+            </div>
+            <div className="text-ink-3">
+              {t(
+                "仅当多方本地 Agent 出现硬约束冲突时推进 R2 交叉反提案与 R3 最终表决，自动防停滞死循环",
+                "Advances to R2 counter-proposal / R3 final vote only on multi-party hard-constraint conflicts",
+              )}
+            </div>
+          </div>
+          <select
+            disabled={!isProjectAdmin || savingReviewToggle}
+            value={maxNegotiationRounds}
+            onChange={(e) => void handleChangeMaxRounds(Number(e.target.value))}
+            className="rounded-tag border border-rule bg-surface px-2.5 py-1 text-caption text-ink outline-none focus:border-ink disabled:opacity-50"
+          >
+            <option value={1}>{t("1 轮（仅单轮独立评估）", "1 round (single-round only)")}</option>
+            <option value={2}>{t("2 轮（推荐：勘察 + 折中协商）", "2 rounds (recommended)")}</option>
+            <option value={3}>{t("3 轮（勘察 + 反提案 + 最终表决）", "3 rounds (with final vote)")}</option>
+          </select>
         </div>
 
         <label className="flex cursor-pointer items-center justify-between gap-3 rounded-tag border border-rule bg-paper px-3.5 py-2.5">

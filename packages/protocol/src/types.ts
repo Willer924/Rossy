@@ -311,6 +311,14 @@ export interface ArtifactRef {
   agentReadBy?: Record<string, ArtifactAgentReadRecord>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
+  /** Original external cloud doc URL (e.g. Feishu Docx / Wiki) when synced as a readable Markdown snapshot. */
+  sourceUrl?: string;
+  /** External platform document token (e.g. Feishu docx token) for incremental re-sync. */
+  externalDocToken?: string;
+  /** External platform document revision identifier recorded during last sync. */
+  externalRevision?: string;
+  /** ISO timestamp when this cloud doc snapshot was last synced from source. */
+  lastSyncedAt?: string;
   /** Optional inline UTF-8 preview snippet for text/markdown/csv deliverables. */
   previewText?: string;
   updatedAt: string;
@@ -1130,4 +1138,138 @@ export interface ProjectEfficiencyMetrics {
   };
   byAgent: AgentEfficiencyBreakdown[];
   bottleneckNodes: NodeReworkBottleneck[];
+}
+
+// ---- Bidirectional Enterprise IM Channel Bridge (Feishu / DingTalk / WeCom) ----
+
+export type ImChannelPlatform = "feishu" | "dingtalk" | "wecom";
+
+export type ImCardKind =
+  | "handoff_consent"
+  | "private_draft"
+  | "elicitation"
+  | "steward_steering"
+  | "conflict_alert"
+  | "acceptance_dev_preflight"
+  | "acceptance_review";
+
+export type ImCardActionKind =
+  | "approve_dispatch"
+  | "dismiss_dispatch"
+  | "approve_draft"
+  | "dismiss_draft"
+  | "claim_elicitation"
+  | "assign_recommended"
+  | "approve_steering"
+  | "dismiss_proposal"
+  | "post_align_comment"
+  | "send_acceptance_brief"
+  | "approve_acceptance"
+  | "reject_acceptance"
+  | "choose_decision_option";
+
+export interface ProjectImAppIntegration {
+  id: string;
+  projectId: string;
+  workspaceId: string;
+  platform: ImChannelPlatform;
+  name: string;
+  enabled: boolean;
+  /** Feishu App ID, DingTalk AppKey (Client ID), or WeCom CorpID. */
+  appId: string;
+  /** Optional WeCom AgentId or DingTalk RobotCode. */
+  agentId?: string;
+  /** Optional default group chat ID / conversation ID for public project cards. */
+  defaultChatId?: string;
+  /** Optional platform Open API base URL override (e.g. Lark intl or local mock). */
+  apiBaseUrl?: string;
+  hasAppSecret: boolean;
+  hasVerificationToken: boolean;
+  hasEncryptKey: boolean;
+  secretHint?: string;
+  /** Relative callback path (token masked for non-admin viewers). */
+  callbackPath: string;
+  enableInteractiveCards: boolean;
+  enableInboundIntake: boolean;
+  enableCloudDocSync: boolean;
+  lastInboundAt?: string;
+  lastOutboundAt?: string;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemberImIdentityBinding {
+  id: string;
+  workspaceId: string;
+  memberId: string;
+  platform: ImChannelPlatform;
+  /** Feishu open_id, DingTalk staffId, or WeCom UserID. */
+  externalUserId: string;
+  externalEmail?: string;
+  externalDisplayName?: string;
+  boundBy: "auto_email" | "inbound_claim" | "admin_manual" | "self_manual";
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---- Phase 1: Engineering -> Non-Dev Acceptance Brief & Verification Loop ----
+
+export type AcceptanceCheckItemStatus = "pending" | "passed" | "failed" | "na";
+
+export type AcceptanceBriefStatus =
+  | "draft_dev_review"
+  | "awaiting_acceptance"
+  | "accepted"
+  | "changes_requested";
+
+export interface AcceptanceCheckItem {
+  id: string;
+  title: string;
+  expectedBehavior: string;
+  sourceRef?: string;
+  evidence?: string;
+  status: AcceptanceCheckItemStatus;
+  reviewerMemberId?: string;
+  reviewerNote?: string;
+  reviewedAt?: string;
+}
+
+export interface AcceptanceBriefPrRef {
+  repo?: string;
+  number: number;
+  title: string;
+  url: string;
+  ciStatus: string;
+}
+
+export interface AcceptanceBrief {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  sourceNodeId: string;
+  targetNodeIds: string[];
+  reviewerMemberIds: string[];
+  authorMemberId: string;
+  authorAgentId?: string;
+  version: number;
+  status: AcceptanceBriefStatus;
+  humanSummary: string;
+  testEntryUrl?: string;
+  testCredentialsHint?: string;
+  checklist: AcceptanceCheckItem[];
+  regressionRisks: string[];
+  caveats: string[];
+  prRefs: AcceptanceBriefPrRef[];
+  groupVisibility: NodeGroupVisibility;
+  groupIds: string[];
+  followUpRequestId?: string;
+  decidedByMemberId?: string;
+  decisionNote?: string;
+  sentAt?: string;
+  decidedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }

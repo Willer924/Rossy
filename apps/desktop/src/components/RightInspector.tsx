@@ -58,6 +58,7 @@ import {
 } from "./AssigneePickerPopover";
 import { Avatar, GroupSwatch, IdentityDot } from "./Identity";
 import { MentionTextarea } from "./MentionTextarea";
+import { NodeAcceptanceSection } from "./NodeAcceptanceSection";
 import { NodeArtifactsSection, UpstreamHandoffsSection } from "./NodeArtifactsSection";
 import { NodeCollabIntelSection } from "./NodeCollabIntelSection";
 import { NodeExecutionSection } from "./NodeExecutionSection";
@@ -1968,11 +1969,24 @@ export function RightInspector({
                 />
               </div>
             )}
+            <NodeAcceptanceSection
+              node={node}
+              snapshot={snapshot}
+              currentMemberId={currentMemberId}
+              memberName={memberName}
+              onRefresh={onRefresh}
+              onToast={onToast}
+            />
             <NodeArtifactsSection
               node={node}
               currentMemberId={currentMemberId}
               memberName={memberName}
               agentName={agentName}
+              hasFeishuCloudDocSync={Boolean(
+                snapshot.imIntegrations?.some(
+                  (i) => i.enabled && i.platform === "feishu" && i.enableCloudDocSync,
+                ),
+              )}
               onRefresh={onRefresh}
               onToast={onToast}
             />

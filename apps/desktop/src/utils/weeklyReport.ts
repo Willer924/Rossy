@@ -109,6 +109,7 @@ export interface WeeklyReportBundle {
     prFailingCi: number;
     deliveredArtifactsInPeriod: number;
     agentConsumedHandoffsInPeriod: number;
+    acceptedDeliveriesInPeriod?: number;
     conflictCount: number;
   };
   completedItems: WeeklyReportNodeItem[];
@@ -424,7 +425,12 @@ export function buildWeeklyReport(input: {
   const prOpen = allPrs.filter((p) => p.state === "OPEN").length;
   const prFailingCi = allPrs.filter((p) => p.state === "OPEN" && p.ciStatus === "failing").length;
 
-  // Agent zero-copy handoff dispatches consumed in period
+  const acceptedDeliveries = (snapshot.acceptanceBriefs ?? []).filter(
+    (b) =>
+      scopedNodeIdSet.has(b.sourceNodeId) &&
+      b.status === "accepted" &&
+      (rangeDays === 0 || isInPeriod(b.decidedAt ?? b.updatedAt)),
+  );
   const consumedDispatches = (snapshot.agentDispatches ?? []).filter(
     (d) =>
       scopedNodeIdSet.has(d.nodeId) &&
@@ -546,6 +552,9 @@ export function buildWeeklyReport(input: {
     md.push(`| Blocked / Needs Clarification | **${blockedCount}** blocked · **${clarificationCount}** clarification · **${unassignedCount}** unassigned |`);
     md.push(`| GitHub PRs | **${allPrs.length}** total (${prMerged} merged · ${prOpen} open${prFailingCi > 0 ? ` · ${prFailingCi} CI failing` : ""}) |`);
     md.push(`| Handoff Deliverables & AI Reads | **${handoffDeliverables.length}** deliverables · **${consumedDispatches.length}** AI zero-copy handoffs |`);
+    if (acceptedDeliveries.length > 0) {
+      md.push(`| Verified Acceptance Checklists | **${acceptedDeliveries.length}** passed |`);
+    }
     if (conflicts.length > 0) {
       md.push(`| Cross-Branch File Conflicts | **${conflicts.length}** active advisories |`);
     }
@@ -671,6 +680,9 @@ export function buildWeeklyReport(input: {
     md.push(`| 风险与待确认 | 阻塞 **${blockedCount}** · 待确认分工 **${clarificationCount}** · 待认领 **${unassignedCount}** |`);
     md.push(`| 研发 PR 进展 | 共 **${allPrs.length}** 个（已合并 ${prMerged} · 进行中 ${prOpen}${prFailingCi > 0 ? ` · CI 失败 ${prFailingCi}` : ""}） |`);
     md.push(`| 交接文档与 AI 签收 | 交付物 **${handoffDeliverables.length}** 份 · 个人 AI 零复制签收 **${consumedDispatches.length}** 次 |`);
+    if (acceptedDeliveries.length > 0) {
+      md.push(`| 已验收研发交付 | **${acceptedDeliveries.length}** 份清单验收通过 |`);
+    }
     if (conflicts.length > 0) {
       md.push(`| 跨分支文件冲突预警 | **${conflicts.length}** 处 |`);
     }
@@ -848,6 +860,7 @@ export function buildWeeklyReport(input: {
       prFailingCi,
       deliveredArtifactsInPeriod: handoffDeliverables.length,
       agentConsumedHandoffsInPeriod: consumedDispatches.length,
+      acceptedDeliveriesInPeriod: acceptedDeliveries.length,
       conflictCount: conflicts.length,
     },
     completedItems,
