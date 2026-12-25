@@ -310,6 +310,8 @@ export function AppearancePreferencesSection({ ctx }: { ctx: SettingsSharedConte
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {[
             { label: t("全局搜索 / 快速跳转", "Command Search"), keys: SHORTCUTS.mac ? "⌘ K" : "Ctrl K" },
+            { label: t("显示 / 隐藏左侧边栏", "Toggle Left Sidebar"), keys: SHORTCUTS.mac ? "⌘ B" : "Ctrl B" },
+            { label: t("展开 / 收起右侧详情栏", "Toggle Right Inspector"), keys: SHORTCUTS.mac ? "⌘ \\" : "Ctrl \\" },
             { label: t("打开 / 关闭设置中心", "Toggle Settings"), keys: SHORTCUTS.mac ? "⌘ ," : "Ctrl ," },
             { label: t("返回 / 前进历史视图", "Back / Forward"), keys: `${SHORTCUTS.navBack}  /  ${SHORTCUTS.navForward}` },
             { label: t("画布放大 / 缩小 / 复位", "Zoom In / Out / Reset"), keys: `${SHORTCUTS.zoomIn}  /  ${SHORTCUTS.zoomOut}  /  ${SHORTCUTS.zoomReset}` },

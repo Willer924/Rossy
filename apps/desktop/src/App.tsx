@@ -16,10 +16,9 @@ import {
   Map as MapIcon,
   Monitor,
   Moon,
+  PanelLeft,
   PanelRightOpen,
   Pencil,
-  Pin,
-  PinOff,
   Plus,
   Settings,
   SlidersHorizontal,
@@ -37,7 +36,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   isTauriRuntime,
@@ -176,9 +174,7 @@ import {
   filterSnapshotNodes,
 } from "./utils/workflow";
 
-const SIDEBAR_HOVER_OPEN_MS = 280;
 const SHORTCUTS = getShortcutHints();
-const SIDEBAR_HOVER_CLOSE_MS = 450;
 
 const INITIAL_FILTER: WorkflowFilterState = {
   q: "",
@@ -328,12 +324,10 @@ export function App() {
   }));
   const [expandAllSubNodes, setExpandAllSubNodes] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [sidebarHovered, setSidebarHovered] = useState(false);
-  const [sidebarFocusWithin, setSidebarFocusWithin] = useState(false);
+  const [narrowSidebarOpen, setNarrowSidebarOpen] = useState(false);
   const [simBusy, setSimBusy] = useState(false);
   const [onboardingDismissedMap, setOnboardingDismissedMap] = useState<Record<string, boolean>>({});
   const [showFilterPopover, setShowFilterPopover] = useState(false);
-  const sidebarHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [systemDark, setSystemDark] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -462,12 +456,6 @@ export function App() {
     };
   }, [showFilterPopover]);
 
-  useEffect(() => {
-    return () => {
-      if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
-    };
-  }, []);
-
   // Responsive viewport listener
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -481,21 +469,15 @@ export function App() {
   }, []);
 
   const isDrawerInspector = windowWidth < 1260;
-  const sidebarPinned = Boolean(deviceSettings.sidebarPinned) && windowWidth >= 1080;
-  const isSidebarExpanded =
-    sidebarPinned || sidebarHovered || sidebarFocusWithin || showAccountMenu;
+  const isNarrowViewport = windowWidth < 1080;
+  const desktopSidebarVisible = deviceSettings.sidebarVisible !== false;
+  const isSidebarVisible = isNarrowViewport ? narrowSidebarOpen : desktopSidebarVisible;
 
-  const handleSidebarPointerEnter = useCallback((e: ReactMouseEvent<HTMLElement>) => {
-    // Ignore accidental hover while dragging a node or panning the canvas near the left edge
-    if (e.buttons !== 0) return;
-    if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
-    sidebarHoverTimerRef.current = setTimeout(() => setSidebarHovered(true), SIDEBAR_HOVER_OPEN_MS);
-  }, []);
-
-  const handleSidebarPointerLeave = useCallback(() => {
-    if (sidebarHoverTimerRef.current) clearTimeout(sidebarHoverTimerRef.current);
-    sidebarHoverTimerRef.current = setTimeout(() => setSidebarHovered(false), SIDEBAR_HOVER_CLOSE_MS);
-  }, []);
+  useEffect(() => {
+    if (!isNarrowViewport && narrowSidebarOpen) {
+      setNarrowSidebarOpen(false);
+    }
+  }, [isNarrowViewport, narrowSidebarOpen]);
 
   // Push navigation state transitions into the history stack (skipped during back/forward restoration)
   useEffect(() => {
@@ -660,6 +642,28 @@ export function App() {
     },
     [showToast],
   );
+
+  const handleToggleSidebar = useCallback(() => {
+    if (windowWidth < 1080) {
+      setNarrowSidebarOpen((prev) => {
+        const next = !prev;
+        if (!next) setShowAccountMenu(false);
+        return next;
+      });
+      return;
+    }
+    const current = deviceSettingsRef.current;
+    const nextVisible = current.sidebarVisible === false;
+    if (!nextVisible) setShowAccountMenu(false);
+    handleUpdateDeviceSettings({ ...current, sidebarVisible: nextVisible });
+  }, [windowWidth, handleUpdateDeviceSettings]);
+
+  const closeNarrowSidebar = useCallback(() => {
+    if (windowWidth < 1080) {
+      setNarrowSidebarOpen(false);
+      setShowAccountMenu(false);
+    }
+  }, [windowWidth]);
 
   const resetWorkspaceState = useCallback(() => {
     rossyApi.clearSnapshotCache();
@@ -992,9 +996,20 @@ export function App() {
         setShowCommandPalette((v) => !v);
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         setInspectorCollapsed((v) => !v);
+        return;
+      }
+      if (e.key === "Escape" && isNarrowViewport && narrowSidebarOpen) {
+        e.preventDefault();
+        setNarrowSidebarOpen(false);
+        setShowAccountMenu(false);
         return;
       }
       if (hasOpenModal) return;
@@ -1048,6 +1063,9 @@ export function App() {
     handleCloseChangeSetReview,
     handleNavBack,
     handleNavForward,
+    handleToggleSidebar,
+    isNarrowViewport,
+    narrowSidebarOpen,
   ]);
 
   // Multiplayer Canvas Presence (live focus + remote cursors + follow mode)
@@ -2358,12 +2376,23 @@ export function App() {
         : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
     }`;
 
-  const railIconBtn = (active: boolean) =>
-    `relative flex h-9 w-9 items-center justify-center rounded-btn border transition-colors ${
-      active
-        ? "border-rule bg-surface text-ink shadow-card"
-        : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
-    }`;
+  const sidebarToggleButton = (
+    <button
+      type="button"
+      onClick={handleToggleSidebar}
+      title={
+        isSidebarVisible
+          ? t(`隐藏边栏（${SHORTCUTS.sidebar}）`, `Hide sidebar (${SHORTCUTS.sidebar})`)
+          : t(`显示边栏（${SHORTCUTS.sidebar}）`, `Show sidebar (${SHORTCUTS.sidebar})`)
+      }
+      aria-label={isSidebarVisible ? t("隐藏边栏", "Hide sidebar") : t("显示边栏", "Show sidebar")}
+      aria-expanded={isSidebarVisible}
+      data-testid="toggle-sidebar-btn"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+    >
+      <PanelLeft className="h-4 w-4" />
+    </button>
+  );
 
   const countBadge = (n: number, tone: "collide" | "wait" | "none", active = false) => (
     <span
@@ -2395,12 +2424,6 @@ export function App() {
     handleSetThemeMode(nextMode);
   };
 
-  const handleToggleSidebarPinned = () => {
-    const nextPinned = !sidebarPinned;
-    handleUpdateDeviceSettings({ ...deviceSettings, sidebarPinned: nextPinned });
-    if (!nextPinned) setSidebarHovered(false);
-  };
-
   // Should Right Inspector (or GraphChangeSet Review Panel) be visible right now?
   const showRightInspectorPanel =
     Boolean(snapshot) &&
@@ -2409,7 +2432,7 @@ export function App() {
 
   const estimatedCenterWidth =
     windowWidth -
-    (sidebarPinned ? 216 : 54) -
+    (!isNarrowViewport && isSidebarVisible ? 220 : 0) -
     (showRightInspectorPanel && !isDrawerInspector ? (activeReviewChangeSet ? 360 : 408) : 0);
   const maxHeaderGroups =
     estimatedCenterWidth >= 1180 ? 2 : estimatedCenterWidth >= 960 ? 1 : 0;
@@ -2502,134 +2525,123 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-paper text-ink">
-      {/* Left Navigation Anchor (58px collapsed rail by default; smoothly expands as floating overlay on hover without pushing the canvas) */}
+      {/* Narrow-viewport backdrop for explicit slide-over sidebar drawer */}
+      {isNarrowViewport && narrowSidebarOpen && (
+        <div
+          aria-hidden="true"
+          onClick={closeNarrowSidebar}
+          className="fixed inset-0 z-30 bg-backdrop transition-opacity"
+        />
+      )}
+
+      {/* Left Navigation Sidebar — explicitly toggled from the header button or ⌘B (zero hover-expand) */}
       <div
-        className={`relative z-30 shrink-0 transition-[width] duration-200 ${
-          sidebarPinned ? "w-[216px]" : "w-[54px]"
-        }`}
+        className={
+          isNarrowViewport
+            ? "shrink-0"
+            : `relative z-30 shrink-0 transition-[width] duration-200 ease-out ${
+                isSidebarVisible ? "w-[220px] overflow-visible" : "w-0 overflow-hidden"
+              }`
+        }
       >
         <aside
           data-testid="rossy-left-rail"
-          data-expanded={isSidebarExpanded ? "true" : "false"}
-          onMouseEnter={handleSidebarPointerEnter}
-          onMouseLeave={handleSidebarPointerLeave}
-          onFocusCapture={() => setSidebarFocusWithin(true)}
-          onBlurCapture={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              setSidebarFocusWithin(false);
-            }
-          }}
-          className={`absolute inset-y-0 left-0 flex flex-col border-r border-rule pb-3 transition-[width,box-shadow,background-color] duration-200 ease-out ${
-            isSidebarExpanded
-              ? `w-[216px] bg-sunken/95 backdrop-blur-md ${sidebarPinned ? "" : "shadow-rail"}`
-              : "w-[54px] bg-sunken"
-          }`}
+          data-expanded={isSidebarVisible ? "true" : "false"}
+          aria-hidden={!isSidebarVisible}
+          inert={!isSidebarVisible}
+          className={
+            isNarrowViewport
+              ? `fixed inset-y-0 left-0 z-40 flex w-[220px] flex-col border-r border-rule bg-sunken pb-3 shadow-rail transition-transform duration-200 ease-out ${
+                  narrowSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"
+                }`
+              : `flex h-full w-[220px] flex-col border-r border-rule bg-sunken pb-3 transition-transform duration-200 ease-out ${
+                  isSidebarVisible ? "translate-x-0" : "-translate-x-full pointer-events-none"
+                }`
+          }
         >
           {/* Zone 1: Dedicated Brand Header (46px aligned pixel-for-pixel with Unified Top Instrument Bar) */}
-          <div
-            className={`flex h-[46px] shrink-0 items-center border-b border-rule ${
-              isSidebarExpanded ? "justify-between pl-3 pr-2.5" : "justify-center px-1.5"
-            }`}
-          >
+          <div className="flex h-[46px] shrink-0 items-center justify-between border-b border-rule pl-3 pr-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <RossyMonogramIcon className="h-[28px] w-[28px] shrink-0" />
-              {isSidebarExpanded && (
-                <div className="min-w-0">
-                  <div className="text-section font-semibold leading-tight tracking-tight text-ink">
-                    Rossy
-                  </div>
-                  <div className="truncate text-caption text-ink-3">
-                    {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-                  </div>
+              <div className="min-w-0">
+                <div className="text-section font-semibold leading-tight tracking-tight text-ink">
+                  Rossy
                 </div>
-              )}
+                <div className="truncate text-caption text-ink-3">
+                  {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                </div>
+              </div>
             </div>
-            {isSidebarExpanded && windowWidth >= 1080 && (
+            {isNarrowViewport && (
               <button
                 type="button"
-                onClick={handleToggleSidebarPinned}
-                title={
-                  sidebarPinned
-                    ? t("取消固定（恢复悬停展开）", "Unpin sidebar (auto-collapse)")
-                    : t("固定展开侧栏", "Pin sidebar open")
-                }
-                aria-label={sidebarPinned ? t("取消固定侧栏", "Unpin sidebar") : t("固定展开侧栏", "Pin sidebar")}
-                aria-pressed={sidebarPinned}
-                data-testid="pin-sidebar-btn"
-                className={`inline-flex shrink-0 items-center gap-1 rounded-btn px-1.5 py-1 text-caption transition-colors ${
-                  sidebarPinned
-                    ? "bg-hover text-ink"
-                    : "text-ink-3 hover:bg-hover hover:text-ink"
-                }`}
+                onClick={closeNarrowSidebar}
+                title={t("收起边栏", "Close sidebar")}
+                aria-label={t("收起边栏", "Close sidebar")}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-btn text-ink-3 transition-colors hover:bg-hover hover:text-ink"
               >
-                {sidebarPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                <X className="h-4 w-4" />
               </button>
             )}
           </div>
 
-          <div
-            className={`flex min-h-0 flex-1 flex-col pt-3 ${
-              isSidebarExpanded ? "px-3" : "items-center px-1.5"
-            }`}
-          >
-          {isSidebarExpanded && (
-            <div className="mb-3 flex items-center gap-1.5">
-              <select
-                value={activeProjectId}
-                onChange={(e) => {
-                  setSelectedNodeId(null);
-                  handleCloseChangeSetReview();
-                  setFilter(INITIAL_FILTER);
-                  const freshNav = createNavHistory({
-                    tab: activeTab,
-                    workflowViewMode,
-                    groupId: "all",
-                    nodeId: null,
-                    settingsSection: null,
-                  });
-                  navHistoryRef.current = freshNav;
-                  setNavHistory(freshNav);
-                  void loadProjectsAndSnapshot(e.target.value, currentMemberId);
-                }}
-                aria-label={t("切换项目", "Switch project")}
-                className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
-              >
-                {projects.length === 0 ? (
-                  <option value="">{t("暂无项目", "No projects")}</option>
-                ) : (
-                  projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => setShowNewProject(true)}
-                title={t("新建项目", "New project")}
-                aria-label={t("新建项目", "New project")}
-                className="shrink-0 rounded-btn border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+          <div className="flex min-h-0 flex-1 flex-col px-3 pt-3">
+          <div className="mb-3 flex items-center gap-1.5">
+            <select
+              value={activeProjectId}
+              onChange={(e) => {
+                setSelectedNodeId(null);
+                handleCloseChangeSetReview();
+                setFilter(INITIAL_FILTER);
+                const freshNav = createNavHistory({
+                  tab: activeTab,
+                  workflowViewMode,
+                  groupId: "all",
+                  nodeId: null,
+                  settingsSection: null,
+                });
+                navHistoryRef.current = freshNav;
+                setNavHistory(freshNav);
+                void loadProjectsAndSnapshot(e.target.value, currentMemberId);
+                closeNarrowSidebar();
+              }}
+              aria-label={t("切换项目", "Switch project")}
+              className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
+            >
+              {projects.length === 0 ? (
+                <option value="">{t("暂无项目", "No projects")}</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewProject(true);
+                closeNarrowSidebar();
+              }}
+              title={t("新建项目", "New project")}
+              aria-label={t("新建项目", "New project")}
+              className="shrink-0 rounded-btn border border-rule bg-surface p-1.5 text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
 
           {/* Zone 2: Primary Views */}
-          <nav
-            className={`space-y-1 ${isSidebarExpanded ? "" : "flex flex-col items-center"}`}
-            aria-label={t("主视图", "Primary navigation")}
-          >
+          <nav className="space-y-1" aria-label={t("主视图", "Primary navigation")}>
             <button
               type="button"
               title={t("工作流画布（G W）", "Workflow Canvas (G W)")}
-              onClick={() => setActiveTab("workflow")}
-              className={
-                isSidebarExpanded
-                  ? sideRow(activeTab === "workflow")
-                  : railIconBtn(activeTab === "workflow")
-              }
+              onClick={() => {
+                setActiveTab("workflow");
+                closeNarrowSidebar();
+              }}
+              className={sideRow(activeTab === "workflow")}
             >
               <span className="inline-flex items-center gap-2.5">
                 <MapIcon
@@ -2637,19 +2649,18 @@ export function App() {
                     activeTab === "workflow" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>{t("工作流画布", "Workflow Canvas")}</span>}
+                <span>{t("工作流画布", "Workflow Canvas")}</span>
               </span>
             </button>
 
             <button
               type="button"
               title={t("待处理（G I）", "Inbox (G I)")}
-              onClick={() => setActiveTab("inbox")}
-              className={
-                isSidebarExpanded
-                  ? sideRow(activeTab === "inbox")
-                  : railIconBtn(activeTab === "inbox")
-              }
+              onClick={() => {
+                setActiveTab("inbox");
+                closeNarrowSidebar();
+              }}
+              className={sideRow(activeTab === "inbox")}
             >
               <span className="inline-flex items-center gap-2.5">
                 <Inbox
@@ -2657,33 +2668,24 @@ export function App() {
                     activeTab === "inbox" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>{t("待处理", "Inbox")}</span>}
+                <span>{t("待处理", "Inbox")}</span>
               </span>
-              {isSidebarExpanded &&
-                inboxSummary.inboxCount > 0 &&
+              {inboxSummary.inboxCount > 0 &&
                 countBadge(
                   inboxSummary.inboxCount,
                   inboxSummary.hasBlockingRequest ? "collide" : "wait",
                   activeTab === "inbox",
                 )}
-              {!isSidebarExpanded && inboxSummary.inboxCount > 0 && (
-                <span
-                  className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ${
-                    activeTab === "inbox" ? "ring-surface" : "ring-sunken"
-                  } ${inboxSummary.hasBlockingRequest ? "bg-collide" : "bg-accent"}`}
-                />
-              )}
             </button>
 
             <button
               type="button"
               title={t("分支和冲突（G B）", "Branches & Conflicts (G B)")}
-              onClick={() => setActiveTab("worktrees")}
-              className={
-                isSidebarExpanded
-                  ? sideRow(activeTab === "worktrees")
-                  : railIconBtn(activeTab === "worktrees")
-              }
+              onClick={() => {
+                setActiveTab("worktrees");
+                closeNarrowSidebar();
+              }}
+              className={sideRow(activeTab === "worktrees")}
             >
               <span className="inline-flex items-center gap-2.5">
                 <GitBranch
@@ -2691,50 +2693,45 @@ export function App() {
                     activeTab === "worktrees" ? "text-accent" : ""
                   }`}
                 />
-                {isSidebarExpanded && <span>{t("分支和冲突", "Branches & Conflicts")}</span>}
+                <span>{t("分支和冲突", "Branches & Conflicts")}</span>
               </span>
-              {isSidebarExpanded &&
-                inboxSummary.conflictCount > 0 &&
+              {inboxSummary.conflictCount > 0 &&
                 countBadge(inboxSummary.conflictCount, "collide", activeTab === "worktrees")}
-              {!isSidebarExpanded && inboxSummary.conflictCount > 0 && (
-                <span
-                  className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-collide ring-2 ${
-                    activeTab === "worktrees" ? "ring-surface" : "ring-sunken"
-                  }`}
-                />
-              )}
             </button>
 
             {/* Hairline divider separating primary views from Atelier memory, metrics & reports */}
-            <div
-              aria-hidden
-              className={`my-2 border-t border-rule ${isSidebarExpanded ? "w-full" : "w-6"}`}
-            />
+            <div aria-hidden className="my-2 w-full border-t border-rule" />
 
             <button
               type="button"
               data-testid="rail-team-lore-btn"
               title={t("团队记忆（Team Lore）", "Team Lore & Decision Memory")}
-              onClick={() => setShowTeamLoreModal(true)}
-              className={isSidebarExpanded ? sideRow(showTeamLoreModal) : railIconBtn(showTeamLoreModal)}
+              onClick={() => {
+                setShowTeamLoreModal(true);
+                closeNarrowSidebar();
+              }}
+              className={sideRow(showTeamLoreModal)}
             >
               <span className="inline-flex items-center gap-2.5">
                 <BookOpen className="h-4 w-4 shrink-0" />
-                {isSidebarExpanded && <span>{t("团队记忆", "Team Lore")}</span>}
+                <span>{t("团队记忆", "Team Lore")}</span>
               </span>
-              {isSidebarExpanded && activeLoreCount > 0 && countBadge(activeLoreCount, "none")}
+              {activeLoreCount > 0 && countBadge(activeLoreCount, "none")}
             </button>
 
             <button
               type="button"
               data-testid="rail-efficiency-btn"
               title={t("效能指标看板", "Collaboration Metrics")}
-              onClick={() => setShowEfficiencyModal(true)}
-              className={isSidebarExpanded ? sideRow(showEfficiencyModal) : railIconBtn(showEfficiencyModal)}
+              onClick={() => {
+                setShowEfficiencyModal(true);
+                closeNarrowSidebar();
+              }}
+              className={sideRow(showEfficiencyModal)}
             >
               <span className="inline-flex items-center gap-2.5">
                 <BarChart3 className="h-4 w-4 shrink-0" />
-                {isSidebarExpanded && <span>{t("效能", "Metrics")}</span>}
+                <span>{t("效能", "Metrics")}</span>
               </span>
             </button>
 
@@ -2742,31 +2739,37 @@ export function App() {
               type="button"
               data-testid="rail-weekly-report-btn"
               title={t("结构化周报", "Weekly Report")}
-              onClick={() => setShowWeeklyReportModal(true)}
-              className={isSidebarExpanded ? sideRow(showWeeklyReportModal) : railIconBtn(showWeeklyReportModal)}
+              onClick={() => {
+                setShowWeeklyReportModal(true);
+                closeNarrowSidebar();
+              }}
+              className={sideRow(showWeeklyReportModal)}
             >
               <span className="inline-flex items-center gap-2.5">
                 <FileText className="h-4 w-4 shrink-0" />
-                {isSidebarExpanded && <span>{t("周报", "Weekly Report")}</span>}
+                <span>{t("周报", "Weekly Report")}</span>
               </span>
             </button>
 
             <button
               type="button"
               title={t("成员与权限", "Members & Access")}
-              onClick={() => setSettingsSection("members_invites")}
-              className={isSidebarExpanded ? sideRow(false) : railIconBtn(false)}
+              onClick={() => {
+                setSettingsSection("members_invites");
+                closeNarrowSidebar();
+              }}
+              className={sideRow(false)}
             >
               <span className="inline-flex items-center gap-2.5">
                 <Users className="h-4 w-4 shrink-0" />
-                {isSidebarExpanded && <span>{t("成员与权限", "Members & Access")}</span>}
+                <span>{t("成员与权限", "Members & Access")}</span>
               </span>
-              {isSidebarExpanded && snapshot && countBadge(snapshot.members.length, "none")}
+              {snapshot && countBadge(snapshot.members.length, "none")}
             </button>
           </nav>
 
           {/* Zone 3: Saved Views — Peer Groups */}
-          {isSidebarExpanded && snapshot ? (
+          {snapshot ? (
             <div className="mt-3.5 flex-1 overflow-y-auto border-t border-rule pt-3">
               <div className="mb-1.5 flex items-center justify-between px-2">
                 <h3 className="text-caption font-semibold text-ink-3">{t("协作小组", "Groups")}</h3>
@@ -2775,6 +2778,7 @@ export function App() {
                   onClick={() => {
                     setNewGroupMemberIds([currentMemberId]);
                     setShowNewGroupModal(true);
+                    closeNarrowSidebar();
                   }}
                   title={t("新建小组", "New group")}
                   className="rounded-btn px-1.5 py-0.5 text-caption font-medium text-ink-2 hover:bg-hover hover:text-ink"
@@ -2806,7 +2810,10 @@ export function App() {
                       )}
                       <button
                         type="button"
-                        onClick={() => handleSelectGroup(isSelectedGroup ? null : grp.id)}
+                        onClick={() => {
+                          handleSelectGroup(isSelectedGroup ? null : grp.id);
+                          closeNarrowSidebar();
+                        }}
                         aria-pressed={isSelectedGroup}
                         className={sideRow(isSelectedGroup)}
                       >
@@ -2826,54 +2833,43 @@ export function App() {
           )}
 
           {/* Zone 4: Live Agents, Theme Switcher, Settings & Account */}
-          <div
-            className={`relative mt-3 w-full border-t border-rule pt-2.5 ${
-              isSidebarExpanded ? "space-y-2" : "flex flex-col items-center gap-2"
-            }`}
-          >
-            {/* Personal Agent live status card (expanded) or pulse indicator (collapsed) */}
-            {isSidebarExpanded && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (personalAgentStatus.state === "unconfigured") {
-                    setOnboardingWelcomeMode(false);
-                    setOnboardingModalStage("connect");
-                  } else {
-                    setSettingsSection("my_agents");
-                  }
-                }}
-                title={personalAgentStatus.tooltip}
-                data-testid="sidebar-agent-status"
-                className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
-              >
-                <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      personalAgentStatus.state === "active"
-                        ? "bg-done"
-                        : personalAgentStatus.state === "standby"
-                          ? "bg-ink-3"
-                          : "border border-ink-3 bg-transparent"
-                    }`}
-                  />
-                  <span className="truncate">{personalAgentStatus.label}</span>
-                </span>
-                <span className="shrink-0 text-ink-3">
-                  {serverOnline ? realtimeLabel : t("已断开", "Offline")}
-                </span>
-              </button>
-            )}
-
-            {/* Compact Online Teammate Presence Cluster (moved from top header to keep header 6-element clean) */}
-            {livePresence.filter((p) => p.memberId !== currentMemberId).length > 0 && (
-              <div
-                className={
-                  isSidebarExpanded
-                    ? "flex flex-wrap items-center gap-1"
-                    : "flex flex-col items-center gap-1"
+          <div className="relative mt-3 w-full space-y-2 border-t border-rule pt-2.5">
+            {/* Personal Agent live status card */}
+            <button
+              type="button"
+              onClick={() => {
+                if (personalAgentStatus.state === "unconfigured") {
+                  setOnboardingWelcomeMode(false);
+                  setOnboardingModalStage("connect");
+                } else {
+                  setSettingsSection("my_agents");
                 }
-              >
+                closeNarrowSidebar();
+              }}
+              title={personalAgentStatus.tooltip}
+              data-testid="sidebar-agent-status"
+              className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
+            >
+              <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    personalAgentStatus.state === "active"
+                      ? "bg-done"
+                      : personalAgentStatus.state === "standby"
+                        ? "bg-ink-3"
+                        : "border border-ink-3 bg-transparent"
+                  }`}
+                />
+                <span className="truncate">{personalAgentStatus.label}</span>
+              </span>
+              <span className="shrink-0 text-ink-3">
+                {serverOnline ? realtimeLabel : t("已断开", "Offline")}
+              </span>
+            </button>
+
+            {/* Compact Online Teammate Presence Cluster */}
+            {livePresence.filter((p) => p.memberId !== currentMemberId).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
                 {livePresence
                   .filter((p) => p.memberId !== currentMemberId)
                   .slice(0, 3)
@@ -2897,90 +2893,30 @@ export function App() {
                               ),
                             );
                           }
+                          closeNarrowSidebar();
                         }}
                         title={
                           isFollowing
                             ? t(`正在跟随 ${pm.displayName}（点击取消）`, `Following ${pm.displayName} (click to stop)`)
                             : t(`${pm.displayName} 在线 · 点击跟随视角`, `${pm.displayName} online · click to follow`)
                         }
-                        className={`inline-flex items-center gap-1 rounded-full transition-colors ${
-                          isSidebarExpanded
-                            ? `border px-1.5 py-0.5 text-caption ${
-                                isFollowing
-                                  ? "border-accent/50 bg-accent-soft text-accent"
-                                  : "border-rule bg-surface text-ink-2 hover:text-ink"
-                              }`
-                            : isFollowing
-                              ? "ring-2 ring-accent"
-                              : "hover:opacity-90"
+                        className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-caption transition-colors ${
+                          isFollowing
+                            ? "border-accent/50 bg-accent-soft text-accent"
+                            : "border-rule bg-surface text-ink-2 hover:text-ink"
                         }`}
                       >
-                        <Avatar memberId={pm.memberId} name={pm.displayName} size={isSidebarExpanded ? 16 : 20} />
-                        {isSidebarExpanded && (
-                          <span className="max-w-[54px] truncate">{pm.displayName}</span>
-                        )}
-                        {isSidebarExpanded && isFollowing && <Eye className="h-3 w-3 shrink-0" />}
+                        <Avatar memberId={pm.memberId} name={pm.displayName} size={16} />
+                        <span className="max-w-[54px] truncate">{pm.displayName}</span>
+                        {isFollowing && <Eye className="h-3 w-3 shrink-0" />}
                       </button>
                     );
                   })}
               </div>
             )}
 
-            {/* Quick Theme & Settings row in collapsed rail */}
-            {!isSidebarExpanded && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleToggleQuickTheme}
-                  title={
-                    resolvedTheme === "dark"
-                      ? t("切换暖纸浅色主题", "Switch to Warm Paper Light")
-                      : t("切换曜石深色主题", "Switch to Obsidian Dark")
-                  }
-                  aria-label={t("切换浅色或深色主题", "Toggle light/dark theme")}
-                  data-testid="rail-theme-toggle"
-                  className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  {resolvedTheme === "dark" ? (
-                    <Sun className="h-4 w-4" />
-                  ) : (
-                    <Moon className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsSection("my_agents")}
-                  title={t(`设置中心（${SHORTCUTS.settings}）`, `Settings (${SHORTCUTS.settings})`)}
-                  aria-label={t("打开设置中心", "Open Settings")}
-                  className="flex h-8 w-8 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  <Settings className="h-4 w-4" />
-                </button>
-                <span
-                  title={
-                    serverOnline
-                      ? `${realtimeLabel} · ${personalAgentStatus.label} (${personalAgentStatus.tooltip})`
-                      : t("服务器已断开", "Server disconnected")
-                  }
-                  className={`h-2 w-2 rounded-full ${
-                    !serverOnline
-                      ? "bg-collide"
-                      : personalAgentStatus.state === "active"
-                        ? "bg-done"
-                        : personalAgentStatus.state === "standby"
-                          ? "bg-ink-3"
-                          : "border border-ink-3 bg-transparent"
-                  }`}
-                />
-              </>
-            )}
-
             {showAccountMenu && (
-              <div
-                className={`absolute bottom-[50px] z-50 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop ${
-                  isSidebarExpanded ? "left-0 right-0" : "left-1"
-                }`}
-              >
+              <div className="absolute bottom-[50px] left-0 z-50 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop">
                 {/* Quick 3-way theme switcher & language toggle inside account popover */}
                 <div className="mb-1 border-b border-rule px-1.5 pb-2 pt-1">
                   <div className="mb-1.5 flex items-center justify-between">
@@ -3023,6 +2959,7 @@ export function App() {
                     onClick={() => {
                       setShowAccountMenu(false);
                       setSettingsSection("profile");
+                      closeNarrowSidebar();
                     }}
                     className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
                   >
@@ -3034,6 +2971,7 @@ export function App() {
                     onClick={() => {
                       setShowAccountMenu(false);
                       setSettingsSection("my_agents");
+                      closeNarrowSidebar();
                     }}
                     className="flex w-full items-center justify-between rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
                   >
@@ -3105,6 +3043,7 @@ export function App() {
                     onClick={() => {
                       setShowAccountMenu(false);
                       setShowAddAccountModal(true);
+                      closeNarrowSidebar();
                     }}
                     className="flex w-full items-center gap-2 rounded-btn px-2 py-1.5 text-ink hover:bg-sunken"
                   >
@@ -3123,56 +3062,50 @@ export function App() {
               </div>
             )}
 
-            <div className={`flex w-full items-center gap-1 ${isSidebarExpanded ? "" : "justify-center"}`}>
+            <div className="flex w-full items-center gap-1">
               <button
                 type="button"
                 onClick={() => setShowAccountMenu((v) => !v)}
                 aria-expanded={showAccountMenu}
                 title={t("个人设置、主题、语言与切换账号", "Profile, theme, language & switch account")}
-                className={`flex min-w-0 flex-1 items-center gap-2 rounded-btn py-1 text-left hover:bg-hover ${
-                  isSidebarExpanded ? "px-1.5" : "justify-center px-0"
-                }`}
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
               >
                 <Avatar
                   memberId={currentMemberId}
                   name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
                   size={28}
                 />
-                {isSidebarExpanded && (
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1 text-body font-medium text-ink">
-                      <span className="truncate">
-                        {currentMember?.displayName ?? activeProfile.displayName}
-                      </span>
-                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-                    </div>
-                    <div className="truncate text-caption text-ink-3">
-                      {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-                    </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 text-body font-medium text-ink">
+                    <span className="truncate">
+                      {currentMember?.displayName ?? activeProfile.displayName}
+                    </span>
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
                   </div>
-                )}
+                  <div className="truncate text-caption text-ink-3">
+                    {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                  </div>
+                </div>
               </button>
 
-              {isSidebarExpanded && (
-                <button
-                  type="button"
-                  onClick={handleToggleQuickTheme}
-                  title={
-                    resolvedTheme === "dark"
-                      ? t("切换暖纸浅色", "Switch to Light")
-                      : t("切换曜石深色", "Switch to Dark")
-                  }
-                  aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
-                  data-testid="expanded-theme-toggle"
-                  className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                >
-                  {resolvedTheme === "dark" ? (
-                    <Sun className="h-4 w-4" />
-                  ) : (
-                    <Moon className="h-4 w-4" />
-                  )}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleToggleQuickTheme}
+                title={
+                  resolvedTheme === "dark"
+                    ? t("切换暖纸浅色", "Switch to Light")
+                    : t("切换曜石深色", "Switch to Dark")
+                }
+                aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
+                data-testid="expanded-theme-toggle"
+                className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              >
+                {resolvedTheme === "dark" ? (
+                  <Sun className="h-4 w-4" />
+                ) : (
+                  <Moon className="h-4 w-4" />
+                )}
+              </button>
             </div>
           </div>
           </div>
@@ -3181,78 +3114,100 @@ export function App() {
 
       {/* Main content */}
       {!serverOnline ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-paper p-8 text-center">
-          <div>
-            <h2 className="text-title font-semibold text-ink">
-              {t("连不上服务器", "Cannot reach server")}
-            </h2>
-            <p className="mt-1.5 max-w-md text-body text-ink-2">
-              {t(
-                `无法连接 ${activeProfile.serverUrl}。可启动本机服务，或在设置中切换服务器地址。`,
-                `Unable to connect to ${activeProfile.serverUrl}. Start your local server or switch server URL in Settings.`,
-              )}
-            </p>
-          </div>
-          <div className="flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleStartLocalServer()}
-              className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
-            >
-              {isTauriRuntime()
-                ? t("启动本机服务器", "Start Local Server")
-                : t("查看启动命令", "View Startup Command")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsSection("workbench")}
-              className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink hover:bg-sunken"
-            >
-              {t("检查服务器设置", "Server Settings")}
-            </button>
-            <button
-              type="button"
-              onClick={refreshWorkspace}
-              className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-            >
-              {t("重新连接", "Reconnect")}
-            </button>
+        <div className="flex min-w-0 flex-1 flex-col bg-paper">
+          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+            {sidebarToggleButton}
+            <span className="text-body font-medium text-ink-2">
+              {t("连接状态", "Connection")}
+            </span>
+          </header>
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+            <div>
+              <h2 className="text-title font-semibold text-ink">
+                {t("连不上服务器", "Cannot reach server")}
+              </h2>
+              <p className="mt-1.5 max-w-md text-body text-ink-2">
+                {t(
+                  `无法连接 ${activeProfile.serverUrl}。可启动本机服务，或在设置中切换服务器地址。`,
+                  `Unable to connect to ${activeProfile.serverUrl}. Start your local server or switch server URL in Settings.`,
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleStartLocalServer()}
+                className="rounded-btn bg-ink px-3.5 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
+              >
+                {isTauriRuntime()
+                  ? t("启动本机服务器", "Start Local Server")
+                  : t("查看启动命令", "View Startup Command")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsSection("workbench")}
+                className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink hover:bg-sunken"
+              >
+                {t("检查服务器设置", "Server Settings")}
+              </button>
+              <button
+                type="button"
+                onClick={refreshWorkspace}
+                className="rounded-btn border border-rule bg-surface px-3.5 py-1.5 text-body font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+              >
+                {t("重新连接", "Reconnect")}
+              </button>
+            </div>
           </div>
         </div>
       ) : projectsLoaded && projects.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-paper p-8 text-center">
-          <div>
-            <h2 className="text-title font-semibold text-ink">
-              {t("还没有项目", "No projects yet")}
-            </h2>
-            <p className="mt-1.5 max-w-md text-body text-ink-2">
-              {t(
-                "创建一个项目，把研发分支和非研发交付节点放在同一张工作流中协同推进。",
-                "Create a project to coordinate engineering branches and non-engineering deliverables on one shared workflow canvas.",
-              )}
-            </p>
+        <div className="flex min-w-0 flex-1 flex-col bg-paper">
+          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+            {sidebarToggleButton}
+            <span className="text-body font-medium text-ink-2">
+              {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+            </span>
+          </header>
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+            <div>
+              <h2 className="text-title font-semibold text-ink">
+                {t("还没有项目", "No projects yet")}
+              </h2>
+              <p className="mt-1.5 max-w-md text-body text-ink-2">
+                {t(
+                  "创建一个项目，把研发分支和非研发交付节点放在同一张工作流中协同推进。",
+                  "Create a project to coordinate engineering branches and non-engineering deliverables on one shared workflow canvas.",
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowNewProject(true)}
+              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
+            >
+              <Plus className="h-4 w-4" />
+              {t("新建第一个项目", "Create First Project")}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowNewProject(true)}
-            className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-body font-medium text-ink-fg hover:bg-ink-hover"
-          >
-            <Plus className="h-4 w-4" />
-            {t("新建第一个项目", "Create First Project")}
-          </button>
         </div>
       ) : !snapshot ? (
-        <div className="flex flex-1 items-center justify-center bg-paper text-body text-ink-3">
-          {t("正在加载项目…", "Loading project…")}
+        <div className="flex min-w-0 flex-1 flex-col bg-paper">
+          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+            {sidebarToggleButton}
+          </header>
+          <div className="flex flex-1 items-center justify-center text-body text-ink-3">
+            {t("正在加载项目…", "Loading project…")}
+          </div>
         </div>
       ) : (
         <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {/* Center column */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <header className="shrink-0 border-b border-rule bg-surface px-4">
+            <header className="shrink-0 border-b border-rule bg-surface px-3.5">
               <div className="flex h-[46px] items-center justify-between gap-3">
-                {/* 1. Left: Back/Forward + Editorial Project Title + Compact Group Switcher */}
-                <div className="flex min-w-0 items-center gap-2">
+                {/* 1. Left: Sidebar Toggle + Back/Forward + Editorial Project Title + Compact Group Switcher */}
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {sidebarToggleButton}
                   <div className="inline-flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"

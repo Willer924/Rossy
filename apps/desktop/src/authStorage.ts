@@ -338,6 +338,7 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettingsV2 = {
     showCoordinatorBadges: true,
   },
   presencePrivacy: "full",
+  sidebarVisible: true,
   sidebarPinned: false,
   proactiveResponder: {
     enabled: false,

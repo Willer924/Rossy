@@ -1164,6 +1164,9 @@ export interface DeviceSettingsV2 {
     showCoordinatorBadges: boolean;
   };
   presencePrivacy?: PresencePrivacyMode;
+  /** Whether the left navigation sidebar is shown on desktop viewports (>= 1080px). Defaults to true. */
+  sidebarVisible?: boolean;
+  /** @deprecated Superseded by explicit toggle `sidebarVisible`. */
   sidebarPinned?: boolean;
   /** Phase 3: Opt-in local read-only background responder settings (default OFF). */
   proactiveResponder?: {
