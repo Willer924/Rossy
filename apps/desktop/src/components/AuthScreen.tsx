@@ -235,13 +235,13 @@ function HeroOpenLinenDag({
           data-testid="hero-consent-toggle-btn"
           onClick={() => setGateApproved((prev) => !prev)}
           style={{ left: 348, top: 39 }}
-          className={`absolute z-[9] inline-flex h-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-btn pl-[6px] pr-2.5 text-caption font-medium text-accent-fg ring-[3px] ring-paper transition-colors ${
+          className={`absolute z-[9] inline-flex h-8 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-btn pl-2 pr-2.5 text-caption font-medium text-accent-fg ring-[3px] ring-paper transition-colors ${
             gateApproved
               ? "bg-done shadow-paper"
               : "bg-accent shadow-paper hover:bg-accent-hover"
           }`}
         >
-          <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm border border-white/35 bg-white/20 px-1 font-mono text-caption leading-none">
+          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-white/35 bg-white/20 px-1 font-mono text-caption leading-none">
             {gateApproved ? "✓" : "↵"}
           </span>
           <span>
@@ -281,7 +281,7 @@ function HeroOpenLinenDag({
               >
                 {t("陈", "C")}
               </span>
-              <WorkBuddyIcon className="h-[13px] w-[13px] shrink-0" />
+              <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("陈 · WorkBuddy", "Chen · WorkBuddy")}</span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 font-medium text-done">
@@ -311,7 +311,7 @@ function HeroOpenLinenDag({
               >
                 {t("王", "W")}
               </span>
-              <CodexIcon className="h-[13px] w-[13px] shrink-0 text-ink" />
+              <CodexIcon className="h-3.5 w-3.5 shrink-0 text-ink" />
               <span className="truncate">{t("王 · Codex", "Wang · Codex")}</span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1.5">
@@ -337,7 +337,7 @@ function HeroOpenLinenDag({
               >
                 {t("李", "L")}
               </span>
-              <AntigravityIcon className="h-[13px] w-[13px] shrink-0" />
+              <AntigravityIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("李 · Antigravity", "Li · Antigravity")}</span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1.5">
@@ -970,7 +970,7 @@ export function AuthScreen({
       type="submit"
       disabled={disabled}
       data-testid={testId}
-      className="group mt-1 flex h-[42px] w-full items-center justify-between rounded-btn bg-ink pl-4 pr-2 text-body font-medium text-ink-fg shadow-paper transition-colors hover:bg-ink-hover disabled:pointer-events-none disabled:opacity-50"
+      className="group mt-1 flex h-11 w-full items-center justify-between rounded-btn bg-ink pl-4 pr-2 text-body font-medium text-ink-fg shadow-paper transition-colors hover:bg-ink-hover disabled:pointer-events-none disabled:opacity-50"
     >
       <span className="inline-flex items-center gap-2">
         {busy && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -1015,7 +1015,7 @@ export function AuthScreen({
           disabled={busy || githubBusy}
           data-testid="auth-github-oauth-btn"
           onClick={() => handleGithubOAuth(inviteCode)}
-          className="flex h-[38px] w-full items-center justify-center gap-2 rounded-btn border border-rule bg-elevated px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/50 disabled:pointer-events-none disabled:opacity-50"
+          className="flex h-10 w-full items-center justify-center gap-2 rounded-btn border border-rule bg-elevated px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/50 disabled:pointer-events-none disabled:opacity-50"
         >
           {githubBusy ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -2450,18 +2450,18 @@ export function AuthScreen({
         {/* RIGHT 42%: CRISP ARCHIVAL PAPER AUTH SHEET */}
         <main className="flex min-h-0 flex-col items-center justify-center px-5 py-4 sm:px-8 xl:px-12">
           {/* Compact mobile/narrow-screen watercolor Rossy wordmark */}
-          <div className="mb-3 flex w-full max-w-[432px] items-center justify-start lg:hidden">
+          <div className="mb-3 flex w-full max-w-[424px] items-center justify-start lg:hidden">
             {resolvedTheme === "dark" ? (
               <img
                 src="/rossy-wordmark-dark.png"
                 alt="Rossy"
-                className="rossy-wordmark-dark mix-blend-lighten -ml-2 h-[84px] w-auto"
+                className="rossy-wordmark-dark mix-blend-lighten h-20 w-auto"
               />
             ) : (
               <img
                 src="/rossy-wordmark-watercolor.png"
                 alt="Rossy"
-                className="rossy-wordmark-watercolor -ml-2 h-[80px] w-auto"
+                className="rossy-wordmark-watercolor h-20 w-auto"
               />
             )}
           </div>

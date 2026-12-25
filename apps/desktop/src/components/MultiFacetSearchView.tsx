@@ -577,7 +577,7 @@ export function MultiFacetSearchView({
                                     className={
                                       owners.length > 0
                                         ? "inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-btn px-1.5 py-0.5 text-left transition-colors hover:bg-sunken"
-                                        : `inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+                                        : `inline-flex h-6 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
                                             assigneeAnchor?.nodeId === n.id
                                               ? "border-ink bg-hover text-ink"
                                               : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"

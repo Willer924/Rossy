@@ -582,7 +582,7 @@ export function OnboardingSpotlightModal({
                 data-testid="onboarding-start-sim-btn"
                 disabled={simBusy}
                 onClick={() => void onStartSimulation()}
-                className="group flex h-[46px] w-full items-center justify-center gap-2 rounded-btn bg-ink px-5 text-body font-semibold text-ink-fg shadow-card transition-all hover:bg-ink-hover active:scale-[0.99] disabled:opacity-50"
+                className="group flex h-11 w-full items-center justify-center gap-2 rounded-btn bg-ink px-5 text-body font-semibold text-ink-fg shadow-card transition-all hover:bg-ink-hover active:scale-[0.99] disabled:opacity-50"
               >
                 {simBusy ? (
                   <>
@@ -869,7 +869,7 @@ export function OnboardingSpotlightModal({
                 type="submit"
                 data-testid="graduate-create-project-btn"
                 disabled={!projName.trim() || creatingFormal}
-                className="group flex h-[46px] w-full items-center justify-center gap-2 rounded-btn bg-ink px-5 text-body font-semibold text-ink-fg shadow-card transition-all hover:bg-ink-hover active:scale-[0.99] disabled:opacity-50"
+                className="group flex h-11 w-full items-center justify-center gap-2 rounded-btn bg-ink px-5 text-body font-semibold text-ink-fg shadow-card transition-all hover:bg-ink-hover active:scale-[0.99] disabled:opacity-50"
               >
                 {creatingFormal ? (
                   <>

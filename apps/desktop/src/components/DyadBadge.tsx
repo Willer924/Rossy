@@ -32,15 +32,15 @@ const SIZE_SPEC = {
     avatarPx: 16,
     avatarFont: 10,
     iconCls: "h-3 w-3",
-    padCls: "p-[2px] pr-1.5 gap-1",
+    padCls: "p-0.5 pr-1.5 gap-1",
     tetherCls: "w-1",
     dotCls: "h-1.5 w-1.5",
   },
   sm: {
     avatarPx: 18,
     avatarFont: 11,
-    iconCls: "h-[13px] w-[13px]",
-    padCls: "p-[2px] pr-1.5 gap-1",
+    iconCls: "h-3.5 w-3.5",
+    padCls: "p-0.5 pr-1.5 gap-1",
     tetherCls: "w-1.5",
     dotCls: "h-1.5 w-1.5",
   },
@@ -48,7 +48,7 @@ const SIZE_SPEC = {
     avatarPx: 20,
     avatarFont: 11,
     iconCls: "h-3.5 w-3.5",
-    padCls: "p-[3px] pr-2 gap-1.5",
+    padCls: "p-1 pr-2 gap-1.5",
     tetherCls: "w-2",
     dotCls: "h-2 w-2",
   },
@@ -105,7 +105,7 @@ export const DyadBadge = memo(function DyadBadge({
     <span
       title={tooltip || undefined}
       className={`inline-flex shrink-0 items-center rounded-full border border-rule bg-surface text-ink transition-colors ${
-        hasAgent || showLabel ? spec.padCls : "p-[2px]"
+        hasAgent || showLabel ? spec.padCls : "p-0.5"
       } ${className}`}
     >
       {/* Human sovereign circle */}

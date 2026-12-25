@@ -417,7 +417,7 @@ function OwnerCluster({
             e.stopPropagation();
             onTogglePicker(e.currentTarget.getBoundingClientRect());
           }}
-          className={`nodrag nopan inline-flex h-[22px] max-w-[126px] shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+          className={`nodrag nopan inline-flex h-6 max-w-[126px] shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
             pickerOpen
               ? "border-ink bg-hover text-ink"
               : "border-wait/50 bg-wait-soft text-wait hover:border-ink hover:text-ink"
@@ -440,7 +440,7 @@ function OwnerCluster({
           e.stopPropagation();
           onTogglePicker(e.currentTarget.getBoundingClientRect());
         }}
-        className={`nodrag nopan inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+        className={`nodrag nopan inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
           pickerOpen
             ? "border-ink bg-hover text-ink"
             : "border-rule-strong bg-sunken text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
@@ -678,7 +678,7 @@ const RossyMainNodeCard = memo(function RossyMainNodeCard({
         ) : (
           <>
             {/* Band 3: Single highest-priority live signal (never 8 stacked pill rows!) */}
-            <div className="mt-1.5 min-h-[18px]">
+            <div className="mt-1.5 min-h-5">
               {conflictFile ? (
                 <div className="flex items-center gap-1.5 text-caption font-medium text-collide">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />

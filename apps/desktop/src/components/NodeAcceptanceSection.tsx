@@ -464,7 +464,7 @@ export function NodeAcceptanceSection({
                                     )
                                   : undefined
                               }
-                              className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-tag border transition-colors ${
+                              className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-tag border transition-colors ${
                                 item.status === "passed"
                                   ? "border-done bg-done text-ink-fg"
                                   : item.status === "failed"

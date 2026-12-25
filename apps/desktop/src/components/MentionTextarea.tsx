@@ -214,11 +214,11 @@ export function MentionTextarea({
                   {opt.kind === "member" ? (
                     <Avatar memberId={opt.id} name={opt.label} size={18} />
                   ) : opt.kind === "group" ? (
-                    <span className="inline-flex h-[18px] w-[18px] items-center justify-center">
+                    <span className="inline-flex h-5 w-5 items-center justify-center">
                       <GroupSwatch color={opt.color ?? "var(--color-group-slate)"} />
                     </span>
                   ) : (
-                    <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
                       {opt.color ? (
                         <GroupSwatch color={opt.color} />
                       ) : (

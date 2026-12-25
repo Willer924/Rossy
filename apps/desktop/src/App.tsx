@@ -2560,9 +2560,9 @@ export function App() {
           }
         >
           {/* Zone 1: Dedicated Brand Header (46px aligned pixel-for-pixel with Unified Top Instrument Bar) */}
-          <div className="flex h-[46px] shrink-0 items-center justify-between border-b border-rule pl-3 pr-2.5">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-rule pl-3 pr-2.5">
             <div className="flex min-w-0 items-center gap-2">
-              <RossyMonogramIcon className="h-[28px] w-[28px] shrink-0" />
+              <RossyMonogramIcon className="h-7 w-7 shrink-0" />
               <div className="min-w-0">
                 <div className="text-section font-semibold leading-tight tracking-tight text-ink">
                   Rossy
@@ -3115,7 +3115,7 @@ export function App() {
       {/* Main content */}
       {!serverOnline ? (
         <div className="flex min-w-0 flex-1 flex-col bg-paper">
-          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-rule bg-surface px-4">
             {sidebarToggleButton}
             <span className="text-body font-medium text-ink-2">
               {t("连接状态", "Connection")}
@@ -3162,7 +3162,7 @@ export function App() {
         </div>
       ) : projectsLoaded && projects.length === 0 ? (
         <div className="flex min-w-0 flex-1 flex-col bg-paper">
-          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-rule bg-surface px-4">
             {sidebarToggleButton}
             <span className="text-body font-medium text-ink-2">
               {snapshot?.workspace?.name ?? activeProfile.workspaceName}
@@ -3192,7 +3192,7 @@ export function App() {
         </div>
       ) : !snapshot ? (
         <div className="flex min-w-0 flex-1 flex-col bg-paper">
-          <header className="flex h-[46px] shrink-0 items-center gap-2 border-b border-rule bg-surface px-3.5">
+          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-rule bg-surface px-4">
             {sidebarToggleButton}
           </header>
           <div className="flex flex-1 items-center justify-center text-body text-ink-3">
@@ -3204,7 +3204,7 @@ export function App() {
           {/* Center column */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <header className="shrink-0 border-b border-rule bg-surface px-3.5">
-              <div className="flex h-[46px] items-center justify-between gap-3">
+              <div className="flex h-12 items-center justify-between gap-3">
                 {/* 1. Left: Sidebar Toggle + Back/Forward + Editorial Project Title + Compact Group Switcher */}
                 <div className="flex min-w-0 items-center gap-1.5">
                   {sidebarToggleButton}
@@ -3692,7 +3692,7 @@ export function App() {
                     title={t("新建节点（快捷键 N）", "New node (Shortcut N)")}
                     className="inline-flex h-7 items-center gap-1.5 rounded-btn bg-ink pl-1.5 pr-2.5 text-caption font-medium text-ink-fg transition-colors hover:bg-ink-hover"
                   >
-                    <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-tag bg-paper text-ink">
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-tag bg-paper text-ink">
                       <Plus className="h-3 w-3" />
                     </span>
                     <span>{t("新建", "New")}</span>

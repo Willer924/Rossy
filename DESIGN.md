@@ -65,16 +65,20 @@ Rossy 是**以人为核心的多人 × 多异构个人 Agent（BYOA）协作调�
 | 级别 | Tailwind | 字号 / 行高 | 用途 |
 |---|---|---|---|
 | caption | `text-caption` | 12 / 16 | 时间、元信息、标签（最小中文可读字号） |
-| body | `text-body` | 13.5 / 20 | 正文、节点标题、按钮、输入框 |
-| section | `text-section` | 15 / 22 | 分区标题、问题正文、卡片主标题 |
+| body | `text-body` | 14 / 20 | 正文、节点标题、按钮、输入框 |
+| section | `text-section` | 16 / 24 | 分区标题、问题正文、卡片主标题 |
 | title | `text-title` | 20 / 28 | 项目名、视图标题、抽屉主标题 |
-| display | `text-display` | 26 / 34 | 专注阅读页大标题、引导与登录主标 |
+| display | `text-display` | 24 / 32 | 专注阅读页大标题、核心指标与登录主标 |
 
 ---
 
 ## 4. 几何、材质与层级
 
-- **紧凑精密圆角（4 档）**：`rounded-tag` 4px（徽章/微标签）、`rounded-btn` 5px（按钮/输入框）、`rounded-card` 7px（节点板/面板卡片）、`rounded-modal` 10px（弹窗/大浮层）。
+- **4px 基准精密圆角（4 档，对齐 Fluent 2 + Atlassian `workspace` 体系）**：`rounded-tag` 4px（徽章/微标签）、`rounded-btn` 4px（按钮/输入框）、`rounded-card` 8px（节点板/面板卡片）、`rounded-modal` 12px（弹窗/大浮层）。
+- **间距刻度与控件高度（严格 4px / 8px 网格）**：
+  - 间距仅使用 `0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64px`；遵守“组内间距 ≤ 容器内边距 < 同级卡片间距 < 大区块间距”。
+  - 顶栏统一 `48px`（`h-12`）；标准控件高度收敛为 5 档：`24px`（微标签/行内操作）、`32px`（紧凑按钮）、`36px`（桌面标准控件）、`40px`（表单输入框）、`44px`（主 CTA 与移动端最小触控目标）。
+- **响应式断点**：`<600px` 移动端单栏/抽屉（禁意外水平溢出、触控热区 ≥44px）；`600–839px` 中屏窄栏；`840–1199px` 双栏；`≥1200px` 标准三栏工作台。
 - **细线优先，拒绝卡片套卡片**：停靠式侧栏、检查器与设置页分区之间使用 `1px` `border-rule` 横线与留白分层；静态面板不堆叠重阴影，阴影仅留给浮起元素（`shadow-paper` / `shadow-pop` / `shadow-modal` / `shadow-drag`）。
 - **内置工具类（`apps/desktop/src/index.css`）**：
   - `.atelier-grid-bg`：低对比建筑结构细线网格（替代厚重圆点）；
