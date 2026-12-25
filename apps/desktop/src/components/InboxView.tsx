@@ -854,14 +854,6 @@ export function InboxView({
                         : "bg-surface hover:bg-paper/60"
                   }`}
                 >
-                  {/* Crisp 2px Loomwright active left cursor */}
-                  {active && (
-                    <span
-                      aria-hidden
-                      className="absolute bottom-0 left-0 top-0 w-0.5 bg-accent"
-                    />
-                  )}
-
                   {/* Row Top Meta: Index + Intent Kicker + Time */}
                   <div className="flex items-center justify-between gap-2 text-caption">
                     <div className="flex min-w-0 items-center gap-1.5">

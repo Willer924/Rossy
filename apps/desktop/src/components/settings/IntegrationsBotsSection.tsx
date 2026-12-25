@@ -1412,7 +1412,7 @@ export function IntegrationsBotsSection({
               </div>
             ) : (
               <div className="mt-1 text-ink-3">
-                {t("尚未配置，可在 项目常规与自动化 中填写", "None yet — add in Project General")}
+                {t("尚未配置，可在 项目 · 常规 中填写", "None yet — add in Project · General")}
               </div>
             )}
           </div>

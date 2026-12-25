@@ -383,12 +383,8 @@ export function WorktreeRadarView({
                         {c.filePath}
                       </div>
 
-                      {/* Vertical collision rail connecting Human x Agent dyads */}
-                      <ul
-                        className={`relative mt-3.5 space-y-2 pl-4 before:absolute before:bottom-2 before:left-1.5 before:top-2 before:w-0.5 before:content-[''] ${
-                          high ? "before:bg-collide" : "before:bg-wait"
-                        }`}
-                      >
+                      {/* Colliding Human x Agent dyads */}
+                      <ul className="mt-3 space-y-2 border-t border-rule/60 pt-3">
                         {c.participants.map((p) => {
                           const ag = agentOf(p.agentId) ?? fallbackAgentOfMember(p.memberId);
                           return (

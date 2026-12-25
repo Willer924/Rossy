@@ -99,6 +99,6 @@ Rossy 是**以人为核心的多人 × 多异构个人 Agent（BYOA）协作调�
 2. **所有 Tailwind 颜色/圆角/阴影语义类必须在 `apps/desktop/src/index.css` 的 `@theme` 中声明**；严禁 `bg-ok`、`text-warn`、`border-danger`、`rounded-input`、`rounded-panel`、`shadow-xs` 等死类名。
 3. **禁止在 `className` 里硬编码十六进制色值**（`bg-[#…]`）。
 4. **禁止小于 12px 的任意字号**（`text-[9px]` / `text-[10px]` / `text-[11px]`）。
-5. **禁止左侧装饰色条**（`border-l-[…]`）。
+5. **严禁在任何框、卡片、按钮或列表项左侧加竖向胶囊/色条**（禁止 `border-l-[…]`、`border-l-2`、`left-0 w-0.5`、`before:left-… before:w-0.5` 等左侧竖条装饰；选中态一律使用柔和底色填充、字重或完整细线边框表达）。
 6. **禁止在中文界面使用 `uppercase` 英文装饰眉标**。
 7. **禁止在中文界面使用 `「」` 和 `【】` 装饰前缀**，保持平实、清晰的动词文案。
