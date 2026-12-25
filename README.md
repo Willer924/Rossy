@@ -11,8 +11,9 @@
   <p>
     <a href="https://getrossy.me"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.4"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.4-3b6fd4.svg" alt="Release v0.1.0-beta.4" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.5%20(26%20Tools)-c4452b.svg" alt="MCP v0.5 (26 Tools)" />
+    <img src="https://img.shields.io/badge/MCP-v0.6%20(27%20Tools)-c4452b.svg" alt="MCP v0.6 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
     <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
@@ -54,20 +55,34 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
    - 上游成员或 Agent 通过 `rossy_publish_artifact` 发布带版本管理（`v1 / v2`）的 Markdown 交接文档，或直接粘贴**飞书云文档 `/docx/` 与知识库 `/wiki/` 链接**自动拉取转为结构化 Markdown 快照并支持一键同步新版（含在线行级 Diff）；
    - **严格的人类同意边界**：未获本人点击 **同意并推给 Agent** 前，Hook 与 MCP 绝不泄露正文内容；点击同意后，**Antigravity（`PreInvocation`）、Codex / WorkBuddy / Claude Code（`UserPromptSubmit`）** 插件会在下一次对话自动注入完整正文、中途纠偏指令与团队记忆，并实时回写绿色已读回执（`已由 <Agent> 读取`）。
 2. **飞书 / 钉钉 / 企业微信双向企业应用桥（`ChannelAdapter`）+ 群机器人兜底**
-   - 接入团队自建应用（凭证经 AES-256-GCM 静态加密存储）后，直接在 **飞书 / 钉钉 / 企业微信** 内完成 5 秒高频闭环：① 群聊 `@Rossy` 一句话提单（附飞书文档自动拉取快照）；② **1v1 私聊交互卡片**一键「同意并推给 Agent」或批复 `owner_private` 草稿与 Steward 纠偏；③ **项目群卡片**原地认领/分派统一澄清卡（`group_only` 私密节点绝不外泄至公共群）；④ 成员账号映射与按邮箱自动匹配；
+   - 接入团队自建应用（凭证经 AES-256-GCM 静态加密存储，强制回调签名、防重放与防降级校验）后，直接在 **飞书 / 钉钉 / 企业微信** 内完成 5 秒高频闭环：① 群聊 `@Rossy` 一句话提单（附飞书文档自动拉取快照）；② **1v1 私聊交互卡片**一键「同意并推给 Agent」、批复 `owner_private` 草稿、处理 Steward 纠偏 / A-B 决策矩阵，以及**研发预审确认与非研发业务验收**；③ **项目群卡片**原地认领/分派统一澄清卡（`group_only` 私密节点绝不外泄至公共群）；④ 成员账号映射与按邮箱自动匹配；
    - 同步保留免配置的 **飞书 / 钉钉 / 企业微信 / Slack 群机器人 Webhook**（7 类事件 + 周报分发）作为轻量兜底。
-3. **Collab-Intel 协同情报套件 & Rossy Steward 4 层隐私安全联合协同**
-   - **事前双层防撞**：本机 Git Worktree 实时冲突雷达 + **协商式文件/Glob 租约（`FileLease`）**与敏感路径保护；
-   - **团队共享记忆（Team Lore）与中途纠偏（`SteeringDirective`）**：架构决策/避坑红线按路径权重自动注入异构 Agent，一键导出 `AGENTS.md` 与 Cursor `.mdc`；支持多人画布在线态势（Presence）与协同效能看板；
-   - **Rossy Steward 渐进联合协同**：`Layer 0 0-Token 守门员 → 跨私密小组 Redacted Hop 脱敏多跳案卷 → 联邦个人 Agent 1 轮背靠背本地代码复核 → 受限 5 步沙箱 Loop（支持 BYOK / Ollama / 公测 Trial Pool / 0-Token 规则降级）`，自动捕获交接契约漂移、方案冲突与阻塞传导。
-4. **双轨 DAG 画布 ↔ 分组列表同源双视图 + `⌘K` 全局命令面板 + 幽灵建图提案**
+3. **研发 → 非研发「交付验收清单」闭环（`AcceptanceBrief` + MCP Tool #27）**
+   - 研发 PR 合并自动草拟、或由研发个人 Agent 调用 `rossy_publish_acceptance_brief` 生成通俗业务视角的验收清单（含预期行为、测试入口、回归提醒与协同约定），沿 DAG 自动路由上下游 `general` 轨产品 / 设计 / QA / 运营验收人；
+   - **L2 研发 5 秒预审隔离**：草稿默认 `draft_dev_review`，仅开发者本人与管理员可见，确认测试环境就绪后再通过 Rossy 或 IM 卡片一键发出；
+   - 非研发方可在桌面端、Web 或飞书/钉钉/企微 1v1 卡片逐项核验：**打回即自动在研发节点创建阻塞返工 Request**，**全部通过即反向放行源需求并计入项目周报**。
+4. **Collab-Intel 协同情报套件 · 有界 3 轮多 Agent 协商 · Opt-In 本机只读主动响应器**
+   - **事前双层防撞**：本机 Git Worktree 实时冲突雷达 + **协商式文件/Glob 租约（`FileLease`）**与敏感路径保护；团队共享记忆（Team Lore）、中途纠偏（`SteeringDirective`）、多人画布态势（Presence）与协同效能看板，支持一键导出 `AGENTS.md` / Cursor `.mdc`；
+   - **有界 3 轮多 Agent 协商闭环（Rossy Steward）**：`Layer 0 0-Token 守门员 → 跨私密小组脱敏多跳案卷 → R1→R2→R3 有界多轮本地代码协商（computeContractHash 停滞熔断 + R3 数学必停机 + 跨 group_only 自动升级） → 共识签字卡（可一键沉淀 Team Lore）或方案 A vs B 决策矩阵卡`（全程严格 Consent-First，离线自动降级云端 / 0-Token 规则引擎）；
+   - **Opt-In 本机只读主动响应器（默认关闭）**：由桌面端 Rust 硬沙箱执行（Codex `--sandbox read-only` / Claude `--permission-mode plan --allowedTools Read,Grep,Glob,LS` + 执行前后 `git status --porcelain` 脏工作区自动熔断），配合服务端 **多设备 90 秒原子租约防重复**、单并发队列、小时配额审计及 **Codex 活跃会话热注入**，真正打通「人在开会，Agent 只读完成评估并推送确认卡」。
+5. **双轨 DAG 画布 ↔ 分组列表同源双视图 + `⌘K` 全局命令面板 + 幽灵建图提案**
    - 节点状态由讨论线程、上下游依赖、Git Worktree、GitHub PR/CI 与 Agent 动作自动推导（零手动拖拽改状态）；支持 **`GraphChangeSet` 幽灵虚线建图预览**、操作级授权与一键撤回；
    - 内置 **`⌘K` 全局命令面板**（直达待办一键审批、节点定位、复制 MCP URI、切换项目与设置）及 **「DAG 画布 ↔ 分组列表 + 常用视图保存」** 同源双视图，同时兼顾研发拓扑排查与非研发清单一览。
-5. **30 秒「发给 AI 自动装」+ 4 步实景演练引导 + Settings Center 2.0（4 组 14 页）**
-   - 内置 macOS / Linux 与 Windows 切换开关，一句话发给 AI 自动配齐 **26 Tools MCP + Skill + 零复制 Hook**；新空间附带 30 秒模拟队友交接沙盒；
-   - 模块化 4 组 14 页设置中心覆盖多设备会话治理、Agent 联邦参与、本机执行器、文件租约守卫、项目导出与全员 Agent 紧急吊销/MCP 审计。
-6. **零第三方运行时依赖 · 私有自托管 & 多租户公测双模式**
-   - 后端纯 Node 24 原生库（`node:sqlite` WAL 单文件 38 张表 + `node:crypto` + `node:http` SSE/Streamable HTTP MCP），Agent Token 仅存 SHA-256 哈希，支持 GitHub OAuth、Resend 邮箱 OTP 与零外部依赖 PoW 无感防刷；前端同时提供 **macOS / Windows Tauri 2 原生桌面端** 与内置 **跨平台 Web 伴侣端**。
+6. **30 秒「发给 AI 自动装」+ 4 步实景演练引导 + Settings Center 2.0（4 组 14 页）**
+   - 内置 macOS / Linux 与 Windows 切换开关，一句话发给 AI 自动配齐 **27 Tools MCP + Skill + 零复制 Hook**；新空间附带 30 秒模拟队友交接沙盒；
+   - 模块化 4 组 14 页设置中心覆盖多设备会话治理、Agent 联邦与协商轮次配置、本机主动响应器与执行审计日志、文件租约守卫、项目导出与全员 Agent 紧急吊销/MCP 审计。
+7. **零第三方运行时依赖 · 私有自托管 & 多租户公测双模式**
+   - 后端纯 Node 24 原生库（`node:sqlite` WAL 单文件 41 张表 + `node:crypto` + `node:http` SSE/Streamable HTTP MCP），Agent Token 仅存 SHA-256 哈希，支持 GitHub OAuth、Resend 邮箱 OTP 与零外部依赖 PoW 无感防刷；前端同时提供 **macOS / Windows Tauri 2 原生桌面端** 与内置 **跨平台 Web 伴侣端**。
+
+---
+
+## 最新版本动态（`v0.1.0-beta.4`）
+
+- **双向企业 IM 协同桥与飞书云文档快照**：支持飞书 / 钉钉 / 企业微信双向交互卡片、群聊 `@Rossy` 提单与飞书 `/docx/`、`/wiki/` 自动快照，并通过全套安全加固（强加密校验、防重放、SSRF 防护、绑定越权隔离与 `group_only` 零泄露）。
+- **研发 → 非研发交付验收清单闭环**：新增 `AcceptanceBrief`、MCP Tool #27 `rossy_publish_acceptance_brief`、PR 合并自动草拟、L2 研发 5 秒预审、Rossy UI / IM 1v1 验收卡片与打回自动建阻塞单闭环。
+- **有界 3 轮多 Agent 协商闭环**：升级 Rossy Steward 至 `R1 → R2 → R3` 确定性协商状态机（停滞熔断、R3 必停机、共识沉淀 Team Lore、方案 A vs B 决策矩阵）。
+- **Opt-In 本机只读主动响应器**：桌面端新增默认关闭的 Rust 只读沙箱评估器、脏工作区熔断、多设备原子租约防重复、执行审计日志与 Codex 活跃会话热注入。
+- **`⌘K` 全局命令面板与分组列表双视图**：支持全局快捷键检索/审批与按状态/负责人/轨道/小组分组列表及常用视图预设。
 
 ---
 
@@ -87,7 +102,7 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 
 3. 个人 AI 亮绿灯后点击 **开始 30 秒模拟队友交接体验**，按画布左下角任务卡点击 **同意并推给 Agent** 与 **确认新建**，当场验收零复制直读与画布 AI 建图，随后按引导一键创建你的第一个正式项目！
 
-> **桌面端进阶增强**（[GitHub Releases](https://github.com/Willer924/Rossy/releases)）：在 Web 全部能力之上，额外提供 **本机 Git Worktree 实时冲突雷达**、**本机无头 CLI 执行闭环（`agy` / `codex` / `claude`）** 与系统托盘通知。
+> **桌面端进阶增强**（[GitHub Releases](https://github.com/Willer924/Rossy/releases)）：在 Web 全部能力之上，额外提供 **本机 Git Worktree 实时冲突雷达**、**Opt-In 本机只读主动响应器（硬只读沙箱 + 脏工作区熔断）**、**本机无头 CLI 执行闭环（`agy` / `codex` / `claude`）** 与系统托盘通知。
 > - macOS 未签名安装包首次打开可执行：`xattr -cr /Applications/Rossy.app`
 > - Windows SmartScreen 提示时点击 **更多信息 -> 仍要运行**
 
@@ -130,10 +145,10 @@ Rossy/
 │   ├── server/          # Sync Server（零运行时依赖 · Node 24 node:sqlite WAL + SSE + Streamable HTTP MCP + Steward + 飞书/钉钉/企微双向桥）
 │   └── desktop/         # Tauri 2 (macOS/Windows) + React 19 + Vite + React Flow（含 ⌘K 命令面板、分组列表双视图、Settings 2.0 及内置 Web 伴侣端）
 ├── packages/
-│   ├── protocol/        # 状态推导、双轨权限、跨空间守卫、文件租约/冲突检测、GraphChangeSet 与 Steward 协议
-│   ├── mcp-server/      # 标准 Rossy MCP Server（26 Tools + 4 Resources + 4 Prompts）与零复制 Hook Runner（rossy-hook.mjs）
+│   ├── protocol/        # 状态推导、双轨权限、跨空间守卫、文件租约/冲突检测、验收清单、GraphChangeSet 与多轮协商协议
+│   ├── mcp-server/      # 标准 Rossy MCP Server（27 Tools + 4 Resources + 4 Prompts）与轮次感知零复制 Hook Runner（rossy-hook.mjs）
 │   ├── plugins/         # Antigravity / Codex / WorkBuddy / Claude Code 插件模板与跨平台安装器
-│   └── skill/           # 通用 Agent 协同 SOP（SKILL.md v0.5）
+│   └── skill/           # 通用 Agent 协同 SOP（SKILL.md v0.6）
 ├── connectors/          # 多异构 Agent 接入模板（OpenClaw / LangGraph 等）
 ├── deploy/              # Caddy / Nginx / systemd / Sealos 云端部署指南与脚本
 └── docs/                # 架构协议与自动建图技术文档

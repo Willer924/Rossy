@@ -11,8 +11,9 @@
   <p>
     <a href="https://getrossy.me/?lang=en"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.4"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.4-3b6fd4.svg" alt="Release v0.1.0-beta.4" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.5%20(26%20Tools)-c4452b.svg" alt="MCP v0.5 (26 Tools)" />
+    <img src="https://img.shields.io/badge/MCP-v0.6%20(27%20Tools)-c4452b.svg" alt="MCP v0.6 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
     <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
@@ -54,19 +55,33 @@ Rossy **never replaces your favorite personal AI agent** and never locks your te
    - Upstream teammates or agents publish versioned (`v1 / v2`) Markdown handoff specs via `rossy_publish_artifact`, or paste **Feishu Docx / Wiki URLs** to automatically snapshot structured Markdown into Rossy (with 1-click re-sync & inline Diff).
    - **Strict Human Consent Boundary**: Neither Hooks nor MCP expose spec bodies until the recipient clicks **Approve &amp; Push to Agent**. Once approved, native plugins for **Antigravity (`PreInvocation`)** and **Codex / WorkBuddy / Claude Code (`UserPromptSubmit`)** inject the full spec, mid-flight steering directives, and matched Team Lore on your next prompt and write back live green read receipts (`Read by <Agent>`).
 2. **Bidirectional Enterprise IM App Bridge (Feishu / DingTalk / WeCom) + Webhook Fallback**
-   - Connect self-built enterprise apps (credentials AES-256-GCM encrypted at rest) for 5-second in-chat workflows: `@Rossy` inbound intake (auto-snapshotting attached Feishu Docs), **1-on-1 DM interactive cards** for Consent-First handoffs, `owner_private` draft sign-offs, and Steward steering, plus **group clarification cards** (with strict `group_only` isolation) and member email auto-mapping.
+   - Connect self-built enterprise apps (AES-256-GCM encrypted credentials, strict signature, anti-replay, and anti-downgrade verification) for 5-second in-chat workflows: `@Rossy` inbound intake (auto-snapshotting attached Feishu Docs), **1-on-1 DM interactive cards** for Consent-First handoffs, `owner_private` draft sign-offs, Steward steering / A-B decision matrices, and **engineering-to-non-dev acceptance reviews**, plus **group clarification cards** (strict `group_only` isolation) and member email auto-mapping.
    - Keeps zero-config **Feishu / DingTalk / WeCom / Slack Group Webhooks** (7 event types + weekly digests) as a lightweight fallback.
-3. **Collab-Intel Suite &amp; Rossy Steward 4-Tier Federated Co-Coordination**
-   - **Pre-Edit Collision Guardrails**: local Git Worktree Conflict Radar + **Advisory File &amp; Glob Leases** (`FileLease`) with protected-path advisories;
-   - **Project Team Lore, Live Sessions, Mid-Flight Steering, Multiplayer Presence &amp; Efficiency Dashboard**: exportable to `AGENTS.md` and Cursor `.mdc` rules;
-   - **Rossy Steward**: `Layer 0 0-token gatekeeper → Redacted-Hop privacy-safe multi-hop dossier → 1-round federated local Agent co-review → bounded 5-step sandboxed loop` (BYOK / local Ollama / trial pool / 0-token rules fallback) catching handoff contract drift, plan collisions, and cascade blockers.
-4. **Dual-Track DAG Canvas ↔ Grouped List View + `⌘K` Command Palette + Ghost Graph Proposals**
+3. **Engineering → Non-Dev Acceptance Checklist Loop (`AcceptanceBrief` + MCP Tool #27)**
+   - Automatically drafts plain-language acceptance checklists on PR merge — or via MCP Tool #27 `rossy_publish_acceptance_brief` — and routes them along the DAG to upstream/downstream `general`-track PM, Design, QA, and Ops stakeholders.
+   - **L2 5-Second Dev Pre-Flight Isolation**: Drafts stay in `draft_dev_review` (invisible to non-dev reviewers) until the developer confirms the staging environment is ready from Rossy UI or IM DM cards.
+   - Reviewers check off items in Rossy or 1-on-1 IM cards: **Request Changes auto-creates a blocking rework Request** on the dev node, while **Approve All reverse-unblocks downstream work and rolls into Weekly Reports**.
+4. **Collab-Intel Suite · Bounded 3-Round Multi-Agent Negotiation · Opt-In Read-Only Proactive Responder**
+   - **Pre-Edit Collision Guardrails**: local Git Worktree Conflict Radar + **Advisory File &amp; Glob Leases** (`FileLease`), Team Lore (exportable to `AGENTS.md` / Cursor `.mdc`), Live Sessions, Mid-Flight Steering, Multiplayer Presence, and Efficiency Dashboard;
+   - **Bounded 3-Round Multi-Agent Negotiation (Rossy Steward)**: `Layer 0 0-token gatekeeper → Redacted-Hop privacy-safe multi-hop dossier → R1→R2→R3 bounded local-code negotiation (deterministic contractHash stagnation breaker, R3 halting guarantee &amp; cross-group_only escalation) → Consensus Sign-Off Card (optional Save-to-Team-Lore) or Option A vs B Decision Matrix` (strict Consent-First, with cloud / 0-token rules fallback);
+   - **Opt-In Local Read-Only Proactive Responder (OFF by default)**: Tauri Rust enforces Codex `--sandbox read-only` / Claude `--permission-mode plan --allowedTools Read,Grep,Glob,LS` + pre/post `git status --porcelain` dirty-workspace circuit breaker, paired with server-side **90s multi-device atomic leases**, FIFO single-concurrency queue, hourly audit log, and **Codex active-session hot injection**.
+5. **Dual-Track DAG Canvas ↔ Grouped List View + `⌘K` Command Palette + Ghost Graph Proposals**
    - Objective zero-manual-status inference from threads, dependencies, worktrees, and GitHub PR/CI webhooks, paired with `GraphChangeSet` ghost previews and atomic undo.
-   - Built-in **`⌘K` Command Palette** (instant pending handoff approvals, fuzzy node jump, 1-click MCP URI copy, project &amp; Settings jumps) and **Grouped List View with Saved Views** (`By Status / Owner / Track / Group / Flat`).
-5. **30-Second Auto-Install + Settings Center 2.0 (4 Groups · 14 Pages)**
-   - Sign in with **GitHub OAuth** or email, send one copyable prompt to your AI to install **26 MCP Tools + Skill + Zero-Copy Hook**, run the 30-second simulated teammate drill, and manage sessions, federation, leases, bots, and MCP audit logs in Settings Center 2.0.
-6. **Zero Runtime Dependencies · Self-Hosted Private &amp; Multi-Tenant Cloud**
-   - Pure Node 24 server (`node:sqlite` WAL + `node:crypto` + `node:http` SSE/Streamable HTTP MCP), SHA-256 hashed agent tokens, PoW anti-abuse shield, **macOS &amp; Windows Tauri 2 native desktop apps**, and embedded **Web Companion**.
+   - Built-in **`⌘K` Command Palette** (instant pending handoff &amp; acceptance approvals, fuzzy node jump, 1-click MCP URI copy, project &amp; Settings jumps) and **Grouped List View with Saved Views** (`By Status / Owner / Track / Group / Flat`).
+6. **30-Second Auto-Install + Settings Center 2.0 (4 Groups · 14 Pages)**
+   - Sign in with **GitHub OAuth** or email, send one copyable prompt to your AI to install **27 MCP Tools + Skill + Zero-Copy Hook**, run the 30-second simulated teammate drill, and manage sessions, federation rounds, proactive responder logs, leases, bots, and MCP audit logs in Settings Center 2.0.
+7. **Zero Runtime Dependencies · Self-Hosted Private &amp; Multi-Tenant Cloud**
+   - Pure Node 24 server (`node:sqlite` WAL across 41 tables + `node:crypto` + `node:http` SSE/Streamable HTTP MCP), SHA-256 hashed agent tokens, PoW anti-abuse shield, **macOS &amp; Windows Tauri 2 native desktop apps**, and embedded **Web Companion**.
+
+---
+
+## What's New in `v0.1.0-beta.4`
+
+- **Bidirectional Enterprise IM Bridge &amp; Feishu Cloud Doc Snapshots**: Interactive cards and `@Rossy` intake across Feishu, DingTalk, and WeCom, versioned Feishu `/docx/` &amp; `/wiki/` Markdown snapshots, plus full security hardening (anti-downgrade encryption, anti-replay, SSRF protection, binding IDOR fix, and `group_only` isolation).
+- **Engineering → Non-Dev Acceptance Checklist Loop**: `AcceptanceBrief` lifecycle, MCP Tool #27 `rossy_publish_acceptance_brief`, PR-merge auto-drafts, L2 dev pre-flight isolation, Desktop &amp; IM 1-on-1 acceptance cards, and reject-to-blocking-rework automation.
+- **Bounded 3-Round Multi-Agent Negotiation Loop**: Deterministic `R1 → R2 → R3` state machine with `contractHash` stagnation breaker, R3 halting guard, Consensus Sign-Off with Save-to-Team-Lore, and Option A vs B Decision Matrix cards.
+- **Opt-In Local Read-Only Proactive Responder**: Default-OFF Tauri Rust read-only sandbox runner with dirty-workspace circuit breaker, multi-device 90s atomic eval leases, execution audit log, and Level-B Codex session hot injection.
+- **`⌘K` Command Palette &amp; Calm Grouped List View**: Global fuzzy command palette paired with grouped list views and saved view presets.
 
 ---
 
@@ -86,7 +101,7 @@ Rossy **never replaces your favorite personal AI agent** and never locks your te
 
 3. Once your personal AI indicator turns green, click **Start 30s Simulated Teammate Handoff**, approve the handoff spec and ghost node from the bottom-left mission card, and graduate straight into your first real project.
 
-> **Desktop App Extras** ([GitHub Releases](https://github.com/Willer924/Rossy/releases)): adds **Live Local Git Worktree Conflict Radar**, **Headless Local CLI Runner (`agy` / `codex` / `claude`)**, and native OS tray notifications.
+> **Desktop App Extras** ([GitHub Releases](https://github.com/Willer924/Rossy/releases)): adds **Live Local Git Worktree Conflict Radar**, **Opt-In Local Read-Only Proactive Responder (sandboxed + dirty-workspace circuit breaker)**, **Headless Local CLI Runner (`agy` / `codex` / `claude`)**, and native OS tray notifications.
 > - macOS (unsigned preview build): run `xattr -cr /Applications/Rossy.app` before first launch.
 > - Windows SmartScreen: click **More info → Run anyway**.
 
@@ -129,10 +144,10 @@ Rossy/
 │   ├── server/          # Sync Server (Zero runtime deps · Node 24 node:sqlite WAL + SSE + Streamable HTTP MCP + Steward + Feishu/DingTalk/WeCom Bridge)
 │   └── desktop/         # Tauri 2 (macOS/Windows) + React 19 + Vite + React Flow (⌘K Command Palette, Grouped List View, Settings 2.0 & Web Companion)
 ├── packages/
-│   ├── protocol/        # Status inference, dual-track permissions, workspace isolation, leases/conflicts, GraphChangeSet & Steward rules
-│   ├── mcp-server/      # Standard Rossy MCP Server (26 Tools + 4 Resources + 4 Prompts) & Zero-Copy Hook Runner (rossy-hook.mjs)
+│   ├── protocol/        # Status inference, dual-track permissions, workspace isolation, leases/conflicts, acceptance briefs, GraphChangeSet & multi-round negotiation
+│   ├── mcp-server/      # Standard Rossy MCP Server (27 Tools + 4 Resources + 4 Prompts) & Round-Aware Zero-Copy Hook Runner (rossy-hook.mjs)
 │   ├── plugins/         # Antigravity / Codex / WorkBuddy / Claude Code plugin templates & cross-platform installer
-│   └── skill/           # Universal Agent Collaboration SOP (SKILL.md v0.5)
+│   └── skill/           # Universal Agent Collaboration SOP (SKILL.md v0.6)
 ├── connectors/          # Heterogeneous Agent connector templates (OpenClaw / LangGraph / custom)
 ├── deploy/              # Caddy / Nginx / systemd / Sealos cloud deployment configs & docs
 ├── scripts/             # Dev utilities, smoke checks & admin funnel metrics CLI (rossy-metrics.mjs)
