@@ -9,7 +9,7 @@ import {
   ROSSY_MCP_TOOLS,
 } from "../src/tools.ts";
 
-test("MCP server exposes 26 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
+test("MCP server exposes 27 annotated tools, 3 resources + 1 template, and 4 native prompts", async () => {
   const initRes = await handleJsonRpcRequest({
     jsonrpc: "2.0",
     id: 1,
@@ -24,7 +24,8 @@ test("MCP server exposes 26 annotated tools, 3 resources + 1 template, and 4 nat
     method: "tools/list",
   });
   const toolsResult = toolsRes?.result as { tools: typeof ROSSY_MCP_TOOLS };
-  assert.equal(toolsResult.tools.length, 26);
+  assert.equal(toolsResult.tools.length, 27);
+  assert.ok(toolsResult.tools.find((t) => t.name === "rossy_publish_acceptance_brief"));
   assert.equal(
     toolsResult.tools.find((t) => t.name === "rossy_search_workspace")?.annotations?.readOnlyHint,
     true,
@@ -200,7 +201,7 @@ test("Rossy universal Hook runner formats Antigravity, Codex, WorkBuddy, and Cla
   );
 
   assert.deepEqual(built.consumedIds, ["dsp_1"]);
-  assert.deepEqual(built.newlyRemindedIds, ["dsp_2", "ticket:ctkt_hook_1"]);
+  assert.deepEqual(built.newlyRemindedIds, ["dsp_2", "ticket:ctkt_hook_1:r1"]);
   assert.match(built.text, /4001: 密码错误/);
   assert.match(built.text, /隐私文案\.md/);
   assert.match(built.text, /ctkt_hook_1/);
