@@ -1005,8 +1005,98 @@ export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
           items: { type: "string" },
           description: "Optional local file paths inspected to reach this conclusion.",
         },
+        negotiationAction: {
+          type: "string",
+          enum: ["position", "accept_counter", "counter_propose", "split_scope", "deadlock_escalate"],
+          description:
+            "Multi-round negotiation action: R1 defaults to 'position'; R2 supports accept_counter / counter_propose / split_scope / deadlock_escalate; R3 only allows accept_counter or deadlock_escalate.",
+        },
+        hardConstraints: {
+          type: "array",
+          items: { type: "string" },
+          description: "Non-negotiable local code/runtime constraints (e.g. legacy client compatibility).",
+        },
+        flexibilities: {
+          type: "array",
+          items: { type: "string" },
+          description: "Areas where your side can adapt or add a compatibility shim.",
+        },
+        proposedContract: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            items: { type: "array", items: { type: "string" } },
+            compatibilityNote: { type: "string" },
+          },
+          required: ["title", "items"],
+          additionalProperties: false,
+          description: "Optional structured contract proposal for deterministic cross-round convergence.",
+        },
+        acceptedContractHash: {
+          type: "string",
+          description: "When negotiationAction is 'accept_counter', pass the target proposal's contractHash from the round brief.",
+        },
       },
       required: ["ticketId", "verdict", "confidence", "summary"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rossy_publish_acceptance_brief",
+    description:
+      "Draft a human-readable, verifiable Acceptance Brief (checklist, product-language summary, regression risks, caveats, test entry URL) on an engineering WorkNode for non-dev stakeholders (PM/QA/Design). Always starts in draft_dev_review so the developer confirms before pushing to reviewers.",
+    annotations: {
+      title: "Draft Engineering-to-Non-Dev Acceptance Brief",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string", description: "Completed or ready-for-QA engineering WorkNode ID." },
+        humanSummary: {
+          type: "string",
+          description: "2-3 sentences in plain product language explaining what changed for end users (avoid internal refactor jargon).",
+        },
+        testEntryUrl: { type: "string", description: "Optional preview/staging URL for non-dev verification." },
+        testCredentialsHint: {
+          type: "string",
+          description: "Optional non-secret test account / feature flag hint (never include real production secrets).",
+        },
+        checklist: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              expectedBehavior: { type: "string" },
+              sourceRef: { type: "string" },
+              evidence: { type: "string" },
+            },
+            required: ["title"],
+            additionalProperties: false,
+          },
+          description: "Verifiable checklist items mapped against upstream PRD / acceptanceCriteria.",
+        },
+        regressionRisks: {
+          type: "array",
+          items: { type: "string" },
+          description: "Potential adjacent regression areas to double-check.",
+        },
+        caveats: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicitly agreed tradeoffs or out-of-scope items so reviewers do not file false bugs.",
+        },
+        reviewerMemberIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit reviewer member IDs (otherwise auto-routed from upstream/downstream general-track nodes).",
+        },
+      },
+      required: ["nodeId", "humanSummary"],
       additionalProperties: false,
     },
   },

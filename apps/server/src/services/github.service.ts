@@ -212,6 +212,17 @@ export class GitHubService {
         automatedAction = `pr_merged_${res.status}`;
       }
       this.host.graph.onOriginRequestNodeCompleted(node.id, ownerMemberId);
+      // Phase 1: Auto-draft a dev-preflight Acceptance Brief when an engineering PR merges on a node linked to non-dev stakeholders
+      try {
+        this.host.acceptance.autoDraftOnPrMerged({
+          node,
+          ownerMemberId,
+          pr: input.githubPr,
+          agentId,
+        });
+      } catch {
+        // Non-fatal: never interrupt PR sync
+      }
     }
 
     this.realtime.broadcast({

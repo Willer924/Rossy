@@ -89,6 +89,9 @@ export interface PendingCoordinationTicket {
   triggerSummary: string;
   involvedNodeIds: string[];
   proposalId?: string;
+  round?: number;
+  maxRounds?: number;
+  roundBriefText?: string;
   deadlineAt: string;
   chainDossierText?: string;
 }
@@ -159,7 +162,7 @@ export function buildInjectedContext(
   const steerings = Array.isArray(payload.steeringDirectives) ? payload.steeringDirectives : [];
   const matchedLore = Array.isArray(payload.matchedLore) ? payload.matchedLore : [];
   const coordTickets = (Array.isArray(payload.coordinationTickets) ? payload.coordinationTickets : [])
-    .filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
+    .filter((t) => !alreadyRemindedIds.has(`ticket:${t.ticketId}:r${t.round ?? 1}`) && !alreadyRemindedIds.has(`ticket:${t.ticketId}`));
 
   const sections: string[] = [];
   const consumedIds: string[] = [];
@@ -257,13 +260,23 @@ export function buildInjectedContext(
   if (coordTickets.length > 0) {
     const lines = [
       "[Rossy 跨成员协同评估工单 · 本地代码复核]",
-      "以下工单需要你结合当前本地代码库进行 1 轮快速核查，核查完成后调用 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) 静默提交结论（无需在公开讨论区刷屏）：",
+      "以下工单需要你结合当前本地代码库进行核查，核查完成后调用 rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, ...) 静默提交结论（支持携带 hardConstraints / flexibilities / proposedContract / negotiationAction / acceptedContractHash 参与有界多轮协商）：",
     ];
     for (const tk of coordTickets.slice(0, 3)) {
-      newlyRemindedIds.push(`ticket:${tk.ticketId}`);
+      const roundTag =
+        typeof tk.round === "number" && tk.round > 1
+          ? ` · 第 ${tk.round}/${tk.maxRounds ?? 3} 轮协商`
+          : "";
+      newlyRemindedIds.push(`ticket:${tk.ticketId}:r${tk.round ?? 1}`);
       lines.push(
-        `- [工单 ${tk.ticketId}] (${tk.scenario}) ${tk.triggerSummary} | 涉及节点: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | 复核现有卡片 ${tk.proposalId}` : ""}`,
+        `- [工单 ${tk.ticketId}${roundTag}] (${tk.scenario}) ${tk.triggerSummary} | 涉及节点: ${tk.involvedNodeIds.join(", ")}${tk.proposalId ? ` | 复核现有卡片 ${tk.proposalId}` : ""}`,
       );
+      if (tk.roundBriefText) {
+        lines.push("  上轮各方硬约束与契约简报：");
+        for (const rLine of tk.roundBriefText.split("\n").slice(0, 14)) {
+          lines.push(`    ${rLine}`);
+        }
+      }
       if (tk.chainDossierText) {
         lines.push("  链路简报摘要：");
         for (const dLine of tk.chainDossierText.split("\n").slice(0, 12)) {

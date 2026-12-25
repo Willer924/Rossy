@@ -8,6 +8,10 @@ import {
   DEFAULT_AGENT_SCOPES,
   DEFAULT_COORDINATOR_QUIET_HOURS,
   normalizeProjectCollabPolicy,
+  type AcceptanceBrief,
+  type AcceptanceBriefPrRef,
+  type AcceptanceBriefStatus,
+  type AcceptanceCheckItem,
   type AgentDispatchItem,
   type AgentDispatchStatus,
   type AgentDispatchTargetKind,
@@ -25,6 +29,7 @@ import {
   type ChatBotEventType,
   type ChatBotPlatform,
   type CoordinationAssessment,
+  type CoordinationRoundSnapshot,
   type CoordinationTicket,
   type CoordinationTicketStatus,
   type CoordinatorCompatMode,
@@ -62,10 +67,13 @@ import {
   type GraphOpState,
   type GraphOpValidationIssue,
   type GroupColor,
+  type ImCardKind,
+  type ImChannelPlatform,
   type ManualStatusOverride,
   type McpAuditLogEntry,
   type McpAuditStatus,
   type Member,
+  type MemberImIdentityBinding,
   type NodeGroupVisibility,
   type OwnershipVote,
   type PriorityLevel,
@@ -102,6 +110,52 @@ export interface StoredProjectChatBot {
   createdByMemberId: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StoredProjectImIntegration {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  platform: ImChannelPlatform;
+  name: string;
+  enabled: boolean;
+  appId: string;
+  agentId?: string;
+  defaultChatId?: string;
+  apiBaseUrl?: string;
+  appSecretEnc: string;
+  secretHint?: string;
+  verificationTokenEnc?: string;
+  encryptKeyEnc?: string;
+  callbackToken: string;
+  enableInteractiveCards: boolean;
+  enableInboundIntake: boolean;
+  enableCloudDocSync: boolean;
+  lastInboundAt?: string;
+  lastOutboundAt?: string;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredImCardDispatch {
+  id: string;
+  integrationId: string;
+  workspaceId: string;
+  projectId: string;
+  platform: ImChannelPlatform;
+  cardKind: ImCardKind;
+  targetEntityId: string;
+  nodeId: string;
+  recipientMemberId?: string;
+  externalTargetId: string;
+  externalMessageId?: string;
+  status: "sent" | "resolved" | "failed";
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedByMemberId?: string;
 }
 
 export interface NodeDeleteUndoMeta {
@@ -241,6 +295,7 @@ export interface StoredCoordinatorSettings {
   mode: CoordinatorMode;
   fallbackPolicy: CoordinatorFallbackPolicy;
   federatedTimeoutSeconds: number;
+  maxNegotiationRounds: number;
   allowMemberAgentReview: boolean;
   llmProvider: string;
   apiBaseUrl: string;
@@ -971,6 +1026,131 @@ export class RossyStore {
         ON coordination_tickets (project_id, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_coordination_tickets_dedupe
         ON coordination_tickets (project_id, dedupe_key, status);
+
+      CREATE TABLE IF NOT EXISTS project_im_integrations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        app_id TEXT NOT NULL,
+        agent_id TEXT,
+        default_chat_id TEXT,
+        api_base_url TEXT,
+        app_secret_enc TEXT NOT NULL DEFAULT '',
+        secret_hint TEXT,
+        verification_token_enc TEXT,
+        encrypt_key_enc TEXT,
+        callback_token TEXT NOT NULL,
+        enable_interactive_cards INTEGER NOT NULL DEFAULT 1,
+        enable_inbound_intake INTEGER NOT NULL DEFAULT 1,
+        enable_cloud_doc_sync INTEGER NOT NULL DEFAULT 1,
+        last_inbound_at TEXT,
+        last_outbound_at TEXT,
+        last_status TEXT,
+        last_error TEXT,
+        created_by_member_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_im_integrations_project
+        ON project_im_integrations (project_id, platform, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS member_im_bindings (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        external_user_id TEXT NOT NULL,
+        external_email TEXT,
+        external_display_name TEXT,
+        bound_by TEXT NOT NULL DEFAULT 'admin_manual',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (workspace_id, platform, external_user_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_member_im_bindings_member
+        ON member_im_bindings (workspace_id, member_id, platform);
+
+      CREATE TABLE IF NOT EXISTS im_card_dispatches (
+        id TEXT PRIMARY KEY,
+        integration_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        card_kind TEXT NOT NULL,
+        target_entity_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        recipient_member_id TEXT,
+        external_target_id TEXT NOT NULL,
+        external_message_id TEXT,
+        status TEXT NOT NULL DEFAULT 'sent',
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolved_by_member_id TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_im_card_dispatches_project
+        ON im_card_dispatches (project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_im_card_dispatches_target
+        ON im_card_dispatches (target_entity_id, card_kind, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS im_inbound_dedupe (
+        integration_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        node_id TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (integration_id, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_im_inbound_dedupe_created
+        ON im_inbound_dedupe (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS node_acceptance_briefs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        source_node_id TEXT NOT NULL,
+        target_node_ids_json TEXT NOT NULL DEFAULT '[]',
+        reviewer_member_ids_json TEXT NOT NULL DEFAULT '[]',
+        author_member_id TEXT NOT NULL,
+        author_agent_id TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'draft_dev_review',
+        human_summary TEXT NOT NULL DEFAULT '',
+        test_entry_url TEXT,
+        test_credentials_hint TEXT,
+        checklist_json TEXT NOT NULL DEFAULT '[]',
+        regression_risks_json TEXT NOT NULL DEFAULT '[]',
+        caveats_json TEXT NOT NULL DEFAULT '[]',
+        pr_refs_json TEXT NOT NULL DEFAULT '[]',
+        group_visibility TEXT NOT NULL DEFAULT 'project',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        follow_up_request_id TEXT,
+        decided_by_member_id TEXT,
+        decision_note TEXT,
+        sent_at TEXT,
+        decided_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_node_acceptance_briefs_project
+        ON node_acceptance_briefs (project_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_node_acceptance_briefs_source
+        ON node_acceptance_briefs (source_node_id, version DESC);
+
+      CREATE TABLE IF NOT EXISTS local_eval_claims (
+        entity_key TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_local_eval_claims_expires
+        ON local_eval_claims (expires_at);
     `);
 
     // Backward-compatible schema evolution for existing SQLite databases.
@@ -1039,6 +1219,12 @@ export class RossyStore {
     this.ensureColumn("coordinator_settings", "fallback_policy", "TEXT NOT NULL DEFAULT 'cloud_then_rules'");
     this.ensureColumn("coordinator_settings", "federated_timeout_seconds", "INTEGER NOT NULL DEFAULT 120");
     this.ensureColumn("coordinator_settings", "allow_member_agent_review", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("coordinator_settings", "max_negotiation_rounds", "INTEGER NOT NULL DEFAULT 2");
+    this.ensureColumn("coordination_tickets", "round", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("coordination_tickets", "max_rounds", "INTEGER NOT NULL DEFAULT 2");
+    this.ensureColumn("coordination_tickets", "round_brief_text", "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn("coordination_tickets", "round_history_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("coordination_tickets", "seen_contract_hashes_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("coordinator_proposals", "source_tier", "TEXT");
     this.ensureColumn("coordinator_proposals", "ticket_id", "TEXT");
     this.ensureColumn("coordinator_proposals", "needs_local_verification", "INTEGER NOT NULL DEFAULT 0");
@@ -3874,6 +4060,14 @@ export class RossyStore {
       this.db.prepare("DELETE FROM graph_edge_origins WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM graph_changesets WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM project_chat_bots WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM im_card_dispatches WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM node_acceptance_briefs WHERE project_id = ?").run(projectId);
+      this.db
+        .prepare(
+          "DELETE FROM im_inbound_dedupe WHERE integration_id IN (SELECT id FROM project_im_integrations WHERE project_id = ?)",
+        )
+        .run(projectId);
+      this.db.prepare("DELETE FROM project_im_integrations WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM project_groups WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM webhook_deliveries WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM mcp_audit_logs WHERE project_id = ?").run(projectId);
@@ -4563,6 +4757,10 @@ export class RossyStore {
         5,
         Math.min(900, Math.round(Number(r.federated_timeout_seconds ?? 120) || 120)),
       ),
+      maxNegotiationRounds: Math.max(
+        1,
+        Math.min(3, Math.round(Number(r.max_negotiation_rounds ?? 2) || 2)),
+      ),
       allowMemberAgentReview:
         r.allow_member_agent_review === undefined || r.allow_member_agent_review === null
           ? true
@@ -4602,18 +4800,19 @@ export class RossyStore {
       .prepare(
         `INSERT INTO coordinator_settings (
            project_id, workspace_id, enabled, mode, fallback_policy, federated_timeout_seconds,
-           allow_member_agent_review,
+           max_negotiation_rounds, allow_member_agent_review,
            llm_provider, api_base_url, model,
            compat_mode, encrypted_api_key, api_key_hint, enabled_scenarios_json,
            daily_token_limit, max_proactive_cards_per_day, quiet_hours_json,
            updated_by_member_id, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id) DO UPDATE SET
            workspace_id = excluded.workspace_id,
            enabled = excluded.enabled,
            mode = excluded.mode,
            fallback_policy = excluded.fallback_policy,
            federated_timeout_seconds = excluded.federated_timeout_seconds,
+           max_negotiation_rounds = excluded.max_negotiation_rounds,
            allow_member_agent_review = excluded.allow_member_agent_review,
            llm_provider = excluded.llm_provider,
            api_base_url = excluded.api_base_url,
@@ -4635,6 +4834,7 @@ export class RossyStore {
         settings.mode,
         settings.fallbackPolicy,
         settings.federatedTimeoutSeconds,
+        Math.max(1, Math.min(3, Math.round(settings.maxNegotiationRounds ?? 2))),
         settings.allowMemberAgentReview ? 1 : 0,
         settings.llmProvider,
         settings.apiBaseUrl,
@@ -5138,6 +5338,9 @@ export class RossyStore {
   // ---- Federated User-Agent Coordination Tickets ----
 
   private mapCoordinationTicketRow(r: Record<string, unknown>): CoordinationTicket {
+    const roundBrief = String(r.round_brief_text || "");
+    const roundHistory = this.parseJson<CoordinationRoundSnapshot[]>(r.round_history_json, []);
+    const seenHashes = this.parseJson<string[]>(r.seen_contract_hashes_json, []);
     return {
       id: String(r.id),
       workspaceId: String(r.workspace_id),
@@ -5151,6 +5354,11 @@ export class RossyStore {
       groupIds: this.parseJson<string[]>(r.group_ids_json, []),
       chainDossierText: String(r.chain_dossier_text || ""),
       contextPayload: this.parseJson<Record<string, unknown>>(r.context_payload_json, {}),
+      round: Math.max(1, Math.round(Number(r.round ?? 1) || 1)),
+      maxRounds: Math.max(1, Math.min(3, Math.round(Number(r.max_rounds ?? 2) || 2))),
+      ...(roundBrief ? { roundBriefText: roundBrief } : {}),
+      ...(roundHistory.length > 0 ? { roundHistory } : {}),
+      ...(seenHashes.length > 0 ? { seenContractHashes: seenHashes } : {}),
       assessments: this.parseJson<CoordinationAssessment[]>(r.assessments_json, []),
       status: String(r.status || "open") as CoordinationTicketStatus,
       ...(r.proposal_id ? { proposalId: String(r.proposal_id) } : {}),
@@ -5169,8 +5377,9 @@ export class RossyStore {
            id, workspace_id, project_id, scenario, dedupe_key, trigger_summary,
            involved_node_ids_json, requested_member_ids_json,
            group_visibility, group_ids_json, chain_dossier_text, context_payload_json,
+           round, max_rounds, round_brief_text, round_history_json, seen_contract_hashes_json,
            assessments_json, status, proposal_id, run_id, deadline_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            trigger_summary = excluded.trigger_summary,
            involved_node_ids_json = excluded.involved_node_ids_json,
@@ -5179,6 +5388,11 @@ export class RossyStore {
            group_ids_json = excluded.group_ids_json,
            chain_dossier_text = excluded.chain_dossier_text,
            context_payload_json = excluded.context_payload_json,
+           round = excluded.round,
+           max_rounds = excluded.max_rounds,
+           round_brief_text = excluded.round_brief_text,
+           round_history_json = excluded.round_history_json,
+           seen_contract_hashes_json = excluded.seen_contract_hashes_json,
            assessments_json = excluded.assessments_json,
            status = excluded.status,
            proposal_id = excluded.proposal_id,
@@ -5199,6 +5413,11 @@ export class RossyStore {
         JSON.stringify(ticket.groupIds),
         ticket.chainDossierText,
         JSON.stringify(ticket.contextPayload),
+        Math.max(1, Math.round(ticket.round ?? 1)),
+        Math.max(1, Math.min(3, Math.round(ticket.maxRounds ?? 2))),
+        ticket.roundBriefText ?? "",
+        JSON.stringify(ticket.roundHistory ?? []),
+        JSON.stringify(ticket.seenContractHashes ?? []),
         JSON.stringify(ticket.assessments),
         ticket.status,
         ticket.proposalId ?? null,
@@ -5301,5 +5520,605 @@ export class RossyStore {
         return !t.assessments.some((a) => a.memberId === memberId);
       })
       .slice(0, limit);
+  }
+
+  // ---- Enterprise IM App Integrations, Member Identity Bindings & Interactive Card Dispatches ----
+
+  private mapProjectImIntegrationRow(r: Record<string, unknown>): StoredProjectImIntegration {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      platform: String(r.platform) as ImChannelPlatform,
+      name: String(r.name),
+      enabled: Number(r.enabled ?? 1) === 1,
+      appId: String(r.app_id),
+      ...(r.agent_id ? { agentId: String(r.agent_id) } : {}),
+      ...(r.default_chat_id ? { defaultChatId: String(r.default_chat_id) } : {}),
+      ...(r.api_base_url ? { apiBaseUrl: String(r.api_base_url) } : {}),
+      appSecretEnc: String(r.app_secret_enc ?? ""),
+      ...(r.secret_hint ? { secretHint: String(r.secret_hint) } : {}),
+      ...(r.verification_token_enc ? { verificationTokenEnc: String(r.verification_token_enc) } : {}),
+      ...(r.encrypt_key_enc ? { encryptKeyEnc: String(r.encrypt_key_enc) } : {}),
+      callbackToken: String(r.callback_token),
+      enableInteractiveCards: Number(r.enable_interactive_cards ?? 1) === 1,
+      enableInboundIntake: Number(r.enable_inbound_intake ?? 1) === 1,
+      enableCloudDocSync: Number(r.enable_cloud_doc_sync ?? 1) === 1,
+      ...(r.last_inbound_at ? { lastInboundAt: String(r.last_inbound_at) } : {}),
+      ...(r.last_outbound_at ? { lastOutboundAt: String(r.last_outbound_at) } : {}),
+      ...(r.last_status === "ok" || r.last_status === "error"
+        ? { lastStatus: r.last_status }
+        : {}),
+      ...(r.last_error ? { lastError: String(r.last_error) } : {}),
+      createdByMemberId: String(r.created_by_member_id),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listProjectImIntegrations(projectId: string): StoredProjectImIntegration[] {
+    const rows = this.db
+      .prepare("SELECT * FROM project_im_integrations WHERE project_id = ? ORDER BY created_at ASC")
+      .all(projectId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProjectImIntegrationRow(r));
+  }
+
+  getProjectImIntegration(id: string): StoredProjectImIntegration | null {
+    const row = this.db
+      .prepare("SELECT * FROM project_im_integrations WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapProjectImIntegrationRow(row) : null;
+  }
+
+  upsertProjectImIntegration(item: StoredProjectImIntegration): StoredProjectImIntegration {
+    this.db
+      .prepare(
+        `INSERT INTO project_im_integrations (
+           id, workspace_id, project_id, platform, name, enabled,
+           app_id, agent_id, default_chat_id, api_base_url,
+           app_secret_enc, secret_hint, verification_token_enc, encrypt_key_enc,
+           callback_token, enable_interactive_cards, enable_inbound_intake, enable_cloud_doc_sync,
+           last_inbound_at, last_outbound_at, last_status, last_error,
+           created_by_member_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           platform = excluded.platform,
+           name = excluded.name,
+           enabled = excluded.enabled,
+           app_id = excluded.app_id,
+           agent_id = excluded.agent_id,
+           default_chat_id = excluded.default_chat_id,
+           api_base_url = excluded.api_base_url,
+           app_secret_enc = excluded.app_secret_enc,
+           secret_hint = excluded.secret_hint,
+           verification_token_enc = excluded.verification_token_enc,
+           encrypt_key_enc = excluded.encrypt_key_enc,
+           callback_token = excluded.callback_token,
+           enable_interactive_cards = excluded.enable_interactive_cards,
+           enable_inbound_intake = excluded.enable_inbound_intake,
+           enable_cloud_doc_sync = excluded.enable_cloud_doc_sync,
+           last_inbound_at = excluded.last_inbound_at,
+           last_outbound_at = excluded.last_outbound_at,
+           last_status = excluded.last_status,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        item.id,
+        item.workspaceId,
+        item.projectId,
+        item.platform,
+        item.name,
+        item.enabled ? 1 : 0,
+        item.appId,
+        item.agentId ?? null,
+        item.defaultChatId ?? null,
+        item.apiBaseUrl ?? null,
+        item.appSecretEnc,
+        item.secretHint ?? null,
+        item.verificationTokenEnc ?? null,
+        item.encryptKeyEnc ?? null,
+        item.callbackToken,
+        item.enableInteractiveCards ? 1 : 0,
+        item.enableInboundIntake ? 1 : 0,
+        item.enableCloudDocSync ? 1 : 0,
+        item.lastInboundAt ?? null,
+        item.lastOutboundAt ?? null,
+        item.lastStatus ?? null,
+        item.lastError ?? null,
+        item.createdByMemberId,
+        item.createdAt,
+        item.updatedAt,
+      );
+    return item;
+  }
+
+  updateProjectImIntegrationTelemetry(
+    id: string,
+    patch: {
+      lastInboundAt?: string;
+      lastOutboundAt?: string;
+      lastStatus?: "ok" | "error";
+      lastError?: string | null;
+    },
+  ): void {
+    const existing = this.getProjectImIntegration(id);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE project_im_integrations
+         SET last_inbound_at = ?, last_outbound_at = ?, last_status = ?, last_error = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.lastInboundAt ?? existing.lastInboundAt ?? null,
+        patch.lastOutboundAt ?? existing.lastOutboundAt ?? null,
+        patch.lastStatus ?? existing.lastStatus ?? null,
+        patch.lastError === undefined ? (existing.lastError ?? null) : patch.lastError,
+        now,
+        id,
+      );
+  }
+
+  deleteProjectImIntegration(id: string): void {
+    this.db.prepare("DELETE FROM im_card_dispatches WHERE integration_id = ?").run(id);
+    this.db.prepare("DELETE FROM im_inbound_dedupe WHERE integration_id = ?").run(id);
+    this.db.prepare("DELETE FROM project_im_integrations WHERE id = ?").run(id);
+  }
+
+  private mapMemberImBindingRow(r: Record<string, unknown>): MemberImIdentityBinding {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      memberId: String(r.member_id),
+      platform: String(r.platform) as ImChannelPlatform,
+      externalUserId: String(r.external_user_id),
+      ...(r.external_email ? { externalEmail: String(r.external_email) } : {}),
+      ...(r.external_display_name ? { externalDisplayName: String(r.external_display_name) } : {}),
+      boundBy: String(r.bound_by) as MemberImIdentityBinding["boundBy"],
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  listMemberImBindingsForWorkspace(
+    workspaceId: string,
+    platform?: ImChannelPlatform,
+  ): MemberImIdentityBinding[] {
+    const rows = platform
+      ? (this.db
+          .prepare(
+            "SELECT * FROM member_im_bindings WHERE workspace_id = ? AND platform = ? ORDER BY created_at ASC",
+          )
+          .all(workspaceId, platform) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            "SELECT * FROM member_im_bindings WHERE workspace_id = ? ORDER BY created_at ASC",
+          )
+          .all(workspaceId) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapMemberImBindingRow(r));
+  }
+
+  findMemberImBindingByExternalUser(
+    workspaceId: string,
+    platform: ImChannelPlatform,
+    externalUserId: string,
+  ): MemberImIdentityBinding | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM member_im_bindings
+         WHERE workspace_id = ? AND platform = ? AND external_user_id = ? LIMIT 1`,
+      )
+      .get(workspaceId, platform, externalUserId) as Record<string, unknown> | undefined;
+    return row ? this.mapMemberImBindingRow(row) : null;
+  }
+
+  findMemberImBindingForMember(
+    workspaceId: string,
+    memberId: string,
+    platform: ImChannelPlatform,
+  ): MemberImIdentityBinding | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM member_im_bindings
+         WHERE workspace_id = ? AND member_id = ? AND platform = ?
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(workspaceId, memberId, platform) as Record<string, unknown> | undefined;
+    return row ? this.mapMemberImBindingRow(row) : null;
+  }
+
+  getMemberImBinding(id: string): MemberImIdentityBinding | null {
+    const row = this.db
+      .prepare("SELECT * FROM member_im_bindings WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapMemberImBindingRow(row) : null;
+  }
+
+  upsertMemberImBinding(binding: MemberImIdentityBinding): MemberImIdentityBinding {
+    // Keep one active external identity per (workspace, member, platform) if re-bound by member,
+    // and enforce uniqueness on (workspace, platform, external_user_id).
+    this.db
+      .prepare(
+        `INSERT INTO member_im_bindings (
+           id, workspace_id, member_id, platform, external_user_id,
+           external_email, external_display_name, bound_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, platform, external_user_id) DO UPDATE SET
+           member_id = excluded.member_id,
+           external_email = COALESCE(excluded.external_email, member_im_bindings.external_email),
+           external_display_name = COALESCE(excluded.external_display_name, member_im_bindings.external_display_name),
+           bound_by = excluded.bound_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        binding.id,
+        binding.workspaceId,
+        binding.memberId,
+        binding.platform,
+        binding.externalUserId,
+        binding.externalEmail ?? null,
+        binding.externalDisplayName ?? null,
+        binding.boundBy,
+        binding.createdAt,
+        binding.updatedAt,
+      );
+    return (
+      this.findMemberImBindingByExternalUser(
+        binding.workspaceId,
+        binding.platform,
+        binding.externalUserId,
+      ) ?? binding
+    );
+  }
+
+  deleteMemberImBinding(id: string): void {
+    this.db.prepare("DELETE FROM member_im_bindings WHERE id = ?").run(id);
+  }
+
+  deleteMemberImBindingsForMemberPlatform(
+    workspaceId: string,
+    memberId: string,
+    platform: ImChannelPlatform,
+    exceptExternalUserId?: string,
+  ): void {
+    if (exceptExternalUserId) {
+      this.db
+        .prepare(
+          `DELETE FROM member_im_bindings
+           WHERE workspace_id = ? AND member_id = ? AND platform = ? AND external_user_id != ?`,
+        )
+        .run(workspaceId, memberId, platform, exceptExternalUserId);
+    } else {
+      this.db
+        .prepare(
+          `DELETE FROM member_im_bindings
+           WHERE workspace_id = ? AND member_id = ? AND platform = ?`,
+        )
+        .run(workspaceId, memberId, platform);
+    }
+  }
+
+  claimImInboundMessage(integrationId: string, messageId: string): boolean {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO im_inbound_dedupe (integration_id, message_id, created_at)
+         VALUES (?, ?, ?)`,
+      )
+      .run(integrationId, messageId, now);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  updateImInboundDedupeNode(integrationId: string, messageId: string, nodeId: string): void {
+    this.db
+      .prepare(
+        `UPDATE im_inbound_dedupe SET node_id = ? WHERE integration_id = ? AND message_id = ?`,
+      )
+      .run(nodeId, integrationId, messageId);
+  }
+
+  getImInboundDedupe(
+    integrationId: string,
+    messageId: string,
+  ): { integrationId: string; messageId: string; nodeId?: string; createdAt: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT integration_id, message_id, node_id, created_at
+         FROM im_inbound_dedupe
+         WHERE integration_id = ? AND message_id = ?`,
+      )
+      .get(integrationId, messageId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      integrationId: String(row.integration_id),
+      messageId: String(row.message_id),
+      ...(row.node_id ? { nodeId: String(row.node_id) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapImCardDispatchRow(r: Record<string, unknown>): StoredImCardDispatch {
+    return {
+      id: String(r.id),
+      integrationId: String(r.integration_id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      platform: String(r.platform) as ImChannelPlatform,
+      cardKind: String(r.card_kind) as ImCardKind,
+      targetEntityId: String(r.target_entity_id),
+      nodeId: String(r.node_id),
+      ...(r.recipient_member_id ? { recipientMemberId: String(r.recipient_member_id) } : {}),
+      externalTargetId: String(r.external_target_id),
+      ...(r.external_message_id ? { externalMessageId: String(r.external_message_id) } : {}),
+      status: String(r.status) as StoredImCardDispatch["status"],
+      createdAt: String(r.created_at),
+      ...(r.resolved_at ? { resolvedAt: String(r.resolved_at) } : {}),
+      ...(r.resolved_by_member_id
+        ? { resolvedByMemberId: String(r.resolved_by_member_id) }
+        : {}),
+    };
+  }
+
+  insertImCardDispatch(record: StoredImCardDispatch): StoredImCardDispatch {
+    this.db
+      .prepare(
+        `INSERT INTO im_card_dispatches (
+           id, integration_id, workspace_id, project_id, platform, card_kind,
+           target_entity_id, node_id, recipient_member_id, external_target_id,
+           external_message_id, status, created_at, resolved_at, resolved_by_member_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.id,
+        record.integrationId,
+        record.workspaceId,
+        record.projectId,
+        record.platform,
+        record.cardKind,
+        record.targetEntityId,
+        record.nodeId,
+        record.recipientMemberId ?? null,
+        record.externalTargetId,
+        record.externalMessageId ?? null,
+        record.status,
+        record.createdAt,
+        record.resolvedAt ?? null,
+        record.resolvedByMemberId ?? null,
+      );
+    return record;
+  }
+
+  getImCardDispatch(id: string): StoredImCardDispatch | null {
+    const row = this.db
+      .prepare("SELECT * FROM im_card_dispatches WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapImCardDispatchRow(row) : null;
+  }
+
+  findLatestImCardDispatchForTarget(
+    targetEntityId: string,
+    cardKind: ImCardKind,
+  ): StoredImCardDispatch | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM im_card_dispatches
+         WHERE target_entity_id = ? AND card_kind = ?
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(targetEntityId, cardKind) as Record<string, unknown> | undefined;
+    return row ? this.mapImCardDispatchRow(row) : null;
+  }
+
+  markImCardDispatchResolved(id: string, resolvedByMemberId?: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE im_card_dispatches
+         SET status = 'resolved', resolved_at = ?, resolved_by_member_id = ?
+         WHERE id = ?`,
+      )
+      .run(now, resolvedByMemberId ?? null, id);
+  }
+
+  // ---- Phase 1: Engineering -> Non-Dev Acceptance Briefs ----
+
+  private mapAcceptanceBriefRow(r: Record<string, unknown>): AcceptanceBrief {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      projectId: String(r.project_id),
+      sourceNodeId: String(r.source_node_id),
+      targetNodeIds: this.parseJson<string[]>(r.target_node_ids_json, []),
+      reviewerMemberIds: this.parseJson<string[]>(r.reviewer_member_ids_json, []),
+      authorMemberId: String(r.author_member_id),
+      ...(r.author_agent_id ? { authorAgentId: String(r.author_agent_id) } : {}),
+      version: Math.max(1, Math.round(Number(r.version ?? 1) || 1)),
+      status: String(r.status || "draft_dev_review") as AcceptanceBriefStatus,
+      humanSummary: String(r.human_summary || ""),
+      ...(r.test_entry_url ? { testEntryUrl: String(r.test_entry_url) } : {}),
+      ...(r.test_credentials_hint
+        ? { testCredentialsHint: String(r.test_credentials_hint) }
+        : {}),
+      checklist: this.parseJson<AcceptanceCheckItem[]>(r.checklist_json, []),
+      regressionRisks: this.parseJson<string[]>(r.regression_risks_json, []),
+      caveats: this.parseJson<string[]>(r.caveats_json, []),
+      prRefs: this.parseJson<AcceptanceBriefPrRef[]>(r.pr_refs_json, []),
+      groupVisibility: r.group_visibility === "group_only" ? "group_only" : "project",
+      groupIds: this.parseJson<string[]>(r.group_ids_json, []),
+      ...(r.follow_up_request_id ? { followUpRequestId: String(r.follow_up_request_id) } : {}),
+      ...(r.decided_by_member_id ? { decidedByMemberId: String(r.decided_by_member_id) } : {}),
+      ...(r.decision_note ? { decisionNote: String(r.decision_note) } : {}),
+      ...(r.sent_at ? { sentAt: String(r.sent_at) } : {}),
+      ...(r.decided_at ? { decidedAt: String(r.decided_at) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  upsertAcceptanceBrief(brief: AcceptanceBrief): AcceptanceBrief {
+    this.db
+      .prepare(
+        `INSERT INTO node_acceptance_briefs (
+           id, workspace_id, project_id, source_node_id, target_node_ids_json,
+           reviewer_member_ids_json, author_member_id, author_agent_id,
+           version, status, human_summary, test_entry_url, test_credentials_hint,
+           checklist_json, regression_risks_json, caveats_json, pr_refs_json,
+           group_visibility, group_ids_json, follow_up_request_id,
+           decided_by_member_id, decision_note, sent_at, decided_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           target_node_ids_json = excluded.target_node_ids_json,
+           reviewer_member_ids_json = excluded.reviewer_member_ids_json,
+           status = excluded.status,
+           human_summary = excluded.human_summary,
+           test_entry_url = excluded.test_entry_url,
+           test_credentials_hint = excluded.test_credentials_hint,
+           checklist_json = excluded.checklist_json,
+           regression_risks_json = excluded.regression_risks_json,
+           caveats_json = excluded.caveats_json,
+           pr_refs_json = excluded.pr_refs_json,
+           group_visibility = excluded.group_visibility,
+           group_ids_json = excluded.group_ids_json,
+           follow_up_request_id = excluded.follow_up_request_id,
+           decided_by_member_id = excluded.decided_by_member_id,
+           decision_note = excluded.decision_note,
+           sent_at = excluded.sent_at,
+           decided_at = excluded.decided_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        brief.id,
+        brief.workspaceId,
+        brief.projectId,
+        brief.sourceNodeId,
+        JSON.stringify(brief.targetNodeIds),
+        JSON.stringify(brief.reviewerMemberIds),
+        brief.authorMemberId,
+        brief.authorAgentId ?? null,
+        brief.version,
+        brief.status,
+        brief.humanSummary,
+        brief.testEntryUrl ?? null,
+        brief.testCredentialsHint ?? null,
+        JSON.stringify(brief.checklist),
+        JSON.stringify(brief.regressionRisks),
+        JSON.stringify(brief.caveats),
+        JSON.stringify(brief.prRefs),
+        brief.groupVisibility,
+        JSON.stringify(brief.groupIds),
+        brief.followUpRequestId ?? null,
+        brief.decidedByMemberId ?? null,
+        brief.decisionNote ?? null,
+        brief.sentAt ?? null,
+        brief.decidedAt ?? null,
+        brief.createdAt,
+        brief.updatedAt,
+      );
+    return brief;
+  }
+
+  getAcceptanceBrief(id: string): AcceptanceBrief | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM node_acceptance_briefs WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapAcceptanceBriefRow(row) : undefined;
+  }
+
+  listAcceptanceBriefsForProject(projectId: string, limit = 100): AcceptanceBrief[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM node_acceptance_briefs
+         WHERE project_id = ?
+         ORDER BY updated_at DESC, version DESC
+         LIMIT ?`,
+      )
+      .all(projectId, Math.max(1, Math.min(300, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAcceptanceBriefRow(r));
+  }
+
+  listAcceptanceBriefsForNode(sourceNodeId: string): AcceptanceBrief[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM node_acceptance_briefs
+         WHERE source_node_id = ?
+         ORDER BY version DESC, created_at DESC`,
+      )
+      .all(sourceNodeId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAcceptanceBriefRow(r));
+  }
+
+  getMaxAcceptanceBriefVersionForNode(sourceNodeId: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT MAX(version) AS max_v FROM node_acceptance_briefs WHERE source_node_id = ?",
+      )
+      .get(sourceNodeId) as { max_v?: number | null } | undefined;
+    return Number(row?.max_v ?? 0) || 0;
+  }
+
+  // ---- Phase 3: Multi-Device Local Proactive Eval Claim Lease ----
+
+  claimLocalEvalLease(input: {
+    entityKey: string;
+    memberId: string;
+    deviceId: string;
+    leaseSeconds: number;
+  }): { granted: boolean; holderDeviceId: string; expiresAt: string } {
+    this.nonDomainWriteCount += 1;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const ttlSec = Math.max(15, Math.min(300, Math.round(input.leaseSeconds || 90)));
+    const expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+
+    return this.transaction(() => {
+      // Purge expired claim for this entityKey first
+      this.db
+        .prepare("DELETE FROM local_eval_claims WHERE entity_key = ? AND expires_at <= ?")
+        .run(input.entityKey, nowIso);
+
+      const existing = this.db
+        .prepare("SELECT member_id, device_id, expires_at FROM local_eval_claims WHERE entity_key = ?")
+        .get(input.entityKey) as
+        | { member_id: string; device_id: string; expires_at: string }
+        | undefined;
+
+      if (existing) {
+        if (existing.device_id === input.deviceId && existing.member_id === input.memberId) {
+          this.db
+            .prepare("UPDATE local_eval_claims SET expires_at = ? WHERE entity_key = ?")
+            .run(expiresAt, input.entityKey);
+          return { granted: true, holderDeviceId: input.deviceId, expiresAt };
+        }
+        return {
+          granted: false,
+          holderDeviceId: existing.device_id,
+          expiresAt: existing.expires_at,
+        };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO local_eval_claims (entity_key, member_id, device_id, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(input.entityKey, input.memberId, input.deviceId, expiresAt, nowIso);
+      return { granted: true, holderDeviceId: input.deviceId, expiresAt };
+    });
+  }
+
+  releaseLocalEvalLease(entityKey: string, memberId: string, deviceId?: string): boolean {
+    this.nonDomainWriteCount += 1;
+    const res = deviceId
+      ? this.db
+          .prepare(
+            "DELETE FROM local_eval_claims WHERE entity_key = ? AND member_id = ? AND device_id = ?",
+          )
+          .run(entityKey, memberId, deviceId)
+      : this.db
+          .prepare("DELETE FROM local_eval_claims WHERE entity_key = ? AND member_id = ?")
+          .run(entityKey, memberId);
+    return Number(res.changes ?? 0) > 0;
   }
 }

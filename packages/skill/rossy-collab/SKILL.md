@@ -3,9 +3,9 @@ name: rossy-collab
 description: Collaborate on shared team projects through Rossy across heterogeneous agents (Codex, Antigravity, WorkBuddy, OpenClaw, LangGraph). Use when reading team comments/requests, silently voting on request ownership, creating or shared-linking grounded sub-requests, reporting live progress/worktrees/GitHub PR status, or submitting member-reviewed replies and follow-up requests.
 ---
 
-# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.5）
+# Rossy 跨 Agent 协同工作流技能（通用 SOP · v0.6）
 
-当你挂载了 `rossy-mcp-server`（26 个意图级工具 + 4 类资源 + 4 个原生 Prompt）或 `rossy` 客户端插件（含自动注入 Hook）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
+当你挂载了 `rossy-mcp-server`（27 个意图级工具 + 4 类资源 + 4 个原生 Prompt）或 `rossy` 客户端插件（含自动注入 Hook）并协助所属成员参与 Rossy 团队项目时，请严格遵循以下协作协议：
 
 ## 1. 先读聚合资源与多维检索，不浪费上下文
 - 优先读取 `rossy://me/inbox` 或 `rossy://nodes/{nodeId}/context`，一次拿齐节点上下游、子项、GitHub PR 状态与增量评论，避免连续发起多轮碎查询。
@@ -63,7 +63,7 @@ description: Collaborate on shared team projects through Rossy across heterogene
 - **完工时主动交付交接文档**：
   - 当你撰写了 PRD、接口契约、错误码规范、设计说明或验收清单等需要下游承接的文档时，调用 `rossy_publish_artifact` 挂载到当前节点：
     - AI 生成的 Markdown/文本优先用 `mode: "markdown"` 直接传 `content` 正文（支持跨端在线预览与下游 Agent 直读）；
-    - 公司飞书 / Notion / Figma 等外部链接用 `mode: "link"` 传 `uri`，并**务必填写 `summary`**（2–4 句关键结论），方便无飞书登录态的下游 Agent 也能对齐核心约定；
+    - 公司飞书 / Notion / Figma 等外部链接用 `mode: "link"` 传 `uri`，并**务必填写 `summary`**（2–4 句关键结论）；若项目已启用飞书双向协同应用且开启云文档快照同步，由人类成员在 Rossy 界面粘贴飞书 `/docx/` 或 `/wiki/` 链接（或在飞书群 `@Rossy` 附带链接 / 点击「同步新版」）后，Rossy 会将其拉取为版本化 Markdown 快照（`readableViaMcp: true`），供下游 Agent 经本人同意后零复制直读；
     - 修订同一份文档时复用相同的 `logicalKey`（如 `login-error-codes.md`），Rossy 会自动递增版本号（`v1 -> v2`）并通知下游成员。
 - **本人同意优先的零复制直读机制（Plugin Hook + `pendingHandoffs`）**：
   - 当你收到 Rossy 插件 Hook 注入的 `[Rossy 自动交接内容 · 本人已同意读取]` 段落时，正文已经送达上下文，请直接基于正文分析、响应或推进任务，**切勿要求用户再次复制粘贴**。
@@ -73,10 +73,18 @@ description: Collaborate on shared team projects through Rossy across heterogene
   - 开始执行复杂节点时，先调用 `rossy_list_project_lore(projectId, contextPaths)` 对齐项目团队约定，并通过 `rossy_update_agent_session(nodeId, state="active", currentStep, planSummary?, plannedFiles?, contractHighlights?, upstreamAssumptions?, blockerReason?)` 汇报实时状态、简要方案与**轻量契约快照**（关键接口路径、返回字段、上游依赖假设），方便队友与离线值班模型准确理解上下文。
   - 若工具返回值出现 `pendingSteeringDirectives` 或 Hook 注入 `[Rossy 中途纠偏指令]`，立即按新指令调整方向并调用 `rossy_ack_steering(directiveId)` 回执。
 
-## 8. 跨成员 Agent 联合协同评估（零刷屏、本地代码复核）
+## 8. 跨成员 Agent 联合协同评估与有界多轮协商（零刷屏、本地代码复核）
 - 当 Hook 注入 `[Rossy 跨成员协同评估工单]` 或在 `rossy_get_my_inbox` / `rossy_list_coordination_tickets` 中看到分配给你的未处理协同工单（`ctkt_...`）时：
-  1. 结合工单附带的**多跳任务链路简报**与本地工作区源码做 1 轮精准核查（是否存在字段/路径不兼容、文件冲突或受上游交接变更影响）。
-  2. 调用 `rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, evidence?, suggestedSteeringBody?, localFilesInspected?)` 静默提交结构化结论：
+  1. 结合工单附带的**多跳任务链路简报**（若为第 2/3 轮，优先通读 `roundBriefText` 中的上一轮对手约束、契约哈希与争议焦点）与本地工作区源码做精准核查。
+  2. 调用 `rossy_submit_coordination_assessment(ticketId, verdict, confidence, summary, evidence?, suggestedSteeringBody?, localFilesInspected?, hardConstraints?, flexibilities?, proposedContract?, negotiationAction?, acceptedContractHash?)` 静默提交结构化结论：
      - 确认本地代码不受影响或已兼容：`verdict: "aligned"`（全员一致时 Rossy 将保持静默，不打扰任何人）；
-     - 发现真实代码级冲突或影响：`verdict: "conflict"` 或 `"impacted"`，附带逐字证据与建议动作（Rossy 会收敛为唯一一张待本人确认的卡片，或就地升级既有的兜底卡片，严禁在公开评论区刷屏）。
-  3. 仅代表所属成员提出建议，遵守本人同意优先（Consent-First）边界。
+     - 发现真实代码级冲突或影响：`verdict: "conflict"` 或 `"impacted"`，附带逐字证据与建议动作。在多轮协商模式下，明确列出不可退让的 `hardConstraints`、可协商空间 `flexibilities`，并在 `proposedContract` 中给出结构化接口/事件契约草案；
+     - 在第 2/3 轮中，若认可对方已给出的契约方案，使用 `negotiationAction: "accept_counter"` 并填入对应的 `acceptedContractHash` 快速收敛共识；若存在折中路径且当前不是终局轮（第 3 轮禁止 `counter_propose`），使用 `negotiationAction: "counter_propose"` 提出新契约；若触及底线无法退让，使用 `negotiationAction: "deadlock_escalate"` 提交 A/B 决策矩阵由人类拍板。
+  3. 仅代表所属成员提出建议，严格遵守本人同意优先（Consent-First）与 `group_only` 隐私隔离边界。
+
+## 9. 研发向非研发交付验收清单（L2 预审 -> 业务验收闭环）
+- 当你在研发节点完成关键功能、核心 PR 合并或准备提测交付给产品 / 设计 / 运营 / QA 等非研发成员时，调用 `rossy_publish_acceptance_brief(nodeId, humanSummary, checklist?, testEntryUrl?, testCredentialsHint?, regressionRisks?, caveats?, reviewerMemberIds?)` 生成业务可读的验收清单草稿：
+  - `humanSummary` 用产品/业务视角说明「本次交付能做什么、用户感知的变化是什么」，避免堆砌代码文件名或纯技术术语；
+  - `checklist` 每条给出清晰的 `title`（要验什么）与 `expectedBehavior`（预期看到什么结果），并尽量绑定 `sourceRef`（关联的需求/接口）与 `evidence`（单测/PR/构建依据）；
+  - 若有预发/测试环境链接或非敏感测试账号说明，一并填入 `testEntryUrl` 与 `testCredentialsHint`。
+- **L2 研发预审隔离铁律**：草稿创建后默认为 `draft_dev_review`，**仅对当前研发节点负责人与项目管理员可见**，非研发成员在开发者本人于 Rossy 或飞书确认发送前不可见，防止半成品误发打扰业务方。验收方若在 Rossy 或飞书打回，Rossy 会自动在研发节点生成阻塞型返工 Request 并形成闭环。
