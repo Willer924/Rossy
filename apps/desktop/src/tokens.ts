@@ -9,6 +9,7 @@ export const COLOR = {
   paper: "var(--color-paper)",
   surface: "var(--color-surface)",
   sunken: "var(--color-sunken)",
+  elevated: "var(--color-elevated)",
   rule: "var(--color-rule)",
   ruleStrong: "var(--color-rule-strong)",
   ink: "var(--color-ink)",
@@ -17,9 +18,13 @@ export const COLOR = {
   accent: "var(--color-accent)",
   accentSoft: "var(--color-accent-soft)",
   collide: "var(--color-collide)",
+  collideSoft: "var(--color-collide-soft)",
   wait: "var(--color-wait)",
   waitSoft: "var(--color-wait-soft)",
   done: "var(--color-done)",
+  doneSoft: "var(--color-done-soft)",
+  ghost: "var(--color-ghost)",
+  ghostSoft: "var(--color-ghost-soft)",
 } as const;
 
 /** Six identity hues. Circles only: people and their agents. */

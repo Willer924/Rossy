@@ -4,9 +4,9 @@ import {
   Command,
   Copy,
   FolderKanban,
+  Layers,
   Search,
   Settings,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,7 +56,7 @@ function categoryIcon(cat: CommandPaletteCategory) {
     case "command":
       return <Command className="h-4 w-4 shrink-0 text-ink-2" />;
     case "node":
-      return <Sparkles className="h-4 w-4 shrink-0 text-ink-2" />;
+      return <Layers className="h-4 w-4 shrink-0 text-ink-2" />;
     case "project":
       return <FolderKanban className="h-4 w-4 shrink-0 text-ink-2" />;
     case "settings":

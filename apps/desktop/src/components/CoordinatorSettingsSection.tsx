@@ -4,13 +4,14 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  Cpu,
   ExternalLink,
+  GitCommitHorizontal,
   KeyRound,
   Laptop,
   Play,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Wand2,
   Wifi,
   XCircle,
@@ -258,7 +259,7 @@ function formatOutcomeMeta(
     case "noop_low_confidence":
       return {
         label: isZh ? "无需打扰" : "No Action Needed",
-        cls: "bg-ok-soft text-ok",
+        cls: "bg-done-soft text-done",
       };
     case "guardrail_rejected":
       return {
@@ -273,12 +274,12 @@ function formatOutcomeMeta(
     case "aborted_budget":
       return {
         label: isZh ? "已达今日上限" : "Daily Cap Reached",
-        cls: "bg-warn-soft text-warn",
+        cls: "bg-wait-soft text-wait",
       };
     default:
       return {
         label: isZh ? "本次未完成" : "Incomplete",
-        cls: "bg-warn-soft text-warn",
+        cls: "bg-wait-soft text-wait",
       };
   }
 }
@@ -848,11 +849,11 @@ export function CoordinatorSettingsSection({
   const statusPill = !enabled
     ? { label: t("已暂停", "Paused"), cls: "bg-sunken text-ink-3" }
     : mode === "federated_agents"
-      ? { label: t("成员 AI 协同中", "Team Agents Active"), cls: "bg-ok-soft text-ok" }
+      ? { label: t("成员 AI 协同中", "Team Agents Active"), cls: "bg-done-soft text-done" }
       : mode === "trial_llm"
         ? { label: t("AI 免费体验中", "AI Free Trial"), cls: "bg-accent-soft text-accent" }
         : mode === "byok_llm" && hasSavedAiConnection
-          ? { label: t("云端 AI 值班中", "Cloud AI Active"), cls: "bg-ok-soft text-ok" }
+          ? { label: t("云端 AI 值班中", "Cloud AI Active"), cls: "bg-done-soft text-done" }
           : { label: t("基础规则模式", "Basic Rules"), cls: "bg-sunken text-ink-2" };
 
   const showCloudBackupConfig =
@@ -929,7 +930,7 @@ export function CoordinatorSettingsSection({
                   : `${health.totalRuns} checks in 14d (${health.noopRuns} filtered quietly) · Today ${health.todayCardsUsed}/${health.maxCardsPerDay} alerts${health.acceptanceRate !== null ? ` · ${Math.round(health.acceptanceRate * 100)}% accepted` : ""}`}
             </span>
             <span className="inline-flex items-center gap-1 text-ink-3">
-              <ShieldCheck className="h-3.5 w-3.5 text-ok" />
+              <ShieldCheck className="h-3.5 w-3.5 text-done" />
               {t("仅本人可确认发指令", "Owner consent required")}
             </span>
           </div>
@@ -989,7 +990,7 @@ export function CoordinatorSettingsSection({
       <div className={`space-y-3.5 rounded-card border border-rule bg-surface p-4 ${!enabled ? "opacity-60" : ""}`}>
         <div>
           <div className="flex items-center gap-1.5">
-            <Sparkles className="h-4 w-4 text-accent" />
+            <Cpu className="h-4 w-4 text-accent" />
             <h4 className="text-body font-semibold text-ink">
               {t("2. 理解深度", "2. Understanding Depth")}
             </h4>
@@ -1022,7 +1023,7 @@ export function CoordinatorSettingsSection({
               <span className="text-caption font-semibold text-ink">
                 {t("成员 Agent 联合协同", "Team Agents Co-Coordinate")}
               </span>
-              <span className="rounded-tag bg-ok-soft px-1.5 py-0.5 text-caption font-medium text-ok">
+              <span className="rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
                 {t("推荐 · 零额外费用", "Recommended · Free")}
               </span>
             </div>
@@ -1229,7 +1230,7 @@ export function CoordinatorSettingsSection({
           <div className="space-y-2.5 rounded-btn border border-rule bg-paper p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-caption">
-                <CheckCircle2 className="h-4 w-4 text-ok" />
+                <CheckCircle2 className="h-4 w-4 text-done" />
                 <span className="font-semibold text-ink">
                   {t("已连接 AI 服务：", "Connected AI: ")}
                   {formatProviderName(configuredProviderId, isZh)}
@@ -1268,7 +1269,7 @@ export function CoordinatorSettingsSection({
             {testResult && (
               <div
                 className={`inline-flex items-center gap-1.5 text-caption ${
-                  testResult.ok ? "text-ok" : "text-danger"
+                  testResult.ok ? "text-done" : "text-collide"
                 }`}
               >
                 {testResult.ok ? (
@@ -1322,7 +1323,7 @@ export function CoordinatorSettingsSection({
                           onClick={() => void handleReuseFromProject(src.projectId, src.projectName)}
                           className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-paper px-3 py-1.5 text-caption font-medium text-ink hover:border-ink disabled:opacity-50"
                         >
-                          <Sparkles className="h-3.5 w-3.5 text-accent" />
+                          <GitCommitHorizontal className="h-3.5 w-3.5 text-accent" />
                           {t("沿用", "Use")} {src.projectName}
                           <span className="text-ink-3">
                             ({formatProviderName(src.llmProvider, isZh)} · {src.model})
@@ -1513,7 +1514,7 @@ export function CoordinatorSettingsSection({
                               type="button"
                               disabled={saving}
                               onClick={() => void handleClearKey()}
-                              className="text-danger hover:underline"
+                              className="text-collide hover:underline"
                             >
                               {t("清除已保存的密钥", "Clear saved key")}
                             </button>
@@ -1610,8 +1611,8 @@ export function CoordinatorSettingsSection({
                     <div
                       className={`flex items-center gap-1.5 rounded-btn px-3 py-2 text-caption ${
                         testResult.ok
-                          ? "bg-ok-soft text-ok"
-                          : "bg-danger-soft text-danger"
+                          ? "bg-done-soft text-done"
+                          : "bg-collide-soft text-collide"
                       }`}
                     >
                       {testResult.ok ? (
@@ -1640,7 +1641,7 @@ export function CoordinatorSettingsSection({
                         onClick={() => void handleVerifyAndActivate(false)}
                         className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-4 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
                       >
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-3.5 w-3.5" />
                         {testing
                           ? t("正在验证连接…", "Verifying…")
                           : saving

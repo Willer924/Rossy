@@ -1,7 +1,6 @@
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   Building2,
   Check,
   CheckCircle2,
@@ -10,14 +9,11 @@ import {
   Eye,
   EyeOff,
   FolderKanban,
-  Github,
   KeyRound,
   Loader2,
   Lock,
   Mail,
   Moon,
-  Server,
-  Sparkles,
   Sun,
   Ticket,
   User,
@@ -26,20 +22,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import {
-  AntigravityIcon,
-  ClaudeIcon,
-  CodexIcon,
-  DingTalkIcon,
-  FeishuIcon,
-  GitHubIcon,
-  SlackIcon,
-  WeComIcon,
-  WorkBuddyIcon,
-} from "./BrandIcons";
-import { LanguageToggle, useI18n } from "../i18n";
-import { TurnstileWidget } from "./TurnstileWidget";
-import { solveAuthChallenge } from "../utils/authChallenge";
-import {
   detectDefaultServerUrl,
   isLocalServerUrl,
   loadDeviceSettings,
@@ -47,13 +29,27 @@ import {
   saveDeviceSettings,
   upsertSavedProfile,
 } from "../authStorage";
+import { LanguageToggle, useI18n } from "../i18n";
 import type {
   AuthStatusResponse,
   InvitePreviewResponse,
   SavedAccountProfile,
 } from "../types";
+import { solveAuthChallenge } from "../utils/authChallenge";
 import { getDesktopDeviceLabel } from "../utils/platform";
 import { applyThemeMode, resolveThemeMode } from "../utils/theme";
+import {
+  AntigravityIcon,
+  ClaudeIcon,
+  CodexIcon,
+  DingTalkIcon,
+  FeishuIcon,
+  GitHubIcon,
+  WeComIcon,
+  WorkBuddyIcon,
+} from "./BrandIcons";
+import { DyadBadge } from "./DyadBadge";
+import { TurnstileWidget } from "./TurnstileWidget";
 
 type AuthTab = "login" | "register" | "join" | "bootstrap" | "reset";
 
@@ -82,6 +78,291 @@ function formatHostLabel(rawUrl: string): string {
   } catch {
     return rawUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, "") || "getrossy.me";
   }
+}
+
+/**
+ * Borderless Open-Linen 3-Node V2-A Interactive Atelier DAG (matches approved V2-Final).
+ * Floats directly on Mineral Linen / Carbon Obsidian with zero enclosing window frame.
+ */
+function HeroOpenLinenDag({
+  t,
+}: {
+  t: (zh: string, en: string) => string;
+}) {
+  const [gateApproved, setGateApproved] = useState(false);
+
+  return (
+    <div className="relative mt-5 h-[166px] w-full max-w-[724px] select-none xl:h-[200px] min-[1380px]:mt-6 min-[1380px]:h-[224px]">
+      <div className="relative h-[224px] w-[724px] origin-top-left scale-[0.72] xl:scale-[0.88] min-[1380px]:scale-100">
+        {/* Silky SVG bezier wires & collision tension arc */}
+        <svg
+          className="pointer-events-none absolute inset-0 z-[2] h-[224px] w-[724px] overflow-visible"
+          viewBox="0 0 724 224"
+          fill="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <marker
+              id="v2f-coral"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="5.5"
+              markerHeight="5.5"
+              orient="auto"
+            >
+              <path
+                d="M 1 1.5 L 8.5 5 L 1 8.5"
+                stroke="var(--color-accent)"
+                strokeWidth="1.75"
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </marker>
+            <marker
+              id="v2f-sage"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="5.5"
+              markerHeight="5.5"
+              orient="auto"
+            >
+              <path
+                d="M 1 1.5 L 8.5 5 L 1 8.5"
+                stroke="var(--color-done)"
+                strokeWidth="1.75"
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </marker>
+            <marker
+              id="v2f-muted"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="5"
+              markerHeight="5"
+              orient="auto"
+            >
+              <path
+                d="M 1 1.5 L 8.5 5 L 1 8.5"
+                stroke="var(--color-rule-strong)"
+                strokeWidth="1.6"
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </marker>
+          </defs>
+
+          {/* Whisper-faint architectural '+' drafting ticks resting directly on open canvas */}
+          <g stroke="var(--grid-tick)" strokeWidth="1">
+            <path d="M 120 18 h 7 M 123.5 14.5 v 7" />
+            <path d="M 300 18 h 7 M 303.5 14.5 v 7" />
+            <path d="M 120 198 h 7 M 123.5 194.5 v 7" />
+            <path d="M 300 198 h 7 M 303.5 194.5 v 7" />
+          </g>
+
+          {/* Curve 1: Card 1 (220, 111) -> Gate Pill (344, 52) -> Card 2 (454, 52) */}
+          <path
+            d="M 220 111 C 264 111, 254 52, 304 52 L 454 52"
+            stroke={gateApproved ? "var(--color-done)" : "var(--color-accent)"}
+            strokeWidth="1.85"
+            strokeDasharray={gateApproved ? undefined : "5 4"}
+            className={gateApproved ? undefined : "rossy-flow-dash"}
+            markerEnd={gateApproved ? "url(#v2f-sage)" : "url(#v2f-coral)"}
+          />
+          <circle
+            cx="220"
+            cy="111"
+            r="3.2"
+            fill="var(--color-surface)"
+            stroke={gateApproved ? "var(--color-done)" : "var(--color-accent)"}
+            strokeWidth="1.6"
+          />
+
+          {/* Curve 2: Card 1 (220, 111) -> Card 3 (454, 174) [Calm Neutral Dependency] */}
+          <path
+            d="M 220 111 C 304 111, 336 174, 454 174"
+            stroke="var(--color-rule-strong)"
+            strokeWidth="1.35"
+            markerEnd="url(#v2f-muted)"
+          />
+
+          {/* Collision Tension Arc: Card 2 Bottom (590, 90) <-> Card 3 Top (590, 132) */}
+          <path
+            d="M 590 90 L 590 132"
+            stroke="var(--color-collide)"
+            strokeWidth="1.6"
+            strokeDasharray="3 3"
+          />
+          <circle cx="590" cy="90" r="3" fill="var(--color-collide)" />
+          <circle cx="590" cy="132" r="3" fill="var(--color-collide)" />
+        </svg>
+
+        {/* Interactive Consent Gate Pill Centered Cleanly on Open-Linen Coral Curve */}
+        <button
+          type="button"
+          aria-pressed={gateApproved}
+          data-testid="hero-consent-toggle-btn"
+          onClick={() => setGateApproved((prev) => !prev)}
+          style={{ left: 344, top: 52 }}
+          className={`absolute z-[9] inline-flex h-[30px] -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-btn pl-[7px] pr-2.5 text-caption font-medium text-accent-fg ring-[3px] ring-paper transition-colors ${
+            gateApproved
+              ? "bg-done shadow-paper"
+              : "bg-accent shadow-paper hover:bg-accent-hover"
+          }`}
+        >
+          <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm border border-white/35 bg-white/20 px-1 font-mono text-caption leading-none">
+            {gateApproved ? "✓" : "↵"}
+          </span>
+          <span>
+            {gateApproved
+              ? t("Codex 已直读 · 0.4s", "Read by Codex · 0.4s")
+              : t("同意并推给 Codex", "Approve & Push to Codex")}
+          </span>
+        </button>
+
+        {/* Compact Hazard Crimson Collision Tag Centered Between Dev Cards */}
+        <div
+          style={{
+            left: 590,
+            top: 111,
+            backgroundColor: "color-mix(in srgb, var(--color-collide) 14%, var(--color-surface))",
+          }}
+          className="absolute z-[9] inline-flex h-[24px] -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-tag border border-collide/40 px-2 text-caption font-medium text-collide ring-[3px] ring-paper"
+        >
+          <span aria-hidden>▲</span>
+          <span className="font-mono">types.ts</span>
+          <span>· {t("2 人改重", "2 edits")}</span>
+        </div>
+
+        {/* CARD 1 (Left — General Editorial Deliverable Card): 0, 56, w=220, h=110 */}
+        <article
+          style={{ left: 0, top: 56, width: 220, height: 110 }}
+          className="surface-plate absolute z-[5] flex flex-col overflow-hidden rounded-card shadow-paper"
+        >
+          <div className="mx-3 mt-1.5 h-0.5 shrink-0 bg-ink/50" />
+          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 text-caption font-medium text-done">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-done" />
+                <span>{t("已定稿", "Finalized")}</span>
+              </span>
+              <DyadBadge
+                memberId="hero_chen"
+                memberName={t("陈", "C")}
+                agentKind="workbuddy"
+                agentName="WorkBuddy"
+                size="xs"
+              />
+            </div>
+            <div className="truncate text-body font-semibold leading-tight text-ink">
+              {t("需求定稿 · 飞书 PRD v2", "Spec Frozen · Feishu PRD v2")}
+            </div>
+            <div className="truncate text-caption text-ink-2">
+              {t("宽限期与错误码口径已冻结", "Grace window & error codes locked")}
+            </div>
+          </div>
+          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
+            <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-done">
+              <FeishuIcon className="h-3 w-3 shrink-0" />
+              <span>✓ {t("已验收", "Verified")}</span>
+            </span>
+            <span className="shrink-0 font-mono">
+              <span className="text-done">+42</span>
+              <span className="ml-1 text-accent">-8</span>
+            </span>
+          </div>
+        </article>
+
+        {/* CARD 2 (Top-Right — Dev Technical Plate, Active Coral -> Sage on Approve): 456, 6, w=268, h=84 */}
+        <article
+          style={{ left: 456, top: 6, width: 268, height: 84 }}
+          className={`absolute z-[5] flex flex-col overflow-hidden rounded-card bg-surface shadow-paper transition-colors ${
+            gateApproved
+              ? "border border-done ring-1 ring-done/30"
+              : "border border-accent ring-1 ring-accent/30"
+          }`}
+        >
+          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1.5 text-caption font-medium ${
+                  gateApproved ? "text-done" : "text-accent"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    gateApproved ? "bg-done" : "bg-accent"
+                  }`}
+                />
+                <span>
+                  {gateApproved
+                    ? t("Codex 已直读", "Read by Codex")
+                    : t("待批准直读", "Awaiting Approval")}
+                </span>
+              </span>
+              <DyadBadge
+                memberId="hero_wang"
+                memberName={t("王", "W")}
+                agentKind="codex"
+                agentName="OpenAI Codex"
+                active
+                size="xs"
+              />
+            </div>
+            <div className="truncate text-body font-semibold leading-tight text-ink">
+              {t("Token 刷新宽限期接口", "Token Refresh Grace API")}
+            </div>
+          </div>
+          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-ink-2">
+              <GitHubIcon className="h-3 w-3 shrink-0 opacity-75" />
+              <span className="truncate">#42 feat/auth-refresh</span>
+            </span>
+            <span className="shrink-0 font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+          </div>
+        </article>
+
+        {/* CARD 3 (Bottom-Right — Dev Technical Plate): 456, 132, w=268, h=84 */}
+        <article
+          style={{ left: 456, top: 132, width: 268, height: 84 }}
+          className="surface-plate absolute z-[5] flex flex-col overflow-hidden rounded-card shadow-paper"
+        >
+          <div className="flex flex-1 flex-col justify-center gap-1 px-3 py-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-3" />
+                <span>{t("进行中", "In Progress")}</span>
+              </span>
+              <DyadBadge
+                memberId="hero_li"
+                memberName={t("李", "L")}
+                agentKind="antigravity"
+                agentName="Google Antigravity"
+                active
+                size="xs"
+              />
+            </div>
+            <div className="truncate text-body font-semibold leading-tight text-ink">
+              {t("超时弹窗与实时画布交互", "Timeout Modal & Live Canvas")}
+            </div>
+          </div>
+          <div className="mt-auto flex h-[26px] shrink-0 items-center justify-between border-t border-rule/80 bg-sunken/45 px-3 text-caption">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-ink-2">
+              <GitHubIcon className="h-3 w-3 shrink-0 opacity-75" />
+              <span className="truncate">#43 feat/timeout-modal</span>
+            </span>
+            <span className="shrink-0 font-medium text-done">{t("CI 通过", "CI Pass")}</span>
+          </div>
+        </article>
+      </div>
+    </div>
+  );
 }
 
 export function AuthScreen({
@@ -114,6 +395,7 @@ export function AuthScreen({
   const [checking, setChecking] = useState(true);
   const [serverError, setServerError] = useState<string | null>(null);
   const [showServerEditor, setShowServerEditor] = useState(false);
+  const [serverDirty, setServerDirty] = useState(false);
   const [tab, setTab] = useState<AuthTab>(() => (initialInviteCode ? "join" : "login"));
   const [busy, setBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
@@ -175,6 +457,7 @@ export function AuthScreen({
   // F19: only the most recent probe may update the status panel.
   const probeSeqRef = useRef(0);
   const inviteCheckSeqRef = useRef(0);
+  const serverInputRef = useRef<HTMLInputElement | null>(null);
 
   const probeServer = useCallback(
     async (targetUrl: string) => {
@@ -186,6 +469,7 @@ export function AuthScreen({
         const res = await rossyApi.getAuthStatus(clean);
         if (seq !== probeSeqRef.current) return;
         setStatus(res);
+        setServerDirty(false);
         if (!initialInviteCode && !res.initialized) {
           setTab(res.publicSignupEnabled ? "register" : "bootstrap");
         }
@@ -208,7 +492,7 @@ export function AuthScreen({
         if (seq === probeSeqRef.current) setChecking(false);
       }
     },
-    [initialInviteCode],
+    [initialInviteCode, t],
   );
 
   // F19: an invite link pointing at a different server must be explicitly confirmed
@@ -374,14 +658,14 @@ export function AuthScreen({
 
   useEffect(() => {
     if (regCodeCooldown <= 0) return;
-    const t = setTimeout(() => setRegCodeCooldown((s) => Math.max(0, s - 1)), 1000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setRegCodeCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
   }, [regCodeCooldown]);
 
   useEffect(() => {
     if (resetCodeCooldown <= 0) return;
-    const t = setTimeout(() => setResetCodeCooldown((s) => Math.max(0, s - 1)), 1000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setResetCodeCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
   }, [resetCodeCooldown]);
 
   function switchTab(next: AuthTab) {
@@ -686,39 +970,66 @@ export function AuthScreen({
     }
   }
 
-  const fieldInputCls =
-    "h-[42px] w-full rounded-btn border border-rule bg-paper pl-10 pr-3.5 text-body text-ink outline-none transition-all placeholder:text-ink-3 hover:border-rule-strong focus:border-ink focus:bg-surface focus:ring-2 focus:ring-ink/10";
-  const passwordInputCls =
-    "h-[42px] w-full rounded-btn border border-rule bg-paper pl-10 pr-10 text-body text-ink outline-none transition-all placeholder:text-ink-3 hover:border-rule-strong focus:border-ink focus:bg-surface focus:ring-2 focus:ring-ink/10";
-  const plainInputCls =
-    "h-[40px] w-full rounded-btn border border-rule bg-surface px-3 text-body text-ink outline-none transition-all placeholder:text-ink-3 hover:border-rule-strong focus:border-ink focus:ring-2 focus:ring-ink/10";
-  const primaryBtnCls =
-    "group flex h-[44px] w-full items-center justify-center gap-2 rounded-btn bg-ink px-4 text-body font-semibold text-ink-fg shadow-card transition-all hover:bg-ink-hover active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50";
+  // Crisp hairline archival inputs (Atelier Instrument)
+  const hairlineInputCls =
+    "h-[40px] w-full rounded-btn border border-rule bg-elevated px-3 text-body text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink";
+  const hairlineIconInputCls =
+    "h-[40px] w-full rounded-btn border border-rule bg-elevated pl-9 pr-3 text-body text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink";
+  const hairlinePwdInputCls =
+    "h-[40px] w-full rounded-btn border border-rule bg-elevated pl-9 pr-10 text-body text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink";
 
-  // Option A: Primary underline tabs (Login + Register/Bootstrap); Join via Invite is a dedicated ticket flow.
-  const primaryTabs: Array<{ id: AuthTab; label: string; testId?: string }> = [
-    { id: "login", label: t("登录", "Sign In"), testId: "auth-tab-login" },
-    ...(status?.publicSignupEnabled
-      ? [{ id: "register" as const, label: t("免费注册", "Sign Up Free"), testId: "auth-tab-register" }]
-      : []),
-    ...(!status || (!status.initialized && !status.publicSignupEnabled)
-      ? [{ id: "bootstrap" as const, label: t("创建空间", "Initialize") }]
-      : []),
+  // Carbon-Ink primary CTA with recessed coral [→] hardware arrow keycap
+  const renderPrimaryCta = (label: string, loadingLabel: string, disabled: boolean, testId?: string) => (
+    <button
+      type="submit"
+      disabled={disabled}
+      data-testid={testId}
+      className="group mt-2 flex h-[44px] w-full items-center justify-between rounded-btn bg-ink pl-4 pr-2 text-body font-medium text-ink-fg shadow-paper transition-colors hover:bg-ink-hover disabled:pointer-events-none disabled:opacity-50"
+    >
+      <span className="inline-flex items-center gap-2">
+        {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+        <span>{busy ? loadingLabel : label}</span>
+      </span>
+      <span
+        aria-hidden
+        className="inline-flex h-7 w-7 items-center justify-center rounded-tag bg-accent font-mono text-body text-accent-fg transition-transform group-hover:translate-x-0.5"
+      >
+        →
+      </span>
+    </button>
+  );
+
+  // Numbered V2-Final hairline mode tabs at top of the Archival Paper Auth Sheet
+  const secondaryTabSpec: { id: AuthTab; label: string; testId?: string } =
+    status?.publicSignupEnabled
+      ? { id: "register", label: t("免费注册空间", "Create Workspace"), testId: "auth-tab-register" }
+      : status && !status.initialized
+        ? { id: "bootstrap", label: t("初始化空间", "Initialize") }
+        : { id: "join", label: t("加入团队空间", "Join Workspace"), testId: "auth-tab-join" };
+
+  const sheetTabs: Array<{ num: string; id: AuthTab; label: string; testId?: string }> = [
+    { num: "01", id: "login", label: t("登录工作台", "Sign In"), testId: "auth-tab-login" },
+    { num: "02", ...secondaryTabSpec },
   ];
 
   const isInviteVerified = Boolean(invitePreview?.valid && !editingInviteCode);
   const showJoinProfileStep = isInviteVerified || invitePreviewUnsupported;
 
-  const renderGithubOAuthBlock = (labelZh: string, labelEn: string, inviteCode?: string) => {
+  const renderGithubSsoSection = (labelZh: string, labelEn: string, inviteCode?: string) => {
     if (!status?.githubOAuthEnabled) return null;
     return (
-      <div className="mb-3.5">
+      <div className="mt-4">
+        <div className="mb-3 flex items-center gap-3 text-caption text-ink-3">
+          <span className="h-px flex-1 bg-rule" />
+          <span>{t("或使用团队账号直连", "or continue with team SSO")}</span>
+          <span className="h-px flex-1 bg-rule" />
+        </div>
         <button
           type="button"
           disabled={busy || githubBusy}
           data-testid="auth-github-oauth-btn"
           onClick={() => handleGithubOAuth(inviteCode)}
-          className="flex h-[42px] w-full items-center justify-center gap-2 rounded-btn border border-rule-strong bg-surface px-4 text-body font-semibold text-ink shadow-card transition-all hover:bg-sunken active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50"
+          className="flex h-[38px] w-full items-center justify-center gap-2 rounded-btn border border-rule bg-elevated px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/50 disabled:pointer-events-none disabled:opacity-50"
         >
           {githubBusy ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -727,1514 +1038,1459 @@ export function AuthScreen({
           )}
           <span>{githubBusy ? t("正在连接 GitHub…", "Connecting GitHub…") : t(labelZh, labelEn)}</span>
         </button>
-        <div className="mt-3 flex items-center gap-3 text-caption text-ink-3">
-          <span className="h-px flex-1 bg-rule" />
-          <span>{t("或使用邮箱", "or continue with email")}</span>
-          <span className="h-px flex-1 bg-rule" />
-        </div>
       </div>
     );
   };
 
-  const authFormPanel = (
-    <div className="w-full">
-      {tab === "join" ? (
-        /* Dedicated Invited Teammate Header */
-        <div className="mb-5">
-          <button
-            type="button"
-            onClick={() => switchTab("login")}
-            className="mb-3 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 -ml-1.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>{t("返回登录 / 注册", "Back to Sign In")}</span>
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-tag bg-pill-doc px-2 py-0.5 text-caption font-medium text-pill-doc-ink">
-              <Ticket className="h-3 w-3" />
-              {t("受邀入队", "Team Invite")}
-            </span>
-          </div>
-          <h2 className="mt-2 text-display font-semibold tracking-tight text-ink">
-            {t("凭邀请码加入团队", "Join a team workspace")}
-          </h2>
-          <p className="mt-1 text-body text-ink-2">
-            {t(
-              "粘贴队友发来的邀请码或链接，核验团队后直接加入协作画布",
-              "Paste an invite code or link from your teammate to join their shared canvas",
-            )}
-          </p>
-        </div>
-      ) : tab === "reset" ? (
-        /* Dedicated Reset Password Header */
-        <div className="mb-5">
-          <button
-            type="button"
-            onClick={() => switchTab("login")}
-            className="mb-3 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 -ml-1.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>{t("返回登录", "Back to Sign In")}</span>
-          </button>
-          <h2 className="text-display font-semibold tracking-tight text-ink">
-            {t("重置登录密码", "Reset your password")}
-          </h2>
-          <p className="mt-1 text-body text-ink-2">
-            {t(
-              "通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效",
-              "Verify your email with a 6-digit code. Existing sessions will be signed out automatically.",
-            )}
-          </p>
-        </div>
-      ) : (
-        /* Primary Login / Register Header + Minimalist Underline Tabs */
-        <>
-          <div className="mb-4">
-            <h2 className="text-display font-semibold tracking-tight text-ink">
-              {mode === "modal"
-                ? t("添加或切换账号", "Add or switch account")
-                : tab === "register"
-                  ? t("免费创建独立空间", "Create your workspace")
-                  : tab === "bootstrap"
-                    ? t("初始化私有工作空间", "Initialize private workspace")
-                    : t("欢迎回到 Rossy", "Welcome back to Rossy")}
-            </h2>
-            <p className="mt-1 text-body text-ink-2">
-              {mode === "modal"
-                ? t(
-                    "登录后保存在本机，可在左下角随时切换多个空间",
-                    "Saved locally so you can switch workspaces anytime from the bottom-left menu",
-                  )
-                : tab === "register"
-                  ? t(
-                      "邮箱即可开启专属画布，昵称与空间名可在登录后随时设置",
-                      "Start your isolated canvas in seconds — customize your name and workspace later",
-                    )
-                  : tab === "bootstrap"
-                    ? t(
-                        "你将成为该私有部署工作空间的管理员",
-                        "You will become the administrator of this self-hosted workspace",
-                      )
-                    : status?.publicSignupEnabled
-                      ? t(
-                          "输入账号登录已有空间，或 30 秒免费创建新空间",
-                          "Sign in to your workspace or start a free cloud canvas in 30 seconds",
-                        )
-                      : t("输入团队账号密码登录协作工作台", "Sign in with your team credentials")}
-            </p>
-          </div>
-
-          {primaryTabs.length > 1 && (
-            <div
-              role="tablist"
-              className="mb-4 flex items-center gap-6 border-b border-rule"
-            >
-              {primaryTabs.map((item) => {
-                const active = tab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={item.testId}
-                    onClick={() => switchTab(item.id)}
-                    className={`relative pb-2.5 text-body transition-colors ${
-                      active
-                        ? "font-semibold text-ink"
-                        : "font-medium text-ink-3 hover:text-ink-2"
-                    }`}
-                  >
-                    {item.label}
-                    {active && (
-                      <span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-ink" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
-
-      {expiredProfile && (
-        <div
-          role="status"
-          data-testid="expired-session-notice"
-          className="rossy-fade-up mb-4 rounded-btn border border-wait/35 bg-wait-soft px-3 py-2.5 text-caption text-ink"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 leading-relaxed">
-              <span className="font-medium">{expiredProfile.displayName}</span>{" "}
-              {t(
-                "的登录状态已失效，请重新登录或注册新空间。",
-                "'s session has expired. Sign in again or create a new workspace.",
-              )}
-            </div>
-            {onDismissExpiredProfile && (
-              <button
-                type="button"
-                onClick={() => onDismissExpiredProfile(expiredProfile.id)}
-                title={t("清除本地失效记录", "Dismiss expired account")}
-                aria-label={t("清除本地失效记录", "Dismiss expired account")}
-                className="shrink-0 rounded p-0.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-          {otherValidProfiles && otherValidProfiles.length > 0 && onSwitchValidProfile && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-wait/20 pt-2">
-              <span className="text-ink-2">{t("或切换到已登录账号：", "Or switch to signed-in account:")}</span>
-              {otherValidProfiles.map((prof) => (
-                <button
-                  key={prof.id}
-                  type="button"
-                  onClick={() => onSwitchValidProfile(prof)}
-                  className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink transition-colors hover:bg-hover"
-                >
-                  {prof.displayName} · {prof.workspaceName}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          role="status"
-          data-testid="auth-notice"
-          className="rossy-fade-up mb-4 flex items-start gap-2 rounded-btn border border-done/35 bg-done-soft px-3 py-2.5 text-caption text-done"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="leading-relaxed">{notice}</span>
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          className="rossy-fade-up mb-4 flex items-start gap-2 rounded-btn border border-collide/35 bg-collide-soft px-3 py-2.5 text-caption text-collide"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="leading-relaxed">{error}</span>
-        </div>
-      )}
-
-      {/* TAB 1: Login */}
-      {tab === "login" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleLogin();
+  // Inline hairline Server Address field (matches V2-Final directly, supports live probe & Tauri auto-start)
+  const renderServerField = () => (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-caption">
+        <label htmlFor="rossy-server-url" className="font-medium text-ink">
+          {t("服务器地址", "Server Address")}
+        </label>
+        <button
+          type="button"
+          data-testid="toggle-server-config-btn"
+          onClick={() => {
+            setShowServerEditor(true);
+            serverInputRef.current?.focus();
+            serverInputRef.current?.select();
           }}
-          className="rossy-fade-up space-y-3.5 text-caption"
+          className="font-mono text-caption text-ink-3 transition-colors hover:text-ink"
         >
-          {renderGithubOAuthBlock("使用 GitHub 一键登录", "Continue with GitHub")}
-
-          <div>
-            <label htmlFor="rossy-login-email" className="mb-1.5 block font-medium text-ink-2">
-              {t("邮箱", "Email")}
-            </label>
-            <div className="group relative flex items-center">
-              <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                id="rossy-login-email"
-                type="email"
-                autoComplete="email"
-                required
-                autoFocus={mode === "fullscreen"}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@yourteam.com"
-                className={fieldInputCls}
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <label htmlFor="rossy-login-password" className="font-medium text-ink-2">
-                {t("密码", "Password")}
-              </label>
-              <button
-                type="button"
-                data-testid="auth-forgot-password"
-                onClick={() => {
-                  setResetEmail(email.trim());
-                  switchTab("reset");
-                }}
-                className="text-caption font-medium text-ink-3 transition-colors hover:text-ink"
-              >
-                {t("忘记密码？", "Forgot password?")}
-              </button>
-            </div>
-            <div className="group relative flex items-center">
-              <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                id="rossy-login-password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={t("输入登录密码", "Enter your password")}
-                className={passwordInputCls}
-              />
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-                className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <button type="submit" disabled={busy || !status} className={primaryBtnCls}>
-            {busy ? (
+          {isLocalServerUrl(serverUrl) ? "LOCAL / SELF-HOST" : "CLOUD / SELF-HOST"}
+        </button>
+      </div>
+      <div className="relative flex items-center gap-1.5">
+        <div className="relative flex-1">
+          <input
+            ref={serverInputRef}
+            id="rossy-server-url"
+            type="text"
+            value={serverUrl}
+            onChange={(e) => {
+              setServerUrl(e.target.value);
+              setServerDirty(true);
+              setStatus(null);
+              setServerError(null);
+              setInvitePreview(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && serverDirty) {
+                e.preventDefault();
+                void probeServer(serverUrl);
+              }
+            }}
+            onBlur={() => {
+              if (serverDirty && serverUrl.trim()) {
+                void probeServer(serverUrl);
+              }
+            }}
+            placeholder="http://127.0.0.1:4310"
+            className="h-[40px] w-full rounded-btn border border-rule bg-elevated pl-3 pr-[76px] font-mono text-caption text-ink outline-none transition-colors placeholder:text-ink-3 hover:border-rule-strong focus:border-ink"
+          />
+          <span className="pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1.5 text-caption font-medium">
+            {checking ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>{t("正在登录…", "Signing in…")}</span>
+                <Loader2 className="h-3 w-3 animate-spin text-ink-3" />
+                <span className="text-ink-3">{t("探测中", "Check")}</span>
+              </>
+            ) : status && !serverDirty ? (
+              <>
+                <span className="h-1.5 w-1.5 rounded-full bg-done" />
+                <span className="text-done">{t("在线", "Online")}</span>
               </>
             ) : (
               <>
-                <span>{t("登录进入工作台", "Sign In")}</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                <span className="h-1.5 w-1.5 rounded-full bg-collide" />
+                <span className="text-collide">{t("未连", "Offline")}</span>
               </>
             )}
+          </span>
+        </div>
+        {(serverDirty || Boolean(serverError) || showServerEditor) && (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void probeServer(serverUrl)}
+            className="h-[40px] shrink-0 rounded-btn border border-rule bg-surface px-3 text-caption font-medium text-ink transition-colors hover:border-rule-strong hover:bg-sunken/60 disabled:opacity-50"
+          >
+            {t("连接", "Connect")}
           </button>
-
-          {/* Demo Mode: 1-Click Real-Session Login Shortcuts */}
-          {status?.authMode === "demo" &&
-            status.demoAccounts &&
-            status.demoAccounts.length > 0 && (
-              <div className="mt-5 border-t border-rule pt-4">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                  <span className="text-caption font-medium text-ink-2">
-                    {t("体验账号，点击快速登录", "Demo accounts — 1-click sign in")}
-                  </span>
-                  <span className="text-caption text-ink-3">
-                    {t("默认密码", "Password")}{" "}
-                    <span className="font-mono">{status.demoAccounts[0]?.defaultPassword}</span>
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                  {status.demoAccounts.map((acc) => (
-                    <button
-                      key={acc.memberId}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleLogin(acc.email, acc.defaultPassword)}
-                      className="flex items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-left transition-colors hover:bg-sunken disabled:opacity-50"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-body font-medium text-ink">
-                          {acc.displayName}
-                        </div>
-                        <div className="truncate text-caption text-ink-3">{acc.email}</div>
-                      </div>
-                      <span className="shrink-0 text-caption text-ink-3">
-                        {acc.workspaceRole === "admin" ? "管理员" : "成员"}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-        </form>
+        )}
+      </div>
+      {serverError && (
+        <div className="rounded-btn border border-collide/35 bg-collide-soft px-2.5 py-2 text-caption text-collide">
+          <div className="leading-relaxed">{serverError}</div>
+          {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleStartLocalServer()}
+              className="mt-2 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+            >
+              {t("启动本机服务器", "Start local server")}
+            </button>
+          )}
+        </div>
       )}
+    </div>
+  );
 
-      {/* TAB 2: Public Self-Registration (Ultra-compact so CTA always stays above the fold on 13" laptops) */}
-      {tab === "register" && status?.publicSignupEnabled && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleRegister();
-          }}
-          className="rossy-fade-up space-y-3 text-caption"
+  // Crisp #fcfbf9 Archival Paper Auth Sheet (shared between Fullscreen V2-Final & Modal Mode)
+  const authSheetCard = (
+    <div className="w-full overflow-hidden rounded-card border border-rule bg-surface shadow-paper">
+      {/* Top Numbered Hairline Switcher: 01 登录工作台 | 02 加入团队空间 (or 02 免费注册空间) */}
+      {tab !== "reset" && (
+        <div
+          role="tablist"
+          aria-label={t("认证模式", "Auth mode")}
+          className="grid grid-cols-2 border-b border-rule bg-sunken/45"
         >
-          {renderGithubOAuthBlock("使用 GitHub 一键免费注册", "Continue with GitHub (Instant)")}
-
-          {/* Invisible honeypot trap against automated form-filling bots */}
-          <input
-            type="text"
-            name="company_website"
-            tabIndex={-1}
-            autoComplete="off"
-            aria-hidden="true"
-            value={honeypot}
-            onChange={(e) => setHoneypot(e.target.value)}
-            className="sr-only"
-          />
-          <div>
-            <label htmlFor="rossy-reg-email" className="mb-1.5 block font-medium text-ink-2">
-              {t("工作邮箱", "Work Email")}
-            </label>
-            <div className="group relative flex items-center">
-              <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                id="rossy-reg-email"
-                type="email"
-                autoComplete="email"
-                required
-                autoFocus={mode === "fullscreen"}
-                value={regEmail}
-                onChange={(e) => setRegEmail(e.target.value)}
-                placeholder="you@yourteam.com"
-                data-testid="reg-email"
-                className={fieldInputCls}
-              />
-            </div>
-          </div>
-
-          {status.turnstileSiteKey && (
-            <TurnstileWidget
-              siteKey={status.turnstileSiteKey}
-              theme={resolvedTheme}
-              serverUrl={serverUrl}
-              resetNonce={turnstileResetNonce}
-              onToken={setTurnstileToken}
-            />
-          )}
-
-          {status.emailVerificationRequired && (
-            <div>
-              <label htmlFor="rossy-reg-code" className="mb-1.5 block font-medium text-ink-2">
-                {t("邮箱验证码", "Email Verification Code")}
-              </label>
-              <div className="flex items-center gap-2">
-                <div className="group relative flex flex-1 items-center">
-                  <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-reg-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    required
-                    value={regCode}
-                    onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    placeholder={t("输入 6 位数字验证码", "6-digit code")}
-                    data-testid="reg-verification-code"
-                    className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={regCodeSending || regCodeCooldown > 0 || !regEmail.trim()}
-                  onClick={() => void handleSendOtpCode("register")}
-                  data-testid="reg-send-code"
-                  className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {regCodeSending
-                    ? t("发送中…", "Sending…")
-                    : regCodeCooldown > 0
-                      ? t(`${regCodeCooldown}s 后重发`, `Resend (${regCodeCooldown}s)`)
-                      : t("获取验证码", "Send Code")}
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <label htmlFor="rossy-reg-password" className="font-medium text-ink-2">
-                {t("设置密码", "Password")}
-              </label>
-              <span
-                className={`inline-flex items-center gap-1 text-caption transition-colors ${
-                  regPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
+          {sheetTabs.map((item, idx) => {
+            const active =
+              tab === item.id ||
+              (item.id === "join" && tab === "bootstrap" && !status?.publicSignupEnabled);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={item.testId}
+                onClick={() => switchTab(item.id)}
+                className={`relative flex h-[46px] items-center gap-2 px-5 text-body transition-colors ${
+                  idx === 0 ? "border-r border-rule" : ""
+                } ${
+                  active
+                    ? "bg-surface font-semibold text-ink"
+                    : "font-medium text-ink-2 hover:bg-hover/40 hover:text-ink"
                 }`}
               >
-                {regPassword.length >= 6 && <Check className="h-3 w-3" />}
-                <span>
-                  {regPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                {active && (
+                  <>
+                    <span
+                      aria-hidden
+                      className="absolute inset-y-0 left-0 w-0.5 bg-accent"
+                    />
+                    <span
+                      aria-hidden
+                      className="absolute inset-x-0 -bottom-px h-px bg-surface"
+                    />
+                  </>
+                )}
+                <span
+                  className={`font-mono text-caption ${
+                    active ? "text-accent" : "text-ink-3"
+                  }`}
+                >
+                  {item.num}
                 </span>
-              </span>
-            </div>
-            <div className="group relative flex items-center">
-              <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                id="rossy-reg-password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="new-password"
-                required
-                minLength={6}
-                value={regPassword}
-                onChange={(e) => setRegPassword(e.target.value)}
-                placeholder={t("输入至少 6 位密码", "At least 6 characters")}
-                data-testid="reg-password"
-                className={passwordInputCls}
-              />
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-                className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                <span className="truncate">{item.label}</span>
               </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy || !status}
-            data-testid="auth-register-submit"
-            className={primaryBtnCls}
-          >
-            {busy ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>{t("正在创建专属空间…", "Creating workspace…")}</span>
-              </>
-            ) : (
-              <>
-                <span>{t("免费创建独立空间", "Create Free Workspace")}</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-              </>
-            )}
-          </button>
-        </form>
+            );
+          })}
+        </div>
       )}
 
-      {/* TAB 3: Dedicated Join via Invite Code / Ticket Pass */}
-      {tab === "join" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!showJoinProfileStep) {
-              void verifyInviteCode(inviteRaw);
-              return;
-            }
-            void handleJoin();
-          }}
-          className="rossy-fade-up space-y-3.5 text-caption"
-        >
-          {/* Step 1: Verified Team Pass Card OR Invite Code Paste Box */}
-          {isInviteVerified && invitePreview ? (
-            <div
-              data-testid="invite-pass-card"
-              className="rounded-card border border-done/35 bg-done-soft/45 p-3.5"
+      {/* Sheet Body */}
+      <div className="px-7 pb-6 pt-6">
+        {tab === "reset" ? (
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={() => switchTab("login")}
+              className="-ml-1.5 mb-2.5 inline-flex items-center gap-1.5 rounded-btn px-1.5 py-1 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-done">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>{t("有效团队邀请通行证", "Valid team invite pass")}</span>
-                </span>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{t("返回登录工作台", "Back to Sign In")}</span>
+            </button>
+            <h2 className="text-title font-semibold tracking-tight text-ink">
+              {t("重置访问口令", "Reset password")}
+            </h2>
+            <p className="mt-1 text-caption text-ink-2">
+              {t(
+                "通过注册邮箱接收 6 位验证码，重置后原有登录会话将自动失效。",
+                "Verify your email with a 6-digit code. Existing sessions will be signed out.",
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="mb-5">
+            <h2 className="text-title font-semibold tracking-tight text-ink">
+              {mode === "modal"
+                ? t("添加或切换协作账号", "Add or switch account")
+                : tab === "join"
+                  ? t("加入团队协作空间", "Join a team workspace")
+                  : tab === "register"
+                    ? t("创建你的专属协作空间", "Create your workspace")
+                    : tab === "bootstrap"
+                      ? t("初始化私有工作空间", "Initialize private workspace")
+                      : t("进入你的协作台", "Enter your workspace")}
+            </h2>
+            <p className="mt-1 text-caption text-ink-2">
+              {mode === "modal"
+                ? t(
+                    "登录后保存在本机，可在左下角随时切换多个空间。",
+                    "Saved locally so you can switch workspaces anytime from the rail.",
+                  )
+                : tab === "join"
+                  ? t(
+                      "输入团队邀请码与你的常用邮箱，30 秒绑定个人 Agent。",
+                      "Paste a team invite code or link to join the shared workflow graph.",
+                    )
+                  : tab === "register"
+                    ? t(
+                        "邮箱即可开启独立画布，昵称与空间名可在登录后随时设置。",
+                        "Start an isolated canvas in seconds — customize workspace details later.",
+                      )
+                    : tab === "bootstrap"
+                      ? t(
+                          "你将成为该私有部署工作空间的管理员。",
+                          "You will become the administrator of this self-hosted workspace.",
+                        )
+                      : t(
+                          "连接本机或团队私有 Rossy 服务，保留你习惯的个人 AI。",
+                          "Connect to local or team Rossy server while keeping your personal AI.",
+                        )}
+            </p>
+          </div>
+        )}
+
+        {expiredProfile && (
+          <div
+            role="status"
+            data-testid="expired-session-notice"
+            className="rossy-fade-up mb-4 rounded-btn border border-wait/35 bg-wait-soft px-3 py-2.5 text-caption text-ink"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 leading-relaxed">
+                <span className="font-medium">{expiredProfile.displayName}</span>{" "}
+                {t(
+                  "的登录状态已失效，请重新登录或切换账号。",
+                  "'s session expired. Sign in again or switch accounts.",
+                )}
+              </div>
+              {onDismissExpiredProfile && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingInviteCode(true);
-                    setError(null);
-                  }}
-                  className="text-caption font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
+                  onClick={() => onDismissExpiredProfile(expiredProfile.id)}
+                  title={t("清除本地失效记录", "Dismiss expired account")}
+                  aria-label={t("清除本地失效记录", "Dismiss expired account")}
+                  className="shrink-0 rounded-tag p-0.5 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                 >
-                  {t("更换邀请码", "Change code")}
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              </div>
-              <div className="mt-2.5 rounded-btn border border-rule bg-surface px-3 py-2.5 shadow-card">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Building2 className="h-4 w-4 shrink-0 text-ink-2" />
-                    <span className="truncate text-section font-semibold text-ink">
-                      {invitePreview.workspaceName}
-                    </span>
-                  </div>
-                  <span className="shrink-0 rounded-tag bg-pill-doc px-2 py-0.5 font-medium text-pill-doc-ink">
-                    {invitePreview.role === "admin" ? t("管理员", "Admin") : t("团队成员", "Member")}
-                  </span>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2 text-caption text-ink-3">
-                  <span className="inline-flex items-center gap-1">
-                    <FolderKanban className="h-3.5 w-3.5" />
-                    {invitePreview.projectCount && invitePreview.projectCount > 0
-                      ? t(
-                          `自动加入 ${invitePreview.projectCount} 个协作项目`,
-                          `Auto-joins ${invitePreview.projectCount} project(s)`,
-                        )
-                      : t("加入后可访问授权项目", "Access granted projects upon joining")}
-                  </span>
-                  <span className="font-mono text-ink-2">{invitePreview.code}</span>
-                </div>
-              </div>
+              )}
             </div>
-          ) : (
-            <div>
-              <label htmlFor="rossy-invite-input" className="mb-1.5 block font-medium text-ink-2">
-                {t("邀请码或邀请链接", "Invite Code or Link")}
-              </label>
+            {otherValidProfiles && otherValidProfiles.length > 0 && onSwitchValidProfile && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-wait/25 pt-2">
+                <span className="text-ink-2">{t("切换已登录账号：", "Switch account:")}</span>
+                {otherValidProfiles.map((prof) => (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    onClick={() => onSwitchValidProfile(prof)}
+                    className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink transition-colors hover:bg-hover"
+                  >
+                    {prof.displayName} · {prof.workspaceName}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            data-testid="auth-notice"
+            className="rossy-fade-up mb-4 flex items-start gap-2 rounded-btn border border-done/35 bg-done-soft px-3 py-2.5 text-caption text-done"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="leading-relaxed">{notice}</span>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="rossy-fade-up mb-4 flex items-start gap-2 rounded-btn border border-collide/35 bg-collide-soft px-3 py-2.5 text-caption text-collide"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="leading-relaxed">{error}</span>
+          </div>
+        )}
+
+        {/* TAB 1: Login */}
+        {tab === "login" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleLogin();
+            }}
+            className="rossy-fade-up space-y-3.5 text-caption"
+          >
+            {renderServerField()}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="rossy-login-email" className="font-medium text-ink">
+                  {t("成员邮箱", "Member Email")}
+                </label>
+                <span className="font-mono text-caption text-ink-3">MEMBER ID</span>
+              </div>
               <div className="group relative flex items-center">
-                <Ticket className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
                 <input
-                  id="rossy-invite-input"
+                  id="rossy-login-email"
+                  type="email"
+                  autoComplete="email"
                   required
                   autoFocus={mode === "fullscreen"}
-                  value={inviteRaw}
-                  onChange={(e) => handleInviteChange(e.target.value)}
-                  placeholder={t("粘贴 INV-XXXX 或邀请链接", "Paste INV-XXXX or invite link")}
-                  data-testid="invite-code-input"
-                  className={`${fieldInputCls} pr-10 font-mono`}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@yourteam.com"
+                  className={hairlineIconInputCls}
                 />
-                {inviteChecking ? (
-                  <Loader2 className="absolute right-3 h-4 w-4 animate-spin text-ink-3" />
-                ) : (
-                  inviteRaw && (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={t("清空邀请码", "Clear invite code")}
-                      onClick={() => {
-                        setInviteRaw("");
-                        setInvitePreview(null);
-                        setInviteServerPrompt(null);
-                        setError(null);
-                      }}
-                      className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )
-                )}
               </div>
-
-              {invitePreview && !invitePreview.valid && (
-                <div className="mt-2 flex items-center gap-1.5 text-caption text-collide">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {trError(invitePreview.reason || "") ||
-                      t("该邀请码无效，请核对后重试", "Invalid invite code. Please check and retry.")}
-                  </span>
-                </div>
-              )}
-
-              {inviteServerPrompt && (
-                <div className="mt-2.5 rounded-btn border border-wait/40 bg-wait-soft/45 px-3 py-2.5 text-caption text-ink">
-                  <div className="leading-relaxed">
-                    <span className="font-medium text-wait">
-                      {t("这个邀请链接指向另一台服务器 ", "This invite link points to another server ")}
-                    </span>
-                    <span className="break-all font-mono">{inviteServerPrompt}</span>
-                    {t("，当前是 ", " (current: ")}
-                    <span className="break-all font-mono">{serverUrl}</span>
-                    {t(
-                      "。切换后你的邮箱和密码会发到那台服务器，请确认它可信。",
-                      "). Confirm you trust that server before switching.",
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleConfirmInviteServer}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
-                  >
-                    {t("切换到这台服务器并核验", "Switch server & verify")}
-                  </button>
-                </div>
-              )}
-
-              {!showJoinProfileStep && (
-                <button
-                  type="submit"
-                  disabled={inviteChecking || !inviteRaw.trim() || !status || Boolean(inviteServerPrompt)}
-                  className={`${primaryBtnCls} mt-3.5`}
-                >
-                  {inviteChecking ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>{t("正在核验邀请码…", "Verifying invite…")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>{t("核验邀请码并继续", "Verify Invite & Continue")}</span>
-                      <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-                    </>
-                  )}
-                </button>
-              )}
             </div>
-          )}
 
-          {/* Step 2: Member Profile Form (revealed cleanly after ticket verification or on legacy servers) */}
-          {showJoinProfileStep && (
-            <div className="rossy-fade-up space-y-3.5">
-              {renderGithubOAuthBlock(
-                "使用 GitHub 一键加入团队",
-                "Join workspace with GitHub",
-                parseInviteInput(inviteRaw).inviteCode || undefined,
-              )}
-
-              <div>
-                <label htmlFor="rossy-join-name" className="mb-1.5 block font-medium text-ink-2">
-                  {t("你的名字", "Your Name")}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="rossy-login-password" className="font-medium text-ink">
+                  {t("访问口令", "Password")}
                 </label>
-                <div className="group relative flex items-center">
-                  <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-join-name"
-                    required
-                    autoFocus
-                    value={joinName}
-                    onChange={(e) => setJoinName(e.target.value)}
-                    placeholder={t("例如：苏晴", "e.g., Alex Chen")}
-                    className={fieldInputCls}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="rossy-join-email" className="mb-1.5 block font-medium text-ink-2">
-                  {t("工作邮箱", "Work Email")}
-                </label>
-                <div className="group relative flex items-center">
-                  <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-join-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={joinEmail}
-                    onChange={(e) => setJoinEmail(e.target.value)}
-                    placeholder="you@yourteam.com"
-                    className={fieldInputCls}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label htmlFor="rossy-join-password" className="font-medium text-ink-2">
-                    {t("设置登录密码", "Set Password")}
-                  </label>
-                  <span
-                    className={`inline-flex items-center gap-1 text-caption transition-colors ${
-                      joinPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
-                    }`}
-                  >
-                    {joinPassword.length >= 6 && <Check className="h-3 w-3" />}
-                    <span>
-                      {joinPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
-                    </span>
-                  </span>
-                </div>
-                <div className="group relative flex items-center">
-                  <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-join-password"
-                    type={showPassword ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    value={joinPassword}
-                    onChange={(e) => setJoinPassword(e.target.value)}
-                    placeholder={t("输入至少 6 位密码", "At least 6 characters")}
-                    className={passwordInputCls}
-                  />
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    tabIndex={-1}
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-                    className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                    data-testid="auth-forgot-password"
+                    onClick={() => {
+                      setResetEmail(email.trim());
+                      switchTab("reset");
+                    }}
+                    className="text-caption text-ink-2 transition-colors hover:text-ink"
                   >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    {t("忘记密码？", "Forgot?")}
                   </button>
                 </div>
               </div>
-
-              {/* Quick Clickable Role/Specialty Tags (Collapsible) */}
-              <div className="rounded-btn border border-rule bg-paper/70">
+              <div className="group relative flex items-center">
+                <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  id="rossy-login-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={t("输入登录密码", "Enter your password")}
+                  className={hairlinePwdInputCls}
+                />
                 <button
                   type="button"
-                  onClick={() => setShowJoinOptional((v) => !v)}
-                  aria-expanded={showJoinOptional}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-sunken/70"
+                  tabIndex={-1}
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                  className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                 >
-                  <span className="truncate text-caption text-ink-2">
-                    <span className="font-medium text-ink">{t("负责方向（可选）", "Role / Focus (optional)")}</span>
-                    {joinTags.length > 0 && (
-                      <span className="ml-1.5 text-ink-3">
-                        {t("已选 ", "Selected: ")}
-                        {joinTags.join(t("、", ", "))}
-                      </span>
-                    )}
-                  </span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${
-                      showJoinOptional ? "rotate-180" : ""
-                    }`}
-                  />
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
-                {showJoinOptional && (
-                  <div className="space-y-2.5 border-t border-rule px-3 py-2.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      {SPECIALTY_PRESETS.map((preset) => {
-                        const tag = t(preset.zh, preset.en);
-                        const selected = joinTags.includes(tag);
-                        return (
-                          <button
-                            key={preset.en}
-                            type="button"
-                            onClick={() => toggleJoinTag(tag)}
-                            className={`rounded-tag border px-2.5 py-1 text-caption font-medium transition-colors ${
-                              selected
-                                ? "border-ink bg-ink text-ink-fg"
-                                : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink"
-                            }`}
-                          >
-                            {tag}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <input
-                      value={joinKeywords}
-                      onChange={(e) => setJoinKeywords(e.target.value)}
-                      placeholder={t("也可补充自定义关键词，空格分隔", "Optional custom keywords, space-separated")}
-                      className={plainInputCls}
-                    />
-                  </div>
-                )}
               </div>
-
-              <button type="submit" disabled={busy || !status} className={primaryBtnCls}>
-                {busy ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>{t("正在加入团队…", "Joining team…")}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>
-                      {invitePreview?.workspaceName
-                        ? t(`加入 ${invitePreview.workspaceName}`, `Join ${invitePreview.workspaceName}`)
-                        : t("加入工作空间", "Join Workspace")}
-                    </span>
-                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-                  </>
-                )}
-              </button>
             </div>
-          )}
-        </form>
-      )}
 
-      {/* TAB 4: Bootstrap a Brand-New Private Workspace */}
-      {tab === "bootstrap" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleBootstrap();
-          }}
-          className="rossy-fade-up space-y-3.5 text-caption"
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block font-medium text-ink-2">工作空间名称</label>
-              <input
-                required
-                value={wsName}
-                onChange={(e) => setWsName(e.target.value)}
-                className={plainInputCls}
-              />
+            <div className="pt-1">
+              {renderPrimaryCta(
+                t("进入工作台", "Enter Workspace"),
+                t("正在进入工作台…", "Signing in…"),
+                busy || !status,
+              )}
             </div>
-            <div>
-              <label className="mb-1.5 block font-medium text-ink-2">第一个项目</label>
-              <input
-                required
-                value={wsProject}
-                onChange={(e) => setWsProject(e.target.value)}
-                className={plainInputCls}
-              />
-            </div>
-          </div>
 
-          <div>
-            <label className="mb-1.5 block font-medium text-ink-2">你的名字</label>
-            <div className="group relative flex items-center">
-              <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                required
-                value={bootName}
-                onChange={(e) => setBootName(e.target.value)}
-                placeholder="例如：林晨"
-                className={fieldInputCls}
-              />
-            </div>
-          </div>
+            {renderGithubSsoSection("GitHub 账号登录", "Continue with GitHub")}
 
-          <div>
-            <label className="mb-1.5 block font-medium text-ink-2">管理员邮箱</label>
-            <div className="group relative flex items-center">
-              <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                type="email"
-                required
-                value={bootEmail}
-                onChange={(e) => setBootEmail(e.target.value)}
-                placeholder="admin@yourteam.com"
-                className={fieldInputCls}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block font-medium text-ink-2">设置密码</label>
-            <div className="group relative flex items-center">
-              <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                type={showPassword ? "text" : "password"}
-                required
-                minLength={6}
-                value={bootPassword}
-                onChange={(e) => setBootPassword(e.target.value)}
-                placeholder="输入至少 6 位密码"
-                className={passwordInputCls}
-              />
+            {/* Cloud signup mode: keep dedicated Join via Invite accessible right below login */}
+            {status?.publicSignupEnabled && (
               <button
                 type="button"
-                tabIndex={-1}
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                data-testid="auth-tab-join"
+                onClick={() => switchTab("join")}
+                className="flex w-full items-center justify-between gap-2 rounded-btn border border-dashed border-rule-strong bg-paper/60 px-3 py-2 text-left text-caption text-ink-2 transition-colors hover:border-ink/50 hover:text-ink"
               >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                <span className="inline-flex items-center gap-2">
+                  <Ticket className="h-3.5 w-3.5 text-accent" />
+                  <span>{t("收到队友邀请码？凭邀请码加入团队空间", "Have an invite code? Join a team workspace")}</span>
+                </span>
+                <span className="font-mono text-ink-3">→</span>
               </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block font-medium text-ink-2">
-              初始化令牌{status?.requiresBootstrapToken ? "（必填）" : "（可选）"}
-            </label>
-            <div className="group relative flex items-center">
-              <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-              <input
-                required={Boolean(status?.requiresBootstrapToken)}
-                value={bootToken}
-                onChange={(e) => setBootToken(e.target.value)}
-                placeholder="ROSSY_BOOTSTRAP_TOKEN"
-                className={`${fieldInputCls} font-mono`}
-              />
-            </div>
-          </div>
-
-          <button type="submit" disabled={busy} className={primaryBtnCls}>
-            {busy ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>正在创建…</span>
-              </>
-            ) : (
-              <>
-                <span>创建工作空间</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-              </>
             )}
-          </button>
-        </form>
-      )}
 
-      {/* TAB 5: Forgot / Reset Password via Email OTP */}
-      {tab === "reset" && (
-        <div className="rossy-fade-up space-y-4 text-caption">
-          {!status?.passwordResetEnabled ? (
-            <div className="rounded-card border border-rule bg-paper/75 p-4 text-body leading-relaxed text-ink-2">
-              <p className="font-medium text-ink">
-                {t("当前服务器暂未开启邮箱自助找回密码", "Self-service password reset is not enabled")}
-              </p>
-              <p className="mt-1.5 text-caption text-ink-3">
-                {t(
-                  "私有部署请联系工作空间管理员协助重置；如需启用自助找回，部署者在环境变量配置 ROSSY_RESEND_API_KEY 后即可自动生效。",
-                  "Contact your workspace admin for a reset, or configure ROSSY_RESEND_API_KEY on your server to enable email resets.",
-                )}
-              </p>
-            </div>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleResetPassword();
-              }}
-              className="space-y-3.5"
-            >
-              <div>
-                <label htmlFor="rossy-reset-email" className="mb-1.5 block font-medium text-ink-2">
-                  {t("注册邮箱", "Registered Email")}
-                </label>
-                <div className="group relative flex items-center">
-                  <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-reset-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    autoFocus={mode === "fullscreen"}
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    placeholder="name@yourteam.com"
-                    data-testid="reset-email"
-                    className={fieldInputCls}
-                  />
+            {/* Demo Mode: 1-Click Real-Session Login Shortcuts */}
+            {status?.authMode === "demo" &&
+              status.demoAccounts &&
+              status.demoAccounts.length > 0 && (
+                <div className="border-t border-rule pt-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-caption font-medium text-ink-2">
+                      {t("体验账号 · 一键进入", "Demo accounts · 1-click sign in")}
+                    </span>
+                    <span className="font-mono text-caption text-ink-3">
+                      {status.demoAccounts[0]?.defaultPassword}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {status.demoAccounts.map((acc) => (
+                      <button
+                        key={acc.memberId}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleLogin(acc.email, acc.defaultPassword)}
+                        className="flex items-center justify-between gap-1.5 rounded-btn border border-rule bg-elevated px-2.5 py-1.5 text-left transition-colors hover:border-rule-strong hover:bg-sunken/50 disabled:opacity-50"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-caption font-semibold text-ink">
+                            {acc.displayName}
+                          </div>
+                          <div className="truncate font-mono text-caption text-ink-3">
+                            {acc.email}
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-caption text-ink-3">
+                          {acc.workspaceRole === "admin" ? t("管", "Adm") : t("员", "Mem")}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-
-              {status.turnstileSiteKey && (
-                <TurnstileWidget
-                  siteKey={status.turnstileSiteKey}
-                  theme={resolvedTheme}
-                  serverUrl={serverUrl}
-                  resetNonce={turnstileResetNonce}
-                  onToken={setTurnstileToken}
-                />
               )}
+          </form>
+        )}
 
-              <div>
-                <label htmlFor="rossy-reset-code" className="mb-1.5 block font-medium text-ink-2">
-                  {t("邮箱验证码", "Verification Code")}
+        {/* TAB 2: Public Self-Registration */}
+        {tab === "register" && status?.publicSignupEnabled && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRegister();
+            }}
+            className="rossy-fade-up space-y-3 text-caption"
+          >
+            {/* Invisible honeypot trap against automated form-filling bots */}
+            <input
+              type="text"
+              name="company_website"
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+              className="sr-only"
+            />
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="rossy-reg-email" className="font-medium text-ink">
+                  {t("工作邮箱", "Work Email")}
+                </label>
+                <span className="font-mono text-caption text-ink-3">NEW WORKSPACE</span>
+              </div>
+              <div className="group relative flex items-center">
+                <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  id="rossy-reg-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  autoFocus={mode === "fullscreen"}
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  placeholder="you@yourteam.com"
+                  data-testid="reg-email"
+                  className={hairlineIconInputCls}
+                />
+              </div>
+            </div>
+
+            {status.turnstileSiteKey && (
+              <TurnstileWidget
+                siteKey={status.turnstileSiteKey}
+                theme={resolvedTheme}
+                serverUrl={serverUrl}
+                resetNonce={turnstileResetNonce}
+                onToken={setTurnstileToken}
+              />
+            )}
+
+            {status.emailVerificationRequired && (
+              <div className="space-y-1.5">
+                <label htmlFor="rossy-reg-code" className="block font-medium text-ink">
+                  {t("邮箱验证码", "Email Verification Code")}
                 </label>
                 <div className="flex items-center gap-2">
                   <div className="group relative flex flex-1 items-center">
-                    <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <KeyRound className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
                     <input
-                      id="rossy-reset-code"
+                      id="rossy-reg-code"
                       type="text"
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       maxLength={6}
                       required
-                      value={resetCode}
-                      onChange={(e) =>
-                        setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                      }
-                      placeholder={t("输入 6 位数字验证码", "6-digit code")}
-                      data-testid="reset-code"
-                      className={`${fieldInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
+                      value={regCode}
+                      onChange={(e) => setRegCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder={t("6 位数字验证码", "6-digit code")}
+                      data-testid="reg-verification-code"
+                      className={`${hairlineIconInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
                     />
                   </div>
                   <button
                     type="button"
-                    disabled={resetCodeSending || resetCodeCooldown > 0 || !resetEmail.trim()}
-                    onClick={() => void handleSendOtpCode("reset_password")}
-                    data-testid="reset-send-code"
-                    className="h-[42px] shrink-0 rounded-btn border border-rule-strong bg-surface px-3.5 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={regCodeSending || regCodeCooldown > 0 || !regEmail.trim()}
+                    onClick={() => void handleSendOtpCode("register")}
+                    data-testid="reg-send-code"
+                    className="h-[40px] shrink-0 rounded-btn border border-rule-strong bg-elevated px-3 text-caption font-medium text-ink transition-colors hover:bg-sunken/60 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {resetCodeSending
+                    {regCodeSending
                       ? t("发送中…", "Sending…")
-                      : resetCodeCooldown > 0
-                        ? t(`${resetCodeCooldown}s 后重发`, `Resend (${resetCodeCooldown}s)`)
+                      : regCodeCooldown > 0
+                        ? t(`${regCodeCooldown}s 后重发`, `Resend (${regCodeCooldown}s)`)
                         : t("获取验证码", "Send Code")}
                   </button>
                 </div>
               </div>
+            )}
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label htmlFor="rossy-reset-password" className="font-medium text-ink-2">
-                    {t("设置新密码", "New Password")}
-                  </label>
-                  <span
-                    className={`inline-flex items-center gap-1 text-caption transition-colors ${
-                      resetNewPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
-                    }`}
-                  >
-                    {resetNewPassword.length >= 6 && <Check className="h-3 w-3" />}
-                    <span>
-                      {resetNewPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
-                    </span>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="rossy-reg-password" className="font-medium text-ink">
+                  {t("设置访问口令", "Password")}
+                </label>
+                <span
+                  className={`inline-flex items-center gap-1 text-caption transition-colors ${
+                    regPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
+                  }`}
+                >
+                  {regPassword.length >= 6 && <Check className="h-3 w-3" />}
+                  <span>
+                    {regPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
                   </span>
-                </div>
-                <div className="group relative flex items-center">
-                  <Lock className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-3 transition-colors group-focus-within:text-ink" />
-                  <input
-                    id="rossy-reset-password"
-                    type={showPassword ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    value={resetNewPassword}
-                    onChange={(e) => setResetNewPassword(e.target.value)}
-                    placeholder={t("输入至少 6 位新密码", "At least 6 characters")}
-                    data-testid="reset-new-password"
-                    className={passwordInputCls}
-                  />
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-                    className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                data-testid="reset-submit"
-                className={primaryBtnCls}
-              >
-                {busy ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>{t("正在重置密码…", "Resetting password…")}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>{t("确认重置密码", "Reset Password")}</span>
-                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-                  </>
-                )}
-              </button>
-            </form>
-          )}
-        </div>
-      )}
-
-      {/* Option A: Subtle Dashed Invite Ticket Banner below Login / Register */}
-      {tab !== "join" && tab !== "reset" && (
-        <button
-          type="button"
-          data-testid="auth-tab-join"
-          onClick={() => switchTab("join")}
-          className="group mt-4 flex w-full items-center gap-3 rounded-card border border-dashed border-rule-strong bg-paper/60 px-3.5 py-2.5 text-left transition-all hover:border-ink/45 hover:bg-paper"
-        >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-btn bg-pill-doc text-pill-doc-ink transition-colors group-hover:bg-accent-soft group-hover:text-accent">
-            <Ticket className="h-4 w-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-body font-medium text-ink">{t("收到队友邀请码？", "Have a team invite code?")}</div>
-            <div className="truncate text-caption text-ink-3">
-              {t("凭邀请码或邀请链接直接加入已有团队空间", "Join an existing workspace with a code or link")}
-            </div>
-          </div>
-          <ArrowRight className="h-4 w-4 shrink-0 text-ink-3 transition-all group-hover:translate-x-0.5 group-hover:text-ink" />
-        </button>
-      )}
-
-      {/* Quiet Collapsible Self-Hosted Server Switcher (hidden by default!) */}
-      <div className="mt-5 border-t border-rule pt-3.5 text-caption">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-ink-3">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                checking ? "bg-ink-3" : status ? "bg-done" : "bg-collide"
-              }`}
-            />
-            {checking
-              ? t("正在连接…", "Connecting…")
-              : status
-                ? status.workspace?.name
-                  ? t(`已连接 · ${status.workspace.name}`, `Connected · ${status.workspace.name}`)
-                  : isLocalServerUrl(serverUrl)
-                    ? t("已连接本机服务", "Connected to local server")
-                    : t("已连接云端", "Cloud connected")
-                : t("连接异常", "Disconnected")}
-          </span>
-          <button
-            type="button"
-            data-testid="toggle-server-config-btn"
-            onClick={() => setShowServerEditor((v) => !v)}
-            className="inline-flex items-center gap-1 text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
-          >
-            <Server className="h-3 w-3" />
-            {showServerEditor
-              ? t("收起服务器设置", "Hide server settings")
-              : t("使用自托管服务器？切换地址", "Self-hosting? Switch server")}
-          </button>
-        </div>
-
-        {(showServerEditor || Boolean(serverError)) && (
-          <div className="mt-3 space-y-2 rounded-btn border border-rule bg-paper p-3">
-            <div className="flex items-center justify-between gap-2 text-caption text-ink-2">
-              <label htmlFor="rossy-server-url" className="font-medium">
-                {t("服务器地址", "Server URL")}
-              </label>
-              {status && (
-                <span className="text-ink-3">
-                  {status.authMode === "strict" ? t("团队模式", "Team mode") : t("本地体验环境", "Local demo")}
-                  {status.publicSignupEnabled ? t(" · 开放注册", " · Open signup") : ""}
                 </span>
+              </div>
+              <div className="group relative flex items-center">
+                <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  id="rossy-reg-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={6}
+                  value={regPassword}
+                  onChange={(e) => setRegPassword(e.target.value)}
+                  placeholder={t("输入至少 6 位密码", "At least 6 characters")}
+                  data-testid="reg-password"
+                  className={hairlinePwdInputCls}
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                  className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-1">
+              {renderPrimaryCta(
+                t("免费创建独立空间", "Create Free Workspace"),
+                t("正在创建专属空间…", "Creating workspace…"),
+                busy || !status,
+                "auth-register-submit",
               )}
             </div>
-            <div className="flex gap-1.5">
-              <input
-                id="rossy-server-url"
-                value={serverUrl}
-                onChange={(e) => {
-                  setServerUrl(e.target.value);
-                  setStatus(null);
-                  setServerError(null);
-                  setInvitePreview(null);
-                }}
-                placeholder="https://rossy.yourteam.com"
-                className="min-w-0 flex-1 rounded-tag border border-rule bg-surface px-2.5 py-1.5 font-mono text-caption text-ink outline-none focus:border-ink"
-              />
-              <button
-                type="button"
-                onClick={() => void probeServer(serverUrl)}
-                className="shrink-0 rounded-btn border border-rule bg-surface px-3 py-1 text-caption font-medium text-ink hover:bg-hover"
-              >
-                {t("连接", "Connect")}
-              </button>
-            </div>
 
-            {serverError && (
-              <div className="text-caption text-collide">
-                <div>{serverError}</div>
-                {isTauriRuntime() && isLocalServerUrl(serverUrl) && (
+            {renderGithubSsoSection("使用 GitHub 一键注册", "Sign up with GitHub")}
+
+            <button
+              type="button"
+              data-testid="auth-tab-join"
+              onClick={() => switchTab("join")}
+              className="flex w-full items-center justify-between gap-2 rounded-btn border border-dashed border-rule-strong bg-paper/60 px-3 py-2 text-left text-caption text-ink-2 transition-colors hover:border-ink/50 hover:text-ink"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Ticket className="h-3.5 w-3.5 text-accent" />
+                <span>{t("已有团队邀请码？直接加入团队空间", "Have an invite code? Join existing team")}</span>
+              </span>
+              <span className="font-mono text-ink-3">→</span>
+            </button>
+          </form>
+        )}
+
+        {/* TAB 3: Dedicated Join via Invite Code / Ticket Pass */}
+        {tab === "join" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!showJoinProfileStep) {
+                void verifyInviteCode(inviteRaw);
+                return;
+              }
+              void handleJoin();
+            }}
+            className="rossy-fade-up space-y-3.5 text-caption"
+          >
+            {renderServerField()}
+
+            {isInviteVerified && invitePreview ? (
+              <div
+                data-testid="invite-pass-card"
+                className="rounded-card border border-done/40 bg-done-soft/50 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-done">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("有效团队邀请通行证", "Valid team invite pass")}</span>
+                  </span>
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void handleStartLocalServer()}
-                    className="mt-2 rounded-btn bg-ink px-3 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                    onClick={() => {
+                      setEditingInviteCode(true);
+                      setError(null);
+                    }}
+                    className="text-caption font-medium text-ink-2 underline decoration-rule-strong decoration-dashed underline-offset-4 transition-colors hover:text-ink"
                   >
-                    {t("启动本机服务器", "Start local server")}
+                    {t("更换邀请码", "Change")}
                   </button>
+                </div>
+                <div className="mt-2 rounded-btn border border-rule bg-surface px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Building2 className="h-3.5 w-3.5 shrink-0 text-ink-2" />
+                      <span className="truncate text-body font-semibold text-ink">
+                        {invitePreview.workspaceName}
+                      </span>
+                    </div>
+                    <span className="shrink-0 rounded-tag bg-pill-doc px-2 py-0.5 font-medium text-pill-doc-ink">
+                      {invitePreview.role === "admin" ? t("管理员", "Admin") : t("团队成员", "Member")}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-1.5 text-caption text-ink-3">
+                    <span className="inline-flex items-center gap-1">
+                      <FolderKanban className="h-3 w-3" />
+                      {invitePreview.projectCount && invitePreview.projectCount > 0
+                        ? t(
+                            `自动加入 ${invitePreview.projectCount} 个项目`,
+                            `Auto-joins ${invitePreview.projectCount} project(s)`,
+                          )
+                        : t("加入后访问授权项目", "Access granted projects")}
+                    </span>
+                    <span className="font-mono text-ink-2">{invitePreview.code}</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="rossy-invite-input" className="font-medium text-ink">
+                    {t("团队邀请码或链接", "Team Invite Code or Link")}
+                  </label>
+                  <span className="font-mono text-caption text-ink-3">INVITE CODE</span>
+                </div>
+                <div className="group relative flex items-center">
+                  <Ticket className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                  <input
+                    id="rossy-invite-input"
+                    required
+                    autoFocus={mode === "fullscreen"}
+                    value={inviteRaw}
+                    onChange={(e) => handleInviteChange(e.target.value)}
+                    placeholder={t("粘贴 INV-XXXX 或 rossy://join 链接", "Paste INV-XXXX or invite link")}
+                    data-testid="invite-code-input"
+                    className={`${hairlineIconInputCls} pr-9 font-mono`}
+                  />
+                  {inviteChecking ? (
+                    <Loader2 className="absolute right-2.5 h-4 w-4 animate-spin text-ink-3" />
+                  ) : (
+                    inviteRaw && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={t("清空邀请码", "Clear invite code")}
+                        onClick={() => {
+                          setInviteRaw("");
+                          setInvitePreview(null);
+                          setInviteServerPrompt(null);
+                          setError(null);
+                        }}
+                        className="absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {invitePreview && !invitePreview.valid && (
+                  <div className="flex items-center gap-1.5 text-caption text-collide">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {trError(invitePreview.reason || "") ||
+                        t("该邀请码无效，请核对后重试", "Invalid invite code. Check and retry.")}
+                    </span>
+                  </div>
+                )}
+
+                {inviteServerPrompt && (
+                  <div className="rounded-btn border border-wait/40 bg-wait-soft/60 px-3 py-2 text-caption text-ink">
+                    <div className="leading-relaxed">
+                      <span className="font-medium text-wait">
+                        {t("邀请链接指向另一台服务器 ", "Invite points to another server ")}
+                      </span>
+                      <span className="break-all font-mono">{inviteServerPrompt}</span>
+                      {t("，请确认可信后切换。", ". Confirm trust before switching.")}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleConfirmInviteServer}
+                      className="mt-2 rounded-btn bg-ink px-2.5 py-1 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                    >
+                      {t("切换到这台服务器并核验", "Switch server & verify")}
+                    </button>
+                  </div>
+                )}
+
+                {!showJoinProfileStep && (
+                  <div className="pt-1">
+                    {renderPrimaryCta(
+                      t("核验邀请码并继续", "Verify Invite & Continue"),
+                      t("正在核验邀请码…", "Verifying invite…"),
+                      inviteChecking || !inviteRaw.trim() || !status || Boolean(inviteServerPrompt),
+                    )}
+                  </div>
                 )}
               </div>
+            )}
+
+            {showJoinProfileStep && (
+              <div className="rossy-fade-up space-y-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="rossy-join-name" className="block font-medium text-ink">
+                    {t("你的名字", "Your Name")}
+                  </label>
+                  <div className="group relative flex items-center">
+                    <User className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-join-name"
+                      required
+                      autoFocus
+                      value={joinName}
+                      onChange={(e) => setJoinName(e.target.value)}
+                      placeholder={t("例如：苏晴", "e.g., Alex Chen")}
+                      className={hairlineIconInputCls}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="rossy-join-email" className="block font-medium text-ink">
+                    {t("工作邮箱", "Work Email")}
+                  </label>
+                  <div className="group relative flex items-center">
+                    <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-join-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={joinEmail}
+                      onChange={(e) => setJoinEmail(e.target.value)}
+                      placeholder="you@yourteam.com"
+                      className={hairlineIconInputCls}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="rossy-join-password" className="font-medium text-ink">
+                      {t("设置登录密码", "Set Password")}
+                    </label>
+                    <span
+                      className={`inline-flex items-center gap-1 text-caption transition-colors ${
+                        joinPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
+                      }`}
+                    >
+                      {joinPassword.length >= 6 && <Check className="h-3 w-3" />}
+                      <span>
+                        {joinPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="group relative flex items-center">
+                    <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-join-password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={joinPassword}
+                      onChange={(e) => setJoinPassword(e.target.value)}
+                      placeholder={t("输入至少 6 位密码", "At least 6 characters")}
+                      className={hairlinePwdInputCls}
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                      className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Clickable Role/Specialty Tags (Collapsible) */}
+                <div className="rounded-btn border border-rule bg-paper/60">
+                  <button
+                    type="button"
+                    onClick={() => setShowJoinOptional((v) => !v)}
+                    aria-expanded={showJoinOptional}
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-sunken/60"
+                  >
+                    <span className="truncate text-caption text-ink-2">
+                      <span className="font-medium text-ink">{t("负责方向（可选）", "Role / Focus (optional)")}</span>
+                      {joinTags.length > 0 && (
+                        <span className="ml-1.5 text-ink-3">
+                          {joinTags.join(t("、", ", "))}
+                        </span>
+                      )}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${
+                        showJoinOptional ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                  {showJoinOptional && (
+                    <div className="space-y-2 border-t border-rule px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {SPECIALTY_PRESETS.map((preset) => {
+                          const tag = t(preset.zh, preset.en);
+                          const selected = joinTags.includes(tag);
+                          return (
+                            <button
+                              key={preset.en}
+                              type="button"
+                              onClick={() => toggleJoinTag(tag)}
+                              className={`rounded-tag border px-2 py-0.5 text-caption font-medium transition-colors ${
+                                selected
+                                  ? "border-ink bg-ink text-ink-fg"
+                                  : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink"
+                              }`}
+                            >
+                              {tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        value={joinKeywords}
+                        onChange={(e) => setJoinKeywords(e.target.value)}
+                        placeholder={t("补充自定义关键词，空格分隔", "Custom keywords, space-separated")}
+                        className={hairlineInputCls}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  {renderPrimaryCta(
+                    invitePreview?.workspaceName
+                      ? t(`加入 ${invitePreview.workspaceName}`, `Join ${invitePreview.workspaceName}`)
+                      : t("加入空间并配置 AI", "Join Workspace & Connect AI"),
+                    t("正在加入团队…", "Joining team…"),
+                    busy || !status,
+                  )}
+                </div>
+
+                {renderGithubSsoSection(
+                  "使用 GitHub 一键加入团队",
+                  "Join workspace with GitHub",
+                  parseInviteInput(inviteRaw).inviteCode || undefined,
+                )}
+              </div>
+            )}
+          </form>
+        )}
+
+        {/* TAB 4: Bootstrap a Brand-New Private Workspace */}
+        {tab === "bootstrap" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleBootstrap();
+            }}
+            className="rossy-fade-up space-y-3 text-caption"
+          >
+            {renderServerField()}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="block font-medium text-ink">{t("工作空间名称", "Workspace")}</label>
+                <input
+                  required
+                  value={wsName}
+                  onChange={(e) => setWsName(e.target.value)}
+                  className={hairlineInputCls}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-ink">{t("第一个项目", "First Project")}</label>
+                <input
+                  required
+                  value={wsProject}
+                  onChange={(e) => setWsProject(e.target.value)}
+                  className={hairlineInputCls}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-medium text-ink">{t("你的名字", "Your Name")}</label>
+              <div className="group relative flex items-center">
+                <User className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  required
+                  value={bootName}
+                  onChange={(e) => setBootName(e.target.value)}
+                  placeholder={t("例如：林晨", "e.g., Alex Chen")}
+                  className={hairlineIconInputCls}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-medium text-ink">{t("管理员邮箱", "Admin Email")}</label>
+              <div className="group relative flex items-center">
+                <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  type="email"
+                  required
+                  value={bootEmail}
+                  onChange={(e) => setBootEmail(e.target.value)}
+                  placeholder="admin@yourteam.com"
+                  className={hairlineIconInputCls}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-medium text-ink">{t("设置密码", "Password")}</label>
+              <div className="group relative flex items-center">
+                <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={bootPassword}
+                  onChange={(e) => setBootPassword(e.target.value)}
+                  placeholder={t("输入至少 6 位密码", "At least 6 characters")}
+                  className={hairlinePwdInputCls}
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                  className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block font-medium text-ink">
+                {t("初始化令牌", "Bootstrap Token")}
+                {status?.requiresBootstrapToken ? t("（必填）", " (required)") : t("（可选）", " (optional)")}
+              </label>
+              <div className="group relative flex items-center">
+                <KeyRound className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                <input
+                  required={Boolean(status?.requiresBootstrapToken)}
+                  value={bootToken}
+                  onChange={(e) => setBootToken(e.target.value)}
+                  placeholder="ROSSY_BOOTSTRAP_TOKEN"
+                  className={`${hairlineIconInputCls} font-mono`}
+                />
+              </div>
+            </div>
+
+            <div className="pt-1">
+              {renderPrimaryCta(
+                t("创建工作空间", "Initialize Workspace"),
+                t("正在创建…", "Creating…"),
+                busy,
+              )}
+            </div>
+          </form>
+        )}
+
+        {/* TAB 5: Forgot / Reset Password via Email OTP */}
+        {tab === "reset" && (
+          <div className="rossy-fade-up space-y-3.5 text-caption">
+            {!status?.passwordResetEnabled ? (
+              <div className="rounded-btn border border-rule bg-paper p-3.5 text-body leading-relaxed text-ink-2">
+                <p className="font-medium text-ink">
+                  {t("当前服务器暂未开启邮箱自助找回密码", "Self-service password reset is not enabled")}
+                </p>
+                <p className="mt-1 text-caption text-ink-3">
+                  {t(
+                    "私有部署请联系工作空间管理员协助重置；如需启用自助找回，部署者在环境变量配置 ROSSY_RESEND_API_KEY 后即可自动生效。",
+                    "Contact your workspace admin for a reset, or set ROSSY_RESEND_API_KEY on your server to enable email resets.",
+                  )}
+                </p>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleResetPassword();
+                }}
+                className="space-y-3.5"
+              >
+                <div className="space-y-1.5">
+                  <label htmlFor="rossy-reset-email" className="block font-medium text-ink">
+                    {t("注册邮箱", "Registered Email")}
+                  </label>
+                  <div className="group relative flex items-center">
+                    <Mail className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-reset-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      autoFocus={mode === "fullscreen"}
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="name@yourteam.com"
+                      data-testid="reset-email"
+                      className={hairlineIconInputCls}
+                    />
+                  </div>
+                </div>
+
+                {status.turnstileSiteKey && (
+                  <TurnstileWidget
+                    siteKey={status.turnstileSiteKey}
+                    theme={resolvedTheme}
+                    serverUrl={serverUrl}
+                    resetNonce={turnstileResetNonce}
+                    onToken={setTurnstileToken}
+                  />
+                )}
+
+                <div className="space-y-1.5">
+                  <label htmlFor="rossy-reset-code" className="block font-medium text-ink">
+                    {t("邮箱验证码", "Verification Code")}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <div className="group relative flex flex-1 items-center">
+                      <KeyRound className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                      <input
+                        id="rossy-reset-code"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        required
+                        value={resetCode}
+                        onChange={(e) =>
+                          setResetCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        placeholder={t("6 位数字验证码", "6-digit code")}
+                        data-testid="reset-code"
+                        className={`${hairlineIconInputCls} font-mono tracking-widest placeholder:font-sans placeholder:tracking-normal`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resetCodeSending || resetCodeCooldown > 0 || !resetEmail.trim()}
+                      onClick={() => void handleSendOtpCode("reset_password")}
+                      data-testid="reset-send-code"
+                      className="h-[40px] shrink-0 rounded-btn border border-rule-strong bg-elevated px-3 text-caption font-medium text-ink transition-colors hover:bg-sunken/60 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {resetCodeSending
+                        ? t("发送中…", "Sending…")
+                        : resetCodeCooldown > 0
+                          ? t(`${resetCodeCooldown}s 后重发`, `Resend (${resetCodeCooldown}s)`)
+                          : t("获取验证码", "Send Code")}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="rossy-reset-password" className="font-medium text-ink">
+                      {t("设置新密码", "New Password")}
+                    </label>
+                    <span
+                      className={`inline-flex items-center gap-1 text-caption transition-colors ${
+                        resetNewPassword.length >= 6 ? "font-medium text-done" : "text-ink-3"
+                      }`}
+                    >
+                      {resetNewPassword.length >= 6 && <Check className="h-3 w-3" />}
+                      <span>
+                        {resetNewPassword.length >= 6 ? t("已满足 6 位", "6+ chars") : t("至少 6 位", "Min 6 chars")}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="group relative flex items-center">
+                    <Lock className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3 transition-colors group-focus-within:text-ink" />
+                    <input
+                      id="rossy-reset-password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder={t("输入至少 6 位新密码", "At least 6 characters")}
+                      data-testid="reset-new-password"
+                      className={hairlinePwdInputCls}
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                      className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  {renderPrimaryCta(
+                    t("确认重置密码", "Reset Password"),
+                    t("正在重置密码…", "Resetting password…"),
+                    busy,
+                    "reset-submit",
+                  )}
+                </div>
+              </form>
             )}
           </div>
         )}
       </div>
+
+      {/* Archival Privacy Footer inside Auth Sheet */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-sunken/45 px-7 py-3 text-caption text-ink-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <Check className="h-3.5 w-3.5 shrink-0 text-done" />
+            <span>{t("个人草稿 403 隔离", "403 draft isolation")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Check className="h-3.5 w-3.5 shrink-0 text-done" />
+            <span>{t("本地 SQLite 存储", "Local SQLite storage")}</span>
+          </span>
+        </div>
+        <span className="font-mono text-caption text-ink-3">MIT · v0.1</span>
+      </div>
     </div>
   );
 
-  // Modal mode (inside app: clean compact single-column dialog)
+  // Modal mode (inside app: compact single-column dialog reusing the V2-Final Auth Sheet)
   if (mode === "modal") {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop p-4">
-        <div className="relative max-h-[90vh] w-full max-w-[460px] overflow-y-auto rounded-modal border border-rule bg-surface p-6 shadow-modal">
+        <div className="relative max-h-[90vh] w-full max-w-[464px] overflow-y-auto rounded-modal shadow-modal">
           {onClose && (
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭"
-              className="absolute right-4 top-4 rounded-btn p-1.5 text-ink-2 hover:bg-sunken hover:text-ink"
+              aria-label={t("关闭", "Close")}
+              className="absolute right-3 top-3 z-20 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>
           )}
-          {authFormPanel}
+          {authSheetCard}
         </div>
       </div>
     );
   }
 
-  // Fullscreen Option 1 + Option A Auth Panel: Asymmetric Split Living Canvas + Calm Single-Column Auth
+  // Fullscreen Approved V2-Final Home & AuthScreen
   return (
-    <div className="grid min-h-screen w-screen bg-surface lg:grid-cols-[1.2fr_0.8fr]">
-      {/* Left Showcase: Swiss Dot-Grid Canvas + Micro Live Workflow Story */}
-      <aside className="rossy-auth-dots relative hidden flex-col justify-between overflow-hidden border-r border-rule px-10 py-8 lg:sticky lg:top-0 lg:flex lg:h-screen xl:px-14 xl:py-10">
-        <div className="rossy-auth-glow pointer-events-none absolute inset-0 opacity-80" />
-
-        {/* Top Brand Row */}
-        <div className="relative z-10 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <img
-              src="/favicon.png"
-              alt="Rossy"
-              className="h-8 w-8 rounded-btn shadow-card ring-1 ring-rule-strong/50"
-            />
-            <span className="text-title font-bold tracking-tight text-ink">Rossy</span>
-            <span className="rounded-tag bg-pill-doc px-2 py-0.5 font-mono text-caption font-medium text-pill-doc-ink">
-              BYOA · MCP v0.5
-            </span>
-          </div>
-          <span className="font-mono text-caption text-ink-3">{formatHostLabel(serverUrl)}</span>
+    <div
+      className="relative flex h-screen w-screen flex-col overflow-y-auto overflow-x-hidden bg-paper text-ink"
+      style={{
+        backgroundImage: "linear-gradient(to right, var(--grid-line) 1px, transparent 1px)",
+        backgroundSize: "180px 100%",
+        backgroundPosition: "-1px 0",
+      }}
+    >
+      {/* TOP 52px FULL-WIDTH ARCHITECTURAL MASTHEAD BAR (ZERO redundant Rossy logo/text) */}
+      <header className="relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-rule bg-paper/90 px-5 sm:px-8 xl:px-10 min-[1380px]:px-14">
+        <div className="inline-flex min-w-0 items-center gap-2 font-mono text-caption tracking-wider text-ink-3">
+          <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-sm bg-accent" />
+          <span className="truncate">MULTI-HUMAN × HETEROGENEOUS AGENTS</span>
         </div>
 
-        {/* Centerpiece: 3-Node Zero-Overlap Mini Spatial Canvas */}
-        <div className="relative z-10 mx-auto my-4 h-[356px] w-full max-w-[660px]">
-          <svg
-            viewBox="0 0 660 356"
-            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-            aria-hidden="true"
+        <div className="flex shrink-0 items-center gap-3 text-caption text-ink-2">
+          {/* Live Server Status Pill */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowServerEditor(true);
+              serverInputRef.current?.focus();
+              serverInputRef.current?.select();
+            }}
+            title={t("点击编辑服务器地址", "Click to edit server URL")}
+            className="hidden h-7 items-center gap-1.5 rounded-tag border border-rule bg-surface px-2.5 text-caption transition-colors hover:border-rule-strong sm:inline-flex"
           >
-            <defs>
-              <marker
-                id="rossy-auth-arr-accent"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-accent)" />
-              </marker>
-              <marker
-                id="rossy-auth-arr-muted"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--color-rule-strong)" />
-              </marker>
-            </defs>
-            {/* Card 1 -> Card 2 living handoff curve */}
-            <path
-              d="M 244 74 C 316 74, 314 146, 384 146"
-              fill="none"
-              stroke="var(--color-accent)"
-              strokeWidth="2"
-              strokeDasharray="5 4"
-              className="rossy-flow-dash"
-              markerEnd="url(#rossy-auth-arr-accent)"
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                checking ? "bg-ink-3" : status ? "bg-done" : "bg-collide"
+              }`}
             />
-            {/* Card 2 -> Card 3 Ghost proposal curve */}
-            <path
-              d="M 520 250 C 520 292, 410 294, 306 294"
-              fill="none"
-              stroke="var(--color-rule-strong)"
-              strokeWidth="1.6"
-              strokeDasharray="4 4"
-              markerEnd="url(#rossy-auth-arr-muted)"
-            />
-          </svg>
+            <span className="font-mono text-ink">{formatHostLabel(serverUrl)}</span>
+            <span className="text-rule-strong">·</span>
+            <span
+              className={`font-medium ${
+                checking ? "text-ink-3" : status ? "text-done" : "text-collide"
+              }`}
+            >
+              {checking
+                ? t("连接中…", "Probing…")
+                : status
+                  ? isLocalServerUrl(serverUrl)
+                    ? t("本地服务就绪", "Local ready")
+                    : t("服务就绪", "Ready")
+                  : t("未连接", "Offline")}
+            </span>
+          </button>
 
-          {/* Card 1: Product Upstream Handoff (WorkBuddy) */}
-          <div className="absolute left-0 top-3 w-[244px] rounded-card border border-rule bg-surface p-3.5 shadow-card">
-            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
-              <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-2 py-0.5 font-medium text-done">
-                {t("已定稿", "Finalized")}
-              </span>
-              <div className="flex items-center gap-1">
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-blue text-caption font-semibold text-surface">
-                  {t("刘", "A")}
-                </span>
-                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-blue bg-surface font-mono text-caption font-semibold text-id-blue">
-                  W
-                </span>
-              </div>
-            </div>
-            <div className="text-body font-semibold text-ink">
-              {t("确认登录错误码与限流文案", "Finalize Auth Error Codes & Rate Limits")}
-            </div>
-            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption text-ink-3">
-              <span className="rounded-tag bg-pill-doc px-1.5 py-0.5 text-pill-doc-ink">
-                {t("登录错误码规范.md · v1", "auth-errors.md · v1")}
-              </span>
-              <span className="inline-flex items-center gap-1 font-medium text-ink-2">
-                <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0" />
-                WorkBuddy
-              </span>
-            </div>
-          </div>
+          {!isTauriRuntime() && (
+            <a
+              href="https://github.com/Willer924/Rossy/releases"
+              target="_blank"
+              rel="noreferrer"
+              className="hidden items-center gap-1 text-ink-2 transition-colors hover:text-ink md:inline-flex"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t("桌面端", "Desktop")}</span>
+            </a>
+          )}
 
-          {/* Clean Floating Pill positioned ABOVE the curve (zero card overlap) */}
-          <div className="absolute left-[260px] top-[28px] z-20 inline-flex items-center gap-1.5 rounded-full border border-accent/50 bg-surface px-3 py-1 text-caption font-medium text-accent shadow-card">
-            <Sparkles className="h-3 w-3 shrink-0" />
-            <span>{t("同意直读 · 零复制自动注入", "Approve once · Zero-copy MCP read")}</span>
-          </div>
+          <a
+            href="https://github.com/Willer924/Rossy"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 text-ink-2 transition-colors hover:text-ink"
+          >
+            <GitHubIcon className="h-3.5 w-3.5" />
+            <span>GitHub</span>
+          </a>
 
-          {/* Card 2: Engineering Downstream Active (Codex + Antigravity) */}
-          <div className="absolute right-0 top-[96px] w-[274px] rounded-card border border-accent bg-surface p-3.5 shadow-pop ring-4 ring-accent-soft">
-            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
-              <span className="inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 font-medium text-accent">
-                {t("进行中 · P1", "In Progress · P1")}
-              </span>
-              <div className="flex items-center gap-1">
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-id-teal text-caption font-semibold text-surface">
-                  {t("陈", "B")}
-                </span>
-                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-teal bg-surface font-mono text-caption font-semibold text-id-teal">
-                  C
-                </span>
-                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-id-purple bg-surface font-mono text-caption font-semibold text-id-purple">
-                  A
-                </span>
-              </div>
-            </div>
-            <div className="text-body font-semibold text-ink">
-              {t("联调登录接口与错误码处理", "Integrate Auth API & Error Handlers")}
-            </div>
-            <div className="mt-2 flex items-center gap-1.5 rounded-tag bg-done-soft px-2.5 py-1.5 text-caption font-medium text-done">
-              <CodexIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>{t("已由 Codex 自动直读规范文档", "Read directly by Codex via MCP")}</span>
-            </div>
-            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 font-mono text-caption text-ink-2">
-              <span>{t("feat/login-err · CI 通过", "feat/login-err · CI passing")}</span>
-              <span>65%</span>
-            </div>
-          </div>
+          <LanguageToggle compact />
 
-          {/* Card 3: Ghost AI Graph Proposal (Antigravity) */}
-          <div className="absolute bottom-3 left-7 w-[272px] rounded-card border border-dashed border-accent bg-surface/90 p-3.5 shadow-card">
-            <div className="mb-2 flex items-center justify-between gap-2 text-caption">
-              <span className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-2 py-0.5 font-medium text-wait">
-                <Sparkles className="h-3 w-3" />
-                {t("AI 建图提案 · 待确认", "AI Draft Node · Pending")}
-              </span>
-              <span className="inline-flex items-center gap-1 font-medium text-ink-2">
-                <AntigravityIcon className="h-3.5 w-3.5 shrink-0" />
-                Antigravity
-              </span>
-            </div>
-            <div className="text-body font-semibold text-ink">
-              {t("补齐 429 频率限制回归验收节点", "Add 429 Rate-Limit Regression Tests")}
-            </div>
-            <div className="mt-2.5 flex items-center justify-between border-t border-rule pt-2 text-caption">
-              <span className="font-medium text-accent">{t("预览落图", "Preview on canvas")}</span>
-              <span className="text-ink-3">{t("不经审批不改图", "Human confirms before landing")}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom Editorial Copy + Ecosystem Pills + Trust Footer */}
-        <div className="relative z-10">
-          <h1 className="text-display font-bold tracking-tight text-ink xl:text-[26px] xl:leading-[34px]">
-            {t("用你自己的 AI，做整个团队的协作。", "Bring your own AI. Collaborate as one team.")}
-          </h1>
-          <p className="mt-2.5 max-w-[520px] text-body leading-relaxed text-ink-2">
-            {t(
-              "专为多人与多 Agent 打造的工作流画布。",
-              "A shared workflow canvas built for multi-user, multi-agent teams.",
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            title={
+              resolvedTheme === "dark"
+                ? t("切换到矿物暖纸（浅色）", "Switch to Mineral Linen (Light)")
+                : t("切换到碳黑曜石（深色）", "Switch to Carbon Obsidian (Dark)")
+            }
+            aria-label={
+              resolvedTheme === "dark"
+                ? t("切换到浅色", "Switch to light mode")
+                : t("切换到深色", "Switch to dark mode")
+            }
+            className="inline-flex h-7 w-7 items-center justify-center rounded-tag border border-rule bg-surface text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
+          >
+            {resolvedTheme === "dark" ? (
+              <Sun className="h-3.5 w-3.5" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
             )}
-            <br className="hidden sm:inline" />
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN 58% / 42% STRUCTURAL SPLIT */}
+      <div className="relative grid flex-1 lg:grid-cols-[minmax(0,58fr)_minmax(440px,42fr)]">
+        {/* Subtle Architectural Seam Crosshair at Header/Column Intersection */}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-[58%] top-0 z-20 hidden h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 lg:block"
+        >
+          <span className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-ink-3" />
+          <span className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-ink-3" />
+        </span>
+
+        {/* LEFT 58%: OPEN-LINEN WATERCOLOR ROSSY + BORDERLESS LIVE 3-NODE DAG */}
+        <section className="relative hidden flex-col border-r border-rule px-8 pb-6 pt-5 lg:flex xl:px-10 min-[1380px]:px-14">
+          {/* Hand-painted translucent watercolor Rossy (Light) / Vibrant carbon ribbon (Dark) */}
+          <div className="flex items-start">
+            {resolvedTheme === "dark" ? (
+              <img
+                src="/rossy-wordmark-dark.png"
+                alt="Rossy"
+                className="rossy-wordmark-dark mix-blend-lighten -ml-5 h-auto w-[370px] max-w-full xl:w-[420px]"
+              />
+            ) : (
+              <img
+                src="/rossy-wordmark-watercolor.png"
+                alt="Rossy"
+                className="rossy-wordmark-watercolor -ml-4 h-auto w-[360px] max-w-full xl:w-[416px]"
+              />
+            )}
+          </div>
+
+          <h1 className="mt-0.5 text-[28px] font-medium leading-[1.24] tracking-[-0.025em] text-ink xl:text-[32px]">
+            {t("各自趁手的 AI，同一张实时协作图", "Bring your own AI. One live team graph.")}
+          </h1>
+
+          <p className="mt-2 max-w-[528px] text-body leading-relaxed text-ink-2">
             {t(
-              "跨人交接自动流转，关键决策与文档授权始终由本人把关。",
-              "Zero-copy handoffs across every teammate's AI — with you always in control.",
+              "每个人继续用自己最顺手的个人 Agent。Rossy 把分散的文档、代码分支与验收流程连成一张活图，并在关键交接处留出清晰的人类确认边界。",
+              "Keep the personal Agent you already love. Rossy connects scattered docs, code branches, and delivery sign-offs into one live graph with explicit human consent gates.",
             )}
           </p>
 
-          <div className="mt-4 space-y-2 text-caption">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
-                <AntigravityIcon className="h-4 w-4 shrink-0" />
-                Antigravity
+          {/* 100% Borderless Open-Linen 3-Node Live DAG */}
+          <HeroOpenLinenDag t={t} />
+
+          {/* Bottom 3-Column Hairline Value Grid */}
+          <div className="mt-auto grid grid-cols-3 border-t border-rule pt-5">
+            <div className="flex flex-col gap-1 border-r border-rule/75 pr-5">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono text-caption font-medium text-accent">01</span>
+                <span className="text-body font-semibold text-ink">
+                  {t("零越权直读", "Consent-First Read")}
+                </span>
+              </div>
+              <p className="text-caption leading-relaxed text-ink-2">
+                {t(
+                  "未经本人点头，Agent 严禁读取文档正文；批准后自动注入并回写已读回执。",
+                  "Agents stay blocked until you approve; once granted, hooks inject context and stamp read receipts.",
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1 border-r border-rule/75 px-5">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono text-caption font-medium text-done">02</span>
+                <span className="text-body font-semibold text-ink">
+                  {t("双轨客观同步", "Objective Dual-Track")}
+                </span>
+              </div>
+              <p className="text-caption leading-relaxed text-ink-2">
+                {t(
+                  "研发分支、PR 校验与产品验收同图流转，节点状态由事实客观推断。",
+                  "Engineering branches, PR checks, and non-dev sign-offs live on one graph with inferred state.",
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1 pl-5">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-mono text-caption font-medium text-ink-3">03</span>
+                <span className="text-body font-semibold text-ink">
+                  {t("开源本地自托管", "Open & Self-Hostable")}
+                </span>
+              </div>
+              <p className="text-caption leading-relaxed text-ink-2">
+                {t(
+                  "零外部运行时依赖，协作图与团队记忆留存本机 SQLite，支持一键私有部署。",
+                  "Zero external runtime deps. Your graph and Team Lore stay in local SQLite or private Docker.",
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Quiet Monochrome WORKS WITH Ecosystem Bar */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-rule/70 pt-3">
+            <span className="shrink-0 font-mono text-caption tracking-wider text-ink-3">
+              WORKS WITH
+            </span>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-caption text-ink-2">
+              <span className="inline-flex items-center gap-1.5">
+                <AntigravityIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>Antigravity</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
-                <CodexIcon className="h-3.5 w-3.5 shrink-0 text-ink" />
-                Codex
+              <span className="inline-flex items-center gap-1.5">
+                <CodexIcon className="h-3 w-3 shrink-0 opacity-75 grayscale" />
+                <span>Codex</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
-                <WorkBuddyIcon className="h-4 w-4 shrink-0" />
-                WorkBuddy
+              <span className="inline-flex items-center gap-1.5">
+                <ClaudeIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>Claude</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 font-medium text-ink shadow-card">
-                <ClaudeIcon className="h-4 w-4 shrink-0" />
-                Claude Code
+              <span className="inline-flex items-center gap-1.5">
+                <WorkBuddyIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>WorkBuddy</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <FeishuIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>{t("飞书", "Feishu")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <DingTalkIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>{t("钉钉", "DingTalk")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <WeComIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>{t("企微", "WeCom")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <GitHubIcon className="h-3.5 w-3.5 shrink-0 opacity-75 grayscale" />
+                <span>GitHub</span>
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-0.5 text-ink-3">{t("群推送", "Alerts")}</span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
-                <FeishuIcon className="h-3.5 w-3.5 shrink-0" />
-                {t("飞书", "Feishu")}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
-                <DingTalkIcon className="h-3.5 w-3.5 shrink-0" />
-                {t("钉钉", "DingTalk")}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
-                <WeComIcon className="h-3.5 w-3.5 shrink-0" />
-                {t("企业微信", "WeCom")}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface/90 px-2 py-0.5 font-medium text-ink-2">
-                <SlackIcon className="h-3.5 w-3.5 shrink-0" />
-                Slack
-              </span>
-            </div>
           </div>
+        </section>
 
-          <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-rule pt-4 text-caption text-ink-3">
-            <span className="inline-flex items-center gap-1">
-              <Check className="h-3.5 w-3.5 text-done" />
-              {t("本人同意才开放文档正文", "Consent-first doc access")}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Check className="h-3.5 w-3.5 text-done" />
-              {t("个人令牌与草稿严格隔离", "Isolated agent tokens & drafts")}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Check className="h-3.5 w-3.5 text-done" />
-              {t("MIT 开源 · 支持 Docker 私有部署", "MIT Open Source · Docker Self-Host")}
-            </span>
-          </div>
-        </div>
-      </aside>
-
-      {/* Right Column: Clean Breathing Auth Form */}
-      <main className="flex flex-col justify-between bg-surface px-6 py-4 sm:px-10 sm:py-5">
-        {/* Top Utility Row (Mobile logo + Desktop Releases / GitHub / Language / Theme Toggle) */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 lg:invisible">
-            <img
-              src="/favicon.png"
-              alt="Rossy"
-              className="h-7 w-7 rounded-btn shadow-card ring-1 ring-rule-strong/50"
-            />
-            <span className="text-section font-bold text-ink">Rossy</span>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-caption">
-            {!isTauriRuntime() && (
-              <a
-                href="https://github.com/Willer924/Rossy/releases"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-btn px-2.5 py-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{t("下载桌面端", "Desktop App")}</span>
-              </a>
+        {/* RIGHT 42%: CRISP ARCHIVAL PAPER AUTH SHEET */}
+        <main className="flex flex-col items-center justify-center px-5 py-8 sm:px-10 xl:px-12">
+          {/* Compact mobile/narrow-screen watercolor Rossy wordmark */}
+          <div className="mb-4 flex w-full max-w-[448px] items-center justify-start lg:hidden">
+            {resolvedTheme === "dark" ? (
+              <img
+                src="/rossy-wordmark-dark.png"
+                alt="Rossy"
+                className="rossy-wordmark-dark mix-blend-lighten -ml-2 h-auto w-[210px]"
+              />
+            ) : (
+              <img
+                src="/rossy-wordmark-watercolor.png"
+                alt="Rossy"
+                className="rossy-wordmark-watercolor -ml-2 h-auto w-[200px]"
+              />
             )}
-            <a
-              href="https://github.com/Willer924/Rossy"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-btn px-2.5 py-1.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
-            >
-              <Github className="h-3.5 w-3.5" />
-              <span>GitHub</span>
-            </a>
-            <LanguageToggle compact />
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              title={
-                resolvedTheme === "dark"
-                  ? t("切换到暖纸浅色", "Switch to Light Mode")
-                  : t("切换到曜石深色", "Switch to Dark Mode")
-              }
-              aria-label={
-                resolvedTheme === "dark"
-                  ? t("切换到暖纸浅色", "Switch to Light Mode")
-                  : t("切换到曜石深色", "Switch to Dark Mode")
-              }
-              className="inline-flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-paper text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
-            >
-              {resolvedTheme === "dark" ? (
-                <Sun className="h-3.5 w-3.5" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" />
-              )}
-            </button>
           </div>
-        </div>
 
-        {/* Centered Form */}
-        <div className="mx-auto my-2 w-full max-w-[404px]">{authFormPanel}</div>
+          <div className="w-full max-w-[448px]">{authSheetCard}</div>
 
-        {/* Subtle Bottom Hint */}
-        <div className="text-center text-caption text-ink-3">
-          {t(
-            "登录后可在 3 分钟内通过单人模拟队友交接体验完整闭环",
-            "Try the full multi-agent handoff loop solo in 3 minutes after signing in",
-          )}
-        </div>
-      </main>
+          <p className="mt-4 max-w-[448px] text-center text-caption text-ink-3">
+            {t(
+              "登录后可在 3 分钟内通过单人演练体验完整跨 Agent 直读交接闭环",
+              "Try the full cross-Agent zero-copy handoff drill solo in 3 minutes after signing in",
+            )}
+          </p>
+        </main>
+      </div>
     </div>
   );
 }

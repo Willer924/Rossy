@@ -157,7 +157,7 @@ export function ProfileSecuritySection({ ctx }: { ctx: SettingsSharedContext }) 
                 {t("我的默认 Agent 自治方式", "Default Agent Autonomy")}
               </label>
               {workspaceCap && (
-                <span className="text-caption text-warn">
+                <span className="text-caption text-wait">
                   {t(`工作空间安全上限：${workspaceCap}`, `Workspace cap: ${workspaceCap}`)}
                 </span>
               )}

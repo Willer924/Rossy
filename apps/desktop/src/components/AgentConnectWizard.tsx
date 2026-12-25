@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Compass,
   Copy,
   Download,
   ExternalLink,
@@ -10,7 +11,6 @@ import {
   MessageSquareText,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   Terminal,
   User,
   X,
@@ -887,7 +887,7 @@ export function AgentConnectFlow({
                 }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-ink px-3.5 py-2 text-caption font-semibold text-ink-fg shadow-card transition-colors hover:bg-ink-hover disabled:opacity-50"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Compass className="h-3.5 w-3.5" />
                 <span>
                   {simBusy
                     ? t("生成演练中…", "Starting…")
@@ -1049,7 +1049,7 @@ export function AgentConnectModal({
           <div className="min-w-0">
             {welcomeMode && (
               <div className="mb-1.5 inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
-                <Sparkles className="h-3 w-3" />
+                <Compass className="h-3 w-3" />
                 <span>{t("欢迎来到 Rossy · 第一步", "Welcome to Rossy · Step 1")}</span>
               </div>
             )}

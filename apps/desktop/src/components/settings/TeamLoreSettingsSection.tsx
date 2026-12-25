@@ -37,12 +37,12 @@ const CATEGORY_META: Record<
   decision: {
     zh: "业务共识",
     en: "Decision",
-    badgeClass: "bg-ok-soft text-ok border-rule",
+    badgeClass: "bg-done-soft text-done border-rule",
   },
   pitfall: {
     zh: "避坑红线",
     en: "Pitfall",
-    badgeClass: "bg-warn-soft text-warn border-rule",
+    badgeClass: "bg-wait-soft text-wait border-rule",
   },
 };
 

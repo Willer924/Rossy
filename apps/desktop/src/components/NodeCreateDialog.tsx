@@ -1,4 +1,4 @@
-import { AlertTriangle, Copy, Sparkles } from "lucide-react";
+import { AlertTriangle, Copy, Layers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { isTauriRuntime, nativeBridge, rossyApi } from "../api";
@@ -493,7 +493,7 @@ export function NodeCreateDialog({
               data-testid="generate-graph-draft-btn"
               className="inline-flex items-center gap-1 rounded-btn bg-accent px-3.5 py-1 text-body font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-50"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5" />
               {parsingDraft ? t("正在生成草图…", "Generating…") : t("生成预览", "Preview Draft")}
             </button>
           </>
@@ -531,7 +531,7 @@ export function NodeCreateDialog({
               onClick={() => setMode("single")}
               className={`rounded-tag py-1 font-medium ${
                 mode === "single"
-                  ? "bg-surface text-ink shadow-xs"
+                  ? "bg-surface text-ink ring-1 ring-rule"
                   : "text-ink-2 hover:text-ink"
               }`}
             >
@@ -545,11 +545,11 @@ export function NodeCreateDialog({
               onClick={() => setMode("draft_graph")}
               className={`inline-flex items-center justify-center gap-1 rounded-tag py-1 font-medium ${
                 mode === "draft_graph"
-                  ? "bg-surface text-ink shadow-xs"
+                  ? "bg-surface text-ink ring-1 ring-rule"
                   : "text-ink-2 hover:text-ink"
               }`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5" />
               {t("一段话生成草图", "Text to Graph Draft")}
             </button>
           </div>
@@ -605,7 +605,7 @@ export function NodeCreateDialog({
                       onClick={() => setTrack(t)}
                       className={`rounded-tag py-1 font-medium ${
                         track === t
-                          ? "bg-surface text-ink shadow-xs"
+                          ? "bg-surface text-ink ring-1 ring-rule"
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >
@@ -728,7 +728,7 @@ export function NodeCreateDialog({
                       onClick={() => setTrack(tr)}
                       className={`rounded-tag py-1 font-medium ${
                         track === tr
-                          ? "bg-surface text-ink shadow-xs"
+                          ? "bg-surface text-ink ring-1 ring-rule"
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >
@@ -750,7 +750,7 @@ export function NodeCreateDialog({
                       onClick={() => setPriority(p)}
                       className={`rounded-tag py-1 font-mono font-medium ${
                         priority === p
-                          ? "bg-surface text-ink shadow-xs"
+                          ? "bg-surface text-ink ring-1 ring-rule"
                           : "text-ink-2 hover:text-ink"
                       }`}
                     >

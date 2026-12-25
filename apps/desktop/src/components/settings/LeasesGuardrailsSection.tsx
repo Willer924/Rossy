@@ -183,7 +183,7 @@ export function LeasesGuardrailsSection({ ctx }: { ctx: SettingsSharedContext })
       <section className="space-y-4 rounded-card border border-rule bg-surface p-5 text-caption">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-warn" />
+            <ShieldAlert className="h-4 w-4 text-wait" />
             <h4 className="text-section font-semibold text-ink">
               {t("默认租约规则与受保护敏感路径", "Lease Defaults & Protected Globs")}
             </h4>
@@ -253,7 +253,7 @@ export function LeasesGuardrailsSection({ ctx }: { ctx: SettingsSharedContext })
 
         <div className="space-y-1.5 border-t border-rule pt-3">
           <label className="flex items-center gap-1.5 font-medium text-ink-2">
-            <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+            <AlertTriangle className="h-3.5 w-3.5 text-wait" />
             {t(
               "受保护高风险路径（每行一条 Glob，命中时自动附加高风险提示）",
               "Protected High-Risk Paths (one glob per line)",

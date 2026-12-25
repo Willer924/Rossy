@@ -6,13 +6,13 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Compass,
   Copy,
   FileText,
   FolderPlus,
   GitBranch,
   Link2,
   Loader2,
-  Sparkles,
   Trash2,
   User,
   UserPlus,
@@ -414,7 +414,7 @@ export function OnboardingSpotlightModal({
             <div className="min-w-0">
               {!showFullJourney && (
                 <div className="mb-1.5 inline-flex items-center gap-1 rounded-tag bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
-                  <Sparkles className="h-3 w-3" />
+                  <Compass className="h-3 w-3" />
                   <span>{currentMeta.badge}</span>
                 </div>
               )}
@@ -591,7 +591,7 @@ export function OnboardingSpotlightModal({
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-4 w-4" />
+                    <Compass className="h-4 w-4" />
                     <span>{t("开始 30 秒模拟队友交接体验", "Start 30s Simulated Handoff")}</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </>
@@ -1075,7 +1075,7 @@ export function SimulationMissionCard({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-1.5 text-caption font-semibold text-accent">
-          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <Compass className="h-3.5 w-3.5 shrink-0" />
           <span>{t("新手引导 · 第 2 步 实景演练", "Quickstart · Step 2 Live Drill")}</span>
         </div>
         <button

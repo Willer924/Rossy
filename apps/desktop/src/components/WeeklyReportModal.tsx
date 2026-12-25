@@ -9,9 +9,9 @@ import {
   FileCode2,
   FileText,
   GitPullRequest,
+  Layers,
   Loader2,
   Send,
-  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
@@ -258,7 +258,7 @@ export function WeeklyReportModal({
                 previewTab === "visual" ? "bg-sunken text-ink" : "text-ink-2 hover:text-ink"
               }`}
             >
-              <Sparkles className="h-3 w-3" />
+              <Layers className="h-3 w-3" />
               {t("结构化预览", "Visual")}
             </button>
             <button

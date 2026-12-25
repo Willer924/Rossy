@@ -1,133 +1,104 @@
-# Rossy · DESIGN.md（调度台）
+# Rossy · DESIGN.md（Atelier Instrument · 工坊调度台）
 
-> 本文件是 Rossy 前端的设计契约。改任何界面之前先读这一页。所有 token 定义在 `apps/desktop/src/index.css` 的 `@theme` 里，TS 里需要用颜色时从 `apps/desktop/src/tokens.ts` 取。`npm run lint:ui` 会检查本文 §6 的硬性规则。
-
----
-
-## 1. 定位
-
-Rossy 让**人和 Agent 在同一张图上分工**。界面只需要回答三个问题：
-
-1. 谁（人或 Agent）在做哪件事；
-2. 哪件事卡住了，或者在等人；
-3. 谁和谁在同一个文件上撞车了。
-
-参照物是铁路调度台和空管屏：底色安静，颜色只用来表示**身份**和**状态**。平时界面上几乎没有颜色，一出事一眼就能看到。
-
-总原则只有一条：**每一处颜色、边框、标签都必须能说出它代表什么。说不出来，就改成中性色或删掉。**
+> 本文件是 Rossy 前端的设计契约。改任何界面之前先读这一页。所有 token 定义在 `apps/desktop/src/index.css` 的 `@theme static` 里，TS 里需要用颜色时从 `apps/desktop/src/tokens.ts` 取。`npm run lint:ui` 会校验本文 §6 的硬性规则与 `@theme` 白名单。
 
 ---
 
-## 2. 颜色
+## 1. 定位与视觉哲学
 
-### 2.1 纸和墨（中性，略偏冷）
+Rossy 是**以人为核心的多人 × 多异构个人 Agent（BYOA）协作调度台**。界面回答四个问题：
 
-| Token | 色值 | Tailwind | 用途 |
-|---|---|---|---|
-| `--color-paper` | `#F4F5F3` | `bg-paper` | 画布、主背景 |
-| `--color-surface` | `#FFFFFF` | `bg-surface` | 节点、面板、弹窗、输入框 |
-| `--color-sunken` | `#ECEEEB` | `bg-sunken` | 侧栏、代码条、分支名底 |
-| `--color-hover` | `#E3E6E2` | `bg-hover` | 侧栏等下沉区域里的悬停 |
-| `--color-rule` | `#D8DCD8` | `border-rule` | 描边、分隔线 |
-| `--color-rule-strong` | `#C3C8C4` | `border-rule-strong` | 悬停描边、无负责人节点的虚线框 |
-| `--color-ink` | `#1E2226` | `text-ink` / `bg-ink` | 正文；**主按钮底色**；选中外圈 |
-| `--color-ink-hover` | `#343A40` | `hover:bg-ink-hover` | 主按钮悬停 |
-| `--color-ink-2` | `#565D63` | `text-ink-2` | 次要文字 |
-| `--color-ink-3` | `#737A7F` | `text-ink-3` | 时间戳、占位符。与 paper 对比度约 4:1，只用于辅助信息，不用于需要阅读的正文 |
+1. 谁（人 × 其个人 Agent）在负责哪件事；
+2. 哪份交接文档或草稿正在等你批准放行（人类主权边界）；
+3. 哪两条分支或文件租约撞车了；
+4. 多 Agent 协商（R1→R3）与交付验收推进到了哪一步。
 
-没有“品牌点缀色”。主按钮是墨色实底白字，次按钮是白底 + `border-rule`。
-
-### 2.2 状态色（只在有这个状态时出现）
-
-| Token | 色值 | 含义 |
-|---|---|---|
-| `--color-collide` | `#C23B22` | 冲突、阻塞、出错、危险操作 |
-| `--color-wait` | `#9A6100` | 等人确认、等人回答、等上游、超过 48 小时没动 |
-| `--color-done` | `#2E7A4E` | 完成、测试通过、已连接、在线 |
-| 进行中 | 无 | 默认状态就是没有颜色（圆点用 `ink-3`） |
-
-每个状态色有一个浅色 `*-soft`（`collide-soft`、`wait-soft`、`done-soft`），只用于悬停或错误提示的底色，不要拿来做装饰性胶囊。
-
-### 2.3 身份色（人和 Agent）
-
-六个色相，按 `memberId` 做 FNV-1a 哈希后取模分配（`tokens.ts → identityColor()`），同一个人在所有地方颜色一致：
-
-`--color-id-blue #3D6FD9`、`--color-id-teal #1F9180`、`--color-id-purple #8A5CC7`、`--color-id-orange #C9711A`、`--color-id-olive #5C8A2E`、`--color-id-rose #C0457A`
-
-- 出现在：头像圆点、冲突卡的参与者行、成员列表。
-- **人**是实心圆 + 名字的一个字（中文名取最后一个字，含英文字母的取首字母）。
-- **Agent** 用所属人的同一色相，画成**虚线圆环**，和人区分。
-- **“我”** 在头像外加一圈墨色细环。不再用橙色“我的”胶囊。
-- 组件：`components/Identity.tsx` 里的 `Avatar`、`IdentityDot`。
-
-### 2.4 小组
-
-**圆形代表人或 Agent，方形代表小组。** 小组用 8px 方块色块 + 组名（`GroupSwatch`），色值是一组低饱和的 `--color-group-*`，不会和身份色混淆。小组颜色**只能**出现在这个方块里，不能做卡片色条、不能给整张卡片上色。小组视图在画布上用小组色的浅色光晕框出成员节点。
-
-### 2.5 焦点
-
-键盘焦点统一是 `--color-focus`（`#3D6FD9`）2px 外框，由 `:focus-visible` 全局提供，组件里不要自己写 focus 颜色（输入框可以额外 `focus:border-ink`）。
+视觉语言遵循 **Atelier Instrument（工坊调度台）**：
+- **92% 无彩色克制底材**（日间 Mineral Linen 矿物暖纸 / 夜间 Carbon Obsidian 纯碳黑曜石，零蓝灰暗底、零奶白圆角卡片堆叠），靠 `1px` 结构细线、阶梯明度平面与字阶构建秩序；
+- **8% 严格四态信号色**：每一处彩色必须回答“它代表什么状态”，说不出来就改为中性色；
+- **品牌呼应**：登录与首屏使用校准后的水彩/彩带 `Rossy` 手写字标（`public/rossy-wordmark-watercolor.png` / `public/rossy-wordmark-dark.png`），紧凑侧栏使用几何彩韵 `RossyMonogramIcon`。
 
 ---
 
-## 3. 字体与字号
+## 2. 颜色系统（双极等权 + 四态语义分离）
 
-- **全部用系统无衬线体**：`-apple-system, "PingFang SC", "SF Pro Text", …`。不用宋体、不用 Newsreader，不做“编辑感”标题。
-- **等宽字体只用于真正的代码**：分支名、文件路径、commit、令牌、URL、百分比和耗时这类数字。“子项”“共享”“L3 自动”这类普通文字一律无衬线。等宽字体自动开启 `tabular-nums`。
-- **字号只有 5 级**（`@theme` 里的 `--text-*`）：
+### 2.1 纸与墨（Mineral Linen Light / Carbon Obsidian Dark）
 
-| 级别 | Tailwind | 字号 / 行高 | 字重 | 用途 |
+| Token | Light（Mineral Linen） | Dark（Carbon Obsidian） | Tailwind | 用途 |
 |---|---|---|---|---|
-| caption | `text-caption` | 12 / 16 | 400 | 时间、元信息、标签。**最小字号** |
-| body | `text-body` | 13 / 20 | 400 / 500 | 正文、节点标题、按钮、输入框 |
-| section | `text-section` | 15 / 22 | 600 | 面板和抽屉里的分区标题；需要你回答的问题正文 |
-| title | `text-title` | 18 / 26 | 600 | 抽屉标题、弹窗标题 |
-| display | `text-display` | 22 / 30 | 600 | 项目名（顶栏，只出现一处） |
+| `--color-paper` | `#f1efe9` | `#0e0e0d` | `bg-paper` | 画布、主底色 |
+| `--color-surface` | `#fcfbf9` | `#171615` | `bg-surface` | 节点板、面板、抽屉、输入框 |
+| `--color-sunken` | `#e6e2d9` | `#0a0a09` | `bg-sunken` | 侧栏、下沉槽、代码条 |
+| `--color-elevated` | `#ffffff` | `#1f1e1c` | `bg-elevated` | 浮层、弹窗、聚焦阅读纸面 |
+| `--color-hover` | `#dfdad0` | `#242320` | `bg-hover` | 悬停反馈 |
+| `--color-rule` | `#d6d1c6` | `rgba(242,239,233,0.10)` | `border-rule` | 结构细线与分隔线 |
+| `--color-rule-strong` | `#bdb7aa` | `rgba(242,239,233,0.18)` | `border-rule-strong` | 强调描边、无负责人虚线框 |
+| `--color-ink` | `#151412` | `#efece6` | `text-ink` / `bg-ink` | 正文；主按钮底色；选中外框 |
+| `--color-ink-2` | `#5d5850` | `#9a948a` | `text-ink-2` | 次要说明文字 |
+| `--color-ink-3` | `#8c867c` | `#6c675f` | `text-ink-3` | 时间戳、占位符、辅助信息 |
 
-- 不用英文大写眉标（`ENGINEERING · WORKTREE` 这类）。分区标题直接写中文，例如“正在进行的分支”。
-- 头像里的单字允许 11px，这是唯一的例外。
+### 2.2 严格四态信号色（严禁 `accent === collide` 混用）
 
----
+| 信号角色 | Token | Light | Dark | 唯一含义 |
+|---|---|---|---|---|
+| **人类把关 / 焦针** | `--color-accent` / `-soft` | `#d05a32` / `#faeae3` | `#e59555` / `rgba(229,149,85,0.14)` | 人类授权闸门（Consent Airlock）、待你批准直读、当前焦点指针 |
+| **危险冲突 / 阻断** | `--color-collide` / `-soft` | `#dc2626` / `#fee8e8` | `#f43f5e` / `rgba(244,63,94,0.15)` | Worktree / FileLease 文件撞车、CI 失败、不可逆危险操作 |
+| **客观核验 / 已读** | `--color-done` / `-soft` | `#1f7a52` / `#e6f4ed` | `#38b27d` / `rgba(56,178,125,0.14)` | Hook 已读回执、CI 通过、验收通过、Agent 在线脉搏 |
+| **AI 暂定提案** | `--color-ghost` / `-soft` | `#2563eb` / `#eaf1fe` | `#60a5fa` / `rgba(96,165,250,0.15)` | `GraphChangeSet` 虚线草图节点与未落图连线 |
+| **等待 / 协商中** | `--color-wait` / `-soft` | `#b85d19` / `#faefe3` | `#e59555` / `rgba(229,149,85,0.14)` | 待回答澄清、协商推进中、超时提醒 |
 
-## 4. 形状与层级
+### 2.3 人 × Agent 结对（`DyadBadge`）与小组
 
-- **圆角 4 档**：`rounded-tag` 4px（标签、输入框）、`rounded-btn` 6px（按钮）、`rounded-card` 8px（节点、面板、卡片）、`rounded-modal` 12px（弹窗）。圆点和头像用 `rounded-full`。
-- **阴影只给浮起来的东西**：`shadow-pop`（下拉菜单、浮层、提示条）、`shadow-modal`（弹窗、抽屉）、`shadow-drag`（正在拖拽的节点）。静止的卡片没有阴影，靠 `border-rule` 和留白分层。
-- **用分隔线代替卡片嵌套**：面板、抽屉里的分区之间用 1px `rule` 横线和约 20–24px 留白隔开，不再一段一张卡。卡片只留给“需要你处理的那一件事”（待确认草稿、需要你回答、冲突）。
-- **选中** = 2px 墨色外框（`outline-2 outline-ink`）；**拖拽悬停的落点** = 2px 虚线 `ink-2`；**没有负责人的节点** = 虚线描边。
-- 遮罩用 `bg-ink/35`，不加毛玻璃。
-
----
-
-## 5. 组件约定
-
-- **节点卡**（`WorkflowGraph.tsx`）：左上是状态（圆点 + 文字，只有这两样带状态色），右上是负责人头像（人实心、Agent 虚线、我加墨圈）和“认领”。中间是标题（13/600，最多 2 行）。底部是 12px 中性元信息行：优先级、类型、小组方块 + 组名、完成百分比。卡片上带边框的标签最多 2 个。状态说明最多一行（冲突用 collide，等回答 / 超时用 wait）。
-- **冲突卡**（`WorktreeRadarView.tsx`）：文件路径作标题；每个参与者一行：身份色圆点、人名、分支名、节点名，行与行之间用一条竖线连起来表示“撞在这里”；严重程度写成“2 人同时修改”。高危时整卡描边换成 `collide`。主按钮“约两人对齐”。
-- **待确认 / 需要回答卡**（`RightInspector.tsx`、`OwnerPreFlightPanel.tsx`）：卡头写“等你确认”或“需要你回答”（`wait` 色文字 + 图标），下面是内容，底部按钮写**会发生的事**：“发布 / 修改后发布 / 丢弃”“按建议分给 2 人 / 我来做”。整卡中性描边。
-- **侧栏**（`App.tsx`）：`sunken` 底；分区标题 13px 600 `ink-2`；计数是右对齐的纯数字，默认 `ink-3`，只有大于 0 且需要处理时才用状态色。
-- **已吊销的 Agent**：整行降为 `ink-3`，名字加删除线，行尾写“已吊销”。**已连接**：行首 `done` 色对勾 + “已连接”。
-- **标签页**：下划线式（选中项 2px 墨色下边框），不用灰底分段控件。
+- **人**：实心身份色圆点 + 单字缩写（6 档低眩光身份色 `--color-id-*`，按 `memberId` 顺序或 FNV-1a 哈希分配）。
+- **个人 Agent**：不再退化为 20px 虚线单字母，优先使用 `DyadBadge`（`[人头像圆]─[<AgentBrandIcon />]`）展示真实个人 AI 品牌图标（Antigravity、Codex、Claude Code、WorkBuddy、Cursor、OpenClaw、LangGraph）并在活跃时带 `bg-done` 脉搏点。
+- **小组**：`8px` 方形低饱和色块（`--color-group-*`）+ 组名，绝不做卡片左侧色条。
+- **私密暗房（`owner_private`）**：使用 `.darkroom-tray`（浅色模式下反相纯碳黑板，深色模式下凹陷斜纹暗槽），一眼区分“仅本人可见的发布前拦截草稿”与公开协作画布。
 
 ---
 
-## 6. 铁律
+## 3. 字体与字号阶梯
 
-1. **不用左侧装饰色条。** 需要用边框表达状态时，颜色必须围住整个对象（整圈 1px 状态色描边），或者在内容里明确写出状态文字。
-2. **每处颜色都必须能回答“它代表什么”。** 答不上来就改成中性色。
-3. **className 里不写十六进制色值**（`bg-[#…]`）。颜色只来自 `@theme` token；TS 里用 `tokens.ts`。
-4. **不用小于 12px 的字号**（`text-[9px]`、`text-[10.5px]`、`text-[11px]` 都不行）。
-5. **不用 `uppercase` 英文眉标。**
-6. 一张节点卡上的标签不超过 2 个，其余信息用图标加文字放进底部元信息行。
-7. 不用 `·` 拼接元信息，用间距和固定列。
-8. 动效只响应用户操作（拖拽、展开、提交）。不加 `transition-all duration-*` 这类全局过渡，悬停只做 `transition-colors`。
+- **无衬线主字体**：`"Host Grotesk", "Avenir Next", "Helvetica Neue", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, sans-serif`（等宽感拉丁几何无衬线，悬停加粗零抖动；中文使用清晰系统无衬线，绝不在工具界面使用宋体标题）。
+- **协议等宽字体**：`"Fragment Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace`，强制开启 `tabular-nums`，仅用于分支名、PR 号、文件路径、commit、协商轮次（`R2/3`）、快捷键帽与百分比。
+- **5 级字号阶梯（`@theme static`）**：
 
-第 1、3、4、5 条由 `scripts/check-ui-tokens.mjs`（`npm run lint:ui`）自动检查。
+| 级别 | Tailwind | 字号 / 行高 | 用途 |
+|---|---|---|---|
+| caption | `text-caption` | 12 / 16 | 时间、元信息、标签（最小中文可读字号） |
+| body | `text-body` | 13.5 / 20 | 正文、节点标题、按钮、输入框 |
+| section | `text-section` | 15 / 22 | 分区标题、问题正文、卡片主标题 |
+| title | `text-title` | 20 / 28 | 项目名、视图标题、抽屉主标题 |
+| display | `text-display` | 26 / 34 | 专注阅读页大标题、引导与登录主标 |
 
 ---
 
-## 7. 文案
+## 4. 几何、材质与层级
 
-- 用户视角、平实动词、句子式。按钮写点了以后会发生什么，并和完成后的提示一致（按钮“发布”→ 提示“已发布”）。
-- 不用系统术语和中英混排的口号：“高危热点冲突”→“2 人同时修改”，“发起协调 Request”→“约两人对齐”，“防幻觉溯源”→“引用来源”，“全队活跃 Git Worktree 视图”→“正在进行的分支”，“多人 × 多异构 Agent 项目协作中枢”→“Rossy”。
-- 错误提示说清楚出了什么问题、该怎么办（“连不上服务器。请检查地址，或确认服务器已经启动。”）。
-- 不使用带等级或从属关系的拟人称谓；人机确认相关统一用“等你确认”“只有你能看到”“负责人”等中性说法。
+- **紧凑精密圆角（4 档）**：`rounded-tag` 4px（徽章/微标签）、`rounded-btn` 5px（按钮/输入框）、`rounded-card` 7px（节点板/面板卡片）、`rounded-modal` 10px（弹窗/大浮层）。
+- **细线优先，拒绝卡片套卡片**：停靠式侧栏、检查器与设置页分区之间使用 `1px` `border-rule` 横线与留白分层；静态面板不堆叠重阴影，阴影仅留给浮起元素（`shadow-paper` / `shadow-pop` / `shadow-modal` / `shadow-drag`）。
+- **内置工具类（`apps/desktop/src/index.css`）**：
+  - `.atelier-grid-bg`：低对比建筑结构细线网格（替代厚重圆点）；
+  - `.surface-plate`：表层板（深色模式下自带顶部 `1px` 极细高光线）；
+  - `.darkroom-tray` / `.darkroom-tray-header`：`owner_private` 仅本人可见拦截托盘；
+  - `.hardware-keycap`：内嵌物理快捷键帽（`[↵]`、`⌘K`）；
+  - `.rossy-wordmark-watercolor` / `.rossy-wordmark-dark`：校准后的 Rossy 品牌字标无痕融合样式。
+
+---
+
+## 5. 组件与交互规范
+
+- **节点板（`WorkflowGraph.tsx`）**：清晰区分研发轨（工程板、等宽分支/PR/CI 底条）、非研发轨（文档交付物与验收进度底条）与 AI 虚线提案（`border-ghost` + `bg-ghost-soft`）。
+- **人类把关（Consent Airlock）**：使用明确动词按钮与快捷键提示（如 `同意并推给 Codex`），拒绝含糊的“确定/提交”。
+- **表单与分段开关**：激活项采用 `bg-surface text-ink ring-1 ring-rule`（零高度抖动），不使用未定义的 `shadow-xs` 或 `rounded-input`。
+
+---
+
+## 6. 铁律（由 `npm run lint:ui` 自动门禁）
+
+1. **禁止 `Sparkles` 图标**（AI 味模板陈词滥调）；使用 `Compass`、`Layers`、`Cpu`、`GitBranch`、`ShieldCheck` 或真实 `AgentBrandIcon`。
+2. **所有 Tailwind 颜色/圆角/阴影语义类必须在 `apps/desktop/src/index.css` 的 `@theme` 中声明**；严禁 `bg-ok`、`text-warn`、`border-danger`、`rounded-input`、`rounded-panel`、`shadow-xs` 等死类名。
+3. **禁止在 `className` 里硬编码十六进制色值**（`bg-[#…]`）。
+4. **禁止小于 12px 的任意字号**（`text-[9px]` / `text-[10px]` / `text-[11px]`）。
+5. **禁止左侧装饰色条**（`border-l-[…]`）。
+6. **禁止在中文界面使用 `uppercase` 英文装饰眉标**。
+7. **禁止在中文界面使用 `「」` 和 `【】` 装饰前缀**，保持平实、清晰的动词文案。

@@ -355,7 +355,7 @@ export function NotificationsSection({ ctx }: { ctx: SettingsSharedContext }) {
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-tag border px-2.5 py-1 text-caption transition-colors ${
                       muted
-                        ? "border-warn bg-warn-soft font-medium text-warn"
+                        ? "border-wait bg-wait-soft font-medium text-wait"
                         : "border-rule bg-paper text-ink-2 hover:text-ink"
                     }`}
                   >
