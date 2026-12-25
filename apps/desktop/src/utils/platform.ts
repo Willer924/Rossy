@@ -26,6 +26,7 @@ export function getShortcutHints() {
     mac,
     search: mac ? "⌘K" : "Ctrl+K",
     settings: mac ? "⌘," : "Ctrl+,",
+    sidebar: mac ? "⌘B" : "Ctrl+B",
     inspector: mac ? "⌘\\" : "Ctrl+\\",
     navBack: mac ? "⌘←" : "Alt+←",
     navForward: mac ? "⌘→" : "Alt+→",
