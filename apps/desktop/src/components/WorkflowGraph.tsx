@@ -351,18 +351,16 @@ function lensOpacity(lensState: RossyFlowNodeData["lensState"], dimmed: boolean,
 function cardFrame({
   selected,
   unowned,
-  isGeneral = false,
 }: {
   selected: boolean;
   unowned: boolean;
   isGeneral?: boolean;
 }) {
-  const trackHint = isGeneral ? "border-t-2 border-t-rule-strong" : "";
   const base = unowned
-    ? `border border-dashed border-rule-strong ${trackHint}`
-    : `surface-plate ${trackHint}`;
+    ? "border border-dashed border-rule-strong"
+    : "surface-plate";
   return selected
-    ? `border border-accent ring-2 ring-accent/25 shadow-paper ${trackHint}`
+    ? "border border-accent ring-2 ring-accent/25 shadow-paper"
     : `${base} transition-[border-color,box-shadow] hover:border-rule-strong`;
 }
 

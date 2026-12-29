@@ -1153,16 +1153,10 @@ export function AuthScreen({
                 }`}
               >
                 {active && (
-                  <>
-                    <span
-                      aria-hidden
-                      className="absolute inset-x-0 top-0 h-0.5 bg-accent"
-                    />
-                    <span
-                      aria-hidden
-                      className="absolute inset-x-0 -bottom-px h-px bg-surface"
-                    />
-                  </>
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-0 -bottom-px h-px bg-surface"
+                  />
                 )}
                 <span className="truncate">{item.label}</span>
               </button>
