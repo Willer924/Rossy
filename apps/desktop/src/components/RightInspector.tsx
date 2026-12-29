@@ -1767,8 +1767,8 @@ export function RightInspector({
           })}
         </div>
 
-        {/* 3 Hairline Tabs with 2px Surgical Signal Accent Active Needle */}
-        <div role="tablist" className="mt-3 flex gap-6 text-body">
+        {/* 3 Tonal Segmented Tabs (zero edge accent bars) */}
+        <div role="tablist" className="mt-3 flex gap-1 pb-2 text-body">
           {tabs.map((tab) => (
             <button
               key={tab.id}
@@ -1777,10 +1777,10 @@ export function RightInspector({
               data-testid={`inspector-tab-${tab.id}`}
               aria-selected={focusTab === tab.id}
               onClick={() => setFocusTab(tab.id)}
-              className={`-mb-px inline-flex items-center gap-1.5 border-b-2 pb-2 transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-btn px-2.5 py-1 transition-colors ${
                 focusTab === tab.id
-                  ? "border-accent font-semibold text-ink"
-                  : "border-transparent text-ink-2 hover:text-ink"
+                  ? "bg-sunken font-semibold text-ink"
+                  : "font-medium text-ink-2 hover:bg-hover/60 hover:text-ink"
               }`}
             >
               <span>{tab.label}</span>

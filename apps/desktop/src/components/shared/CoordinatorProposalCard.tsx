@@ -788,17 +788,11 @@ export function CoordinatorProposalCard({
                       }
                     }}
                     className={`relative flex cursor-pointer flex-col justify-between p-4 transition-colors ${
-                      isSelected ? "bg-accent-soft/25" : "bg-surface hover:bg-paper/60"
+                      isSelected
+                        ? "bg-accent-soft/35 ring-1 ring-inset ring-accent/45"
+                        : "bg-surface hover:bg-paper/60"
                     }`}
                   >
-                    {/* Crisp 2px top active highlight bar on selected option */}
-                    {isSelected && (
-                      <span
-                        aria-hidden
-                        className="absolute inset-x-0 top-0 h-0.5 bg-accent"
-                      />
-                    )}
-
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">

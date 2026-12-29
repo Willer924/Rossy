@@ -755,7 +755,7 @@ export function InboxView({
         <div
           role="tablist"
           aria-label={t("待处理队列切换", "Inbox queue filter")}
-          className="flex items-center justify-between border-b border-rule px-3 pt-2"
+          className="flex items-center justify-between gap-1 border-b border-rule px-3 py-2"
         >
           {tabs.map((tab) => {
             const active = filterTab === tab.id;
@@ -769,8 +769,10 @@ export function InboxView({
                   setFilterTab(tab.id);
                   setFocusedIndex(0);
                 }}
-                className={`relative pb-2.5 px-1 text-caption font-medium transition-colors ${
-                  active ? "text-ink" : "text-ink-2 hover:text-ink"
+                className={`rounded-btn px-2 py-1 text-caption transition-colors ${
+                  active
+                    ? "bg-sunken font-semibold text-ink"
+                    : "font-medium text-ink-2 hover:bg-hover/60 hover:text-ink"
                 }`}
               >
                 <span>{tab.label}</span>
@@ -781,9 +783,6 @@ export function InboxView({
                 >
                   {tab.count}
                 </span>
-                {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-ink" />
-                )}
               </button>
             );
           })}
