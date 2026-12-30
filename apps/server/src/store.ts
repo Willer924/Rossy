@@ -5552,11 +5552,21 @@ export class RossyStore {
       scopeResolved?: boolean;
       resolvedNodeId?: string;
       resolvedMemberId?: string;
+      resolvedImpactReviewId?: string;
       nowIso?: string;
     },
   ): number {
     const nowIso = options.nowIso ?? new Date().toISOString();
     const pending = this.listCoordinatorProposals(projectId, { statuses: ["pending"], limit: 200 });
+    const openReviewsForArtifact = options.resolvedNodeId
+      ? this.listImpactReviews(projectId).filter(
+          (r) =>
+            r.artifactId === artifactId &&
+            r.decision === "review" &&
+            !r.resolution &&
+            r.id !== options.resolvedImpactReviewId,
+        )
+      : [];
     let changed = 0;
     for (const p of pending) {
       if (p.scenario !== "handoff_drift") continue;
@@ -5575,6 +5585,34 @@ export class RossyStore {
 
       if (options.resolvedNodeId && p.actionPayload.driftRole !== "unknown_scope_assist") {
         const targets = p.actionPayload.steeringTargets ?? [];
+        const hasOtherOpenReviewOnNode = openReviewsForArtifact.some(
+          (r) => r.nodeId === options.resolvedNodeId,
+        );
+        const prevLinked = p.actionPayload.linkedImpactReviewIds;
+        const nextLinked =
+          options.resolvedImpactReviewId && Array.isArray(prevLinked)
+            ? prevLinked.filter((id) => id !== options.resolvedImpactReviewId)
+            : prevLinked;
+
+        if (hasOtherOpenReviewOnNode) {
+          if (
+            Array.isArray(prevLinked) &&
+            Array.isArray(nextLinked) &&
+            nextLinked.length !== prevLinked.length
+          ) {
+            const nextPayload = { ...p.actionPayload, linkedImpactReviewIds: nextLinked };
+            this.db
+              .prepare(
+                `UPDATE coordinator_proposals
+                 SET action_payload_json = ?, updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(JSON.stringify(nextPayload), nowIso, p.id);
+            changed += 1;
+          }
+          continue;
+        }
+
         const remainingTargets = targets.filter((t) => {
           if (t.targetNodeId !== options.resolvedNodeId) return true;
           if (options.resolvedMemberId && t.targetMemberId !== options.resolvedMemberId) return true;
@@ -5590,7 +5628,11 @@ export class RossyStore {
           });
         } else {
           const nextTargets = Array.from(new Set(remainingTargets.map((t) => t.targetMemberId)));
-          const nextPayload = { ...p.actionPayload, steeringTargets: remainingTargets };
+          const nextPayload = {
+            ...p.actionPayload,
+            steeringTargets: remainingTargets,
+            ...(nextLinked ? { linkedImpactReviewIds: nextLinked } : {}),
+          };
           this.db
             .prepare(
               `UPDATE coordinator_proposals
@@ -6342,6 +6384,20 @@ export class RossyStore {
         "SELECT MAX(version) AS max_v FROM node_acceptance_briefs WHERE source_node_id = ?",
       )
       .get(sourceNodeId) as { max_v?: number | null } | undefined;
+    return Number(row?.max_v ?? 0) || 0;
+  }
+
+  getMaxAcceptanceBriefVersionForScope(
+    sourceNodeId: string,
+    businessRequestId?: string,
+  ): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(version) AS max_v
+         FROM node_acceptance_briefs
+         WHERE source_node_id = ? AND business_request_id IS ?`,
+      )
+      .get(sourceNodeId, businessRequestId ?? null) as { max_v?: number | null } | undefined;
     return Number(row?.max_v ?? 0) || 0;
   }
 

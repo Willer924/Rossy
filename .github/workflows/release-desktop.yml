@@ -133,7 +133,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      DEFAULT_SERVER_URL: ${{ vars.ROSSY_DEFAULT_SERVER_URL || 'http://39.107.191.223:4310' }}
+      DEFAULT_SERVER_URL: ${{ vars.ROSSY_DEFAULT_SERVER_URL || 'https://getrossy.me' }}
     steps:
       - name: Download all platform installers
         uses: actions/download-artifact@v4

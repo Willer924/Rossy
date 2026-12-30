@@ -304,10 +304,21 @@ export class DeliveryService {
           resolvedMemberId: auth.memberId,
         });
       }
+      // R8: re-evaluate active downstream review branches for session steering after scope confirmation.
+      this.host.realtime.broadcast({
+        event: "snapshot.changed",
+        projectId,
+        data: {
+          reason: "delivery.scope_confirmed",
+          nodeId: source.id,
+          artifactId: row.artifactId,
+        },
+      });
     } else if (next.resolution === "adopted" || next.resolution === "unaffected") {
       this.db.autoResolveHandoffProposalsForReview(projectId, row.artifactId, {
         resolvedNodeId: target.id,
         resolvedMemberId: auth.memberId,
+        resolvedImpactReviewId: row.id,
       });
     }
     this.notify(projectId);

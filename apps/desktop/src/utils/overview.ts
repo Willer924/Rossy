@@ -56,6 +56,9 @@ export function isMyConsent(item: Delivery, me: string) {
 }
 
 export function canReviewProposal(snapshot: ProjectSnapshot, item: CoordinatorProposal, me: string) {
+  if (item.actionPayload.driftRole === "unknown_scope_assist") {
+    return item.targetMemberIds.includes(me);
+  }
   return snapshot.project.adminMemberIds?.includes(me)
     || snapshot.members.some(m => m.id === me && m.workspaceRole === "admin")
     || item.targetMemberIds.includes(me)
@@ -178,8 +181,13 @@ export function overviewData(snapshot: ProjectSnapshot, nodes: EnrichedWorkNode[
       || Number(b.status === "awaiting_acceptance") - Number(a.status === "awaiting_acceptance")
       || b.updatedAt.localeCompare(a.updatedAt));
   const proposals = (snapshot.coordinatorProposals ?? [])
-    .filter(p => (!p.relatedNodeIds.length && nodes.length === snapshot.nodes.length)
-      || p.relatedNodeIds.some(id => byId.has(id)))
+    .filter(p => {
+      if (p.actionPayload.driftRole === "unknown_scope_assist" && !p.targetMemberIds.includes(me)) {
+        return false;
+      }
+      return (!p.relatedNodeIds.length && nodes.length === snapshot.nodes.length)
+        || p.relatedNodeIds.some(id => byId.has(id));
+    })
     .sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending")
       || Number(b.targetMemberIds.includes(me)) - Number(a.targetMemberIds.includes(me))
       || b.updatedAt.localeCompare(a.updatedAt));

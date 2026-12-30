@@ -331,7 +331,7 @@ export function InboxView({
         }
       } else if (key === "r") {
         const curr = activeItem;
-        if (curr?.kind === "request") {
+        if (curr?.kind === "request" && curr.req.request?.intent !== "handoff") {
           e.preventDefault();
           setReplyingReqId(curr.req.id);
           setQuickReplyText("");
@@ -340,6 +340,15 @@ export function InboxView({
         const curr = activeItem;
         if (curr?.kind === "request") {
           e.preventDefault();
+          if (curr.req.request?.intent === "handoff") {
+            onToast(
+              t(
+                "接手邀请请使用卡片底部的“接受接手 / 暂不接手 / 撤回邀请”按钮处理",
+                "Use the Accept, Decline, or Cancel Invite button to respond to a handoff invitation",
+              ),
+            );
+            return;
+          }
           void handleResolveRequest(curr.req);
         }
       }
@@ -485,6 +494,33 @@ export function InboxView({
       }
       case "request": {
         const blocking = Boolean(item.req.request?.blocking);
+        const intent = item.req.request?.intent ?? "ask";
+        if (item.queue === "waiting" && intent === "handoff") {
+          const targets = item.req.request?.targetMemberIds ?? [];
+          return {
+            kicker: t("等待对方 · 接手邀请", "Waiting · Handoff Invite"),
+            kickerTone: "text-wait",
+            isPrivate: false,
+            title: item.req.body,
+            memberIds: targets.length > 0 ? targets.slice(0, 1) : [item.req.authorMemberId],
+            statusTag: t("待确认", "PENDING"),
+            statusTone: "text-wait",
+          };
+        }
+        if (intent === "handoff") {
+          return {
+            kicker:
+              item.req.request?.handoffMode === "add_co_owner"
+                ? t("接手邀请 · 共同交付", "Handoff · Co-owner")
+                : t("接手邀请 · 移交主责", "Handoff · Primary"),
+            kickerTone: "text-wait",
+            isPrivate: false,
+            title: item.req.body,
+            memberIds: [item.req.authorMemberId],
+            statusTag: t("需确认", "HANDOFF"),
+            statusTone: "text-wait",
+          };
+        }
         return {
           kicker: blocking
             ? t("协作请求 · 阻塞下游", "Request · Blocking")
@@ -700,14 +736,24 @@ export function InboxView({
               <span className="hardware-keycap">↵</span>
               <span>{t("打开", "Open")}</span>
             </span>
-            <span className="hidden items-center gap-1 sm:inline-flex">
-              <span className="hardware-keycap">R</span>
-              <span>{t("回复", "Reply")}</span>
-            </span>
-            <span className="hidden items-center gap-1 sm:inline-flex">
-              <span className="hardware-keycap">E</span>
-              <span>{t("解决", "Done")}</span>
-            </span>
+            {activeItem?.kind === "request" && activeItem.req.request?.intent === "handoff" ? (
+              <span className="hidden text-ink-3 sm:inline">
+                {t("使用卡片按钮接受、暂不接手或撤回邀请", "Use card buttons to accept, decline, or cancel")}
+              </span>
+            ) : (
+              <>
+                <span className="hidden items-center gap-1 sm:inline-flex">
+                  <span className="hardware-keycap">R</span>
+                  <span>{t("回复", "Reply")}</span>
+                </span>
+                {!(activeItem?.kind === "request" && activeItem.req.request?.requiresBusinessAcceptance) && (
+                  <span className="hidden items-center gap-1 sm:inline-flex">
+                    <span className="hardware-keycap">E</span>
+                    <span>{t("解决", "Done")}</span>
+                  </span>
+                )}
+              </>
+            )}
           </div>
           <span className="font-mono tabular-nums">
             {visibleItems.length > 0
@@ -772,7 +818,10 @@ export function InboxView({
               <div className="rd-row">
                 <span className="rd-fill text-caption text-ink-2">
                   {current.until ? t("下次提醒", "Reminder") + " · " + new Date(current.until).toLocaleString() :
-                    current.primary.queue === "waiting" ? t("已授权，等待领取或回执", "Authorized, awaiting receipt") :
+                    current.primary.queue === "waiting"
+                      ? current.primary.kind === "request" && current.primary.req.request?.intent === "handoff"
+                        ? t("已发出接手邀请，等待对方确认；确认前可随时撤回", "Handoff invite sent; awaiting response or cancel anytime")
+                        : t("已授权，等待领取或回执", "Authorized, awaiting receipt") :
                     current.blocking ? t("有协作请求阻塞后续工作", "A request is blocking work") :
                     t("本人的待处理事项", "Your action")}
                 </span>
@@ -1419,7 +1468,7 @@ export function InboxView({
                       </div>
                     )}
 
-                    {reqDsp?.status === "consumed_by_agent" ? (
+                    {(!isHandoffInvite || isTargetMe) && (reqDsp?.status === "consumed_by_agent" ? (
                       <span className="inline-flex items-center gap-1.5 rounded-tag border border-done/30 bg-done-soft px-2.5 py-1 text-caption font-medium text-done">
                         <AgentBrandIcon
                           kind={reqDsp.consumedByAgentName ?? "codex"}
@@ -1450,7 +1499,7 @@ export function InboxView({
                           ? t("等待确认…", "Awaiting confirmation…")
                           : t("选择 Agent 并授权", "Review access")}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               );

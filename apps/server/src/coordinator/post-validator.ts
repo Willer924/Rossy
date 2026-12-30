@@ -207,6 +207,15 @@ export function validateCoordinatorProposalDraft(
   for (const prev of ctx.recentProposals) {
     if (prev.scenario !== draft.scenario) continue;
     if (prev.status !== "pending" && prev.status !== "dismissed") continue;
+    // R8: publisher-only `unknown_scope_assist` and downstream `session_steering` are independent roles;
+    // an existing or auto-dismissed scope-assist card must never suppress downstream session steering.
+    if (
+      draft.scenario === "handoff_drift" &&
+      (prev.actionPayload.driftRole ?? "session_steering") !==
+        (draft.actionPayload.driftRole ?? "session_steering")
+    ) {
+      continue;
+    }
     const prevTs = Date.parse(prev.createdAt);
     if (!Number.isFinite(prevTs) || prevTs < cutoffMs) continue;
     const sharesNode = prev.relatedNodeIds.some((nid) => relatedNodeIds.includes(nid));

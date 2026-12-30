@@ -647,13 +647,7 @@ export class ProjectNodeService {
     const nameOf = (id: string) => members.find((m) => m.id === id)?.displayName ?? id;
 
     if (input.mode === "triage") {
-      const updated: StoredWorkNode = {
-        ...node,
-        ownerMemberIds: [],
-        updatedAt: now,
-      };
-      delete updated.primaryOwnerMemberId;
-      this.store.upsertNode(updated);
+      // R2 invariant: launching triage preserves current owners & primaryOwner until recipient accepts handoff.
       const reqItem = this.host.collab.createRequest({
         nodeId: node.id,
         authorMemberId: input.actorMemberId,
@@ -667,7 +661,7 @@ export class ProjectNodeService {
         autoScheduleTriage: false,
       });
       const triageOutcome = this.host.collab.simulateMultiAgentTriage(reqItem.request!.requestId);
-      const refreshed = this.store.getNode(node.id) ?? updated;
+      const refreshed = this.store.getNode(node.id) ?? node;
       return { node: refreshed, triageOutcome };
     }
 

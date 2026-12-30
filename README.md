@@ -11,9 +11,9 @@
   <p>
     <a href="https://getrossy.me"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
-    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.4"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.4-3b6fd4.svg" alt="Release v0.1.0-beta.4" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.5"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.5-3b6fd4.svg" alt="Release v0.1.0-beta.5" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.6%20(27%20Tools)-c4452b.svg" alt="MCP v0.6 (27 Tools)" />
+    <img src="https://img.shields.io/badge/MCP-v0.7%20(27%20Tools)-c4452b.svg" alt="MCP v0.7 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
     <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
@@ -76,13 +76,12 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 
 ---
 
-## 最新版本动态（`v0.1.0-beta.4`）
+## 最新版本动态（`v0.1.0-beta.5`）
 
-- **双向企业 IM 协同桥与飞书云文档快照**：支持飞书 / 钉钉 / 企业微信双向交互卡片、群聊 `@Rossy` 提单与飞书 `/docx/`、`/wiki/` 自动快照，并通过全套安全加固（强加密校验、防重放、SSRF 防护、绑定越权隔离与 `group_only` 零泄露）。
-- **研发 → 非研发交付验收清单闭环**：新增 `AcceptanceBrief`、MCP Tool #27 `rossy_publish_acceptance_brief`、PR 合并自动草拟、L2 研发 5 秒预审、Rossy UI / IM 1v1 验收卡片与打回自动建阻塞单闭环。
-- **有界 3 轮多 Agent 协商闭环**：升级 Rossy Steward 至 `R1 → R2 → R3` 确定性协商状态机（停滞熔断、R3 必停机、共识沉淀 Team Lore、方案 A vs B 决策矩阵）。
-- **Opt-In 本机只读主动响应器**：桌面端新增默认关闭的 Rust 只读沙箱评估器、脏工作区熔断、多设备原子租约防重复、执行审计日志与 Codex 活跃会话热注入。
-- **`⌘K` 全局命令面板与分组列表双视图**：支持全局快捷键检索/审批与按状态/负责人/轨道/小组分组列表及常用视图预设。
+- **项目总览与按成果版本复核（Project Overview + Delivery Ledger）**：新增项目总览、DAG 画布与分组列表三视图，支持文档规则标记、引用版本登记、发布前影响预览、直接升版自动延续未知范围复核台账以及个人待处理队列合并（按成果版本 / 请求聚合与“上次访问以来变化”提示）。
+- **主责人、共同交付与请求意图分离（P0 治理闭环）**：引入 `primaryOwnerMemberId` 与 `ask / handoff / accept / deliver` 四态互斥意图；普通答疑不再污染负责人名单，跨人接手强制经由本人显式确认（`replace_primary` 默认移出原主责，支持 `retainPreviousOwner`），并打通 IM 接手卡片、发起方撤回与 Agent 普通回复防误关保护。
+- **Steward 与 ImpactReview 统一边界**：`keep` 分支 0-Token 硬静音，`unknown` 分支仅向发布人展示范围预判辅助（严格隔离下游与旁观者），`review` 分支仅在下游存在活跃 `AgentSession` 时提供运行中会话纠偏并与复核闭环双向同步。
+- **插件 v0.7.0 原子安全升级 & Atelier UI 焕新**：MCP / Hook / Skill 全面升至 `v0.7.0`（支持 `--upgrade` 复用本机配置、Codex TOML 注释感知解析与原子校验替换），同步完成 Atelier Instrument 视觉与 4px/8px 设计令牌对齐。
 
 ---
 

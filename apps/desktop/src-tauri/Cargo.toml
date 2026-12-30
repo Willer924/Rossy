@@ -1,6 +1,6 @@
 [package]
 name = "rossy-desktop"
-version = "0.1.0"
+version = "0.1.0-beta.5"
 description = "Rossy Native Desktop App - Multiplayer x Multi-Agent Collaboration Hub"
 authors = ["Rossy Team"]
 edition = "2021"

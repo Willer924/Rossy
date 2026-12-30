@@ -7,6 +7,7 @@ import {
   Layers, Mail, Maximize, Minus, Plus, Rows3,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { resolveNodeAccountability } from "../../../../../packages/protocol/src/permissions.ts";
 import { useI18n } from "../../i18n";
 import type { EnrichedWorkNode, ProjectSnapshot } from "../../types";
 import type { Delivery, OverviewData } from "../../utils/overview";
@@ -47,7 +48,9 @@ function OverviewTile({ data, width }: NodeProps<Tile>) {
   const n = members[0];
   const folded = members.length > 1;
   const done = members.filter(m => m.derivedState.status === "completed").length;
-  const owner = n.ownerMemberIds[0];
+  const accountability = resolveNodeAccountability(n);
+  const owner = accountability.primaryOwnerId;
+  const multiOwnerNoPrimary = !owner && n.ownerMemberIds.length > 1;
   const isReview = action?.kind === "review";
   const isAcceptance = action?.kind === "acceptance";
   const brief = isAcceptance ? snapshot.acceptanceBriefs?.find(b => b.id === action.id) : undefined;
@@ -84,8 +87,18 @@ function OverviewTile({ data, width }: NodeProps<Tile>) {
         </span>
       </> : <>
         {!vertical && <span className="flex max-w-full items-center gap-1">
-          {owner ? <Person snapshot={snapshot} id={owner} compact/> : <span className="text-caption opacity-75">{t("未分配", "Unassigned")}</span>}
-          {n.ownerMemberIds.length > 1 && <span className="text-caption">+{n.ownerMemberIds.length - 1}</span>}
+          {owner ? (
+            <>
+              <Person snapshot={snapshot} id={owner} compact/>
+              {n.ownerMemberIds.length > 1 && <span className="text-caption">+{n.ownerMemberIds.length - 1}</span>}
+            </>
+          ) : multiOwnerNoPrimary ? (
+            <span className="truncate text-caption opacity-80">
+              {t(`共 ${n.ownerMemberIds.length} 人 · 待定主责`, `${n.ownerMemberIds.length} owners · primary TBD`)}
+            </span>
+          ) : (
+            <span className="text-caption opacity-75">{t("未分配", "Unassigned")}</span>
+          )}
         </span>}
         <span className="ov-compact-label max-w-full truncate text-caption">
           {n.derivedState.businessAcceptance ? <span className="text-wait">{n.derivedState.businessAcceptance === "merged"
@@ -161,26 +174,58 @@ function MapBody({ storageKey, selected, pending, changed, snapshot, nodes, data
   const cameraKey = storageKey + (vertical ? ":portrait" : ":landscape");
   const lastBoard = useRef<{key: string; width:number; height:number} | null>(null);
   const lastSelection = useRef<string | null>(null);
-  const viewport = useMemo(() => {
+  const manualCameraRef = useRef<boolean>(false);
+  const programmaticMoveRef = useRef<boolean>(false);
+  const TOP_SAFE_INSET = 56;
+  const graphBounds = useMemo(() => {
     const boxes = graph.clusters.map(c => overviewGeometry(c, width, height, graph.size));
     const left = Math.min(...boxes.map(b => b.position.x));
     const top = Math.min(...boxes.map(b => b.position.y));
     const right = Math.max(...boxes.map(b => b.position.x + b.width));
     const bottom = Math.max(...boxes.map(b => b.position.y + b.height));
+    return { left, top, right, bottom };
+  }, [width, height, graph]);
+  const viewport = useMemo(() => {
+    const { left, top, right, bottom } = graphBounds;
+    const usableHeight = Math.max(80, height - TOP_SAFE_INSET - 24);
     const zoom = Math.max(fit.minZoom, Math.min(fit.maxZoom,
-      (width - 32) / Math.max(1, right - left), (height - 28) / Math.max(1, bottom - top)));
-    return {x:(width - (right + left) * zoom)/2, y:(height - (bottom + top) * zoom)/2, zoom};
-  }, [width,height,graph]);
+      (width - 32) / Math.max(1, right - left), usableHeight / Math.max(1, bottom - top)));
+    const x = (width - (right + left) * zoom) / 2;
+    const centeredY = TOP_SAFE_INSET + (usableHeight - (bottom - top) * zoom) / 2 - top * zoom;
+    const y = Math.max(centeredY, TOP_SAFE_INSET - top * zoom);
+    return { x, y, zoom };
+  }, [width, height, graphBounds]);
   useEffect(() => {
     if (width < 100 || height < 80 || !flow.viewportInitialized) return;
     const frame = requestAnimationFrame(() => {
       const previous = lastBoard.current;
-      if (!previous || previous.key !== cameraKey ||
-          Math.abs(previous.width - width) > width * .25 || Math.abs(previous.height - height) > height * .35) {
-        const saved = !previous || previous.key !== cameraKey ? readCamera(cameraKey) : undefined;
-        lastBoard.current = {key:cameraKey,width,height};
-        void flow.setViewport(saved ?? viewport);
+      const keyChanged = !previous || previous.key !== cameraKey;
+      const sizeChanged = Boolean(previous && (previous.width !== width || previous.height !== height));
+      const largeResize = Boolean(
+        previous && (Math.abs(previous.width - width) > width * .25 || Math.abs(previous.height - height) > height * .35),
+      );
+      if (keyChanged) {
+        const saved = readCamera(cameraKey);
+        manualCameraRef.current = Boolean(saved);
+        lastBoard.current = { key: cameraKey, width, height };
+        const targetView = saved
+          ? {
+              ...saved,
+              y: Math.max(saved.y, TOP_SAFE_INSET - graphBounds.top * saved.zoom),
+            }
+          : viewport;
+        programmaticMoveRef.current = true;
+        void flow.setViewport(targetView).finally(() => {
+          programmaticMoveRef.current = false;
+        });
         if (!saved) { lastSelection.current = selected; return; }
+      } else if (sizeChanged && (!manualCameraRef.current || largeResize)) {
+        lastBoard.current = { key: cameraKey, width, height };
+        programmaticMoveRef.current = true;
+        void flow.setViewport(viewport).finally(() => {
+          programmaticMoveRef.current = false;
+        });
+        if (!manualCameraRef.current) { lastSelection.current = selected; return; }
       }
       if (selected !== lastSelection.current) {
         lastSelection.current = selected;
@@ -190,12 +235,16 @@ function MapBody({ storageKey, selected, pending, changed, snapshot, nodes, data
         const { x, y, zoom } = flow.getViewport();
         const cx = box.position.x + box.width / 2;
         const cy = box.position.y + box.height / 2;
-        if (cx * zoom + x < 36 || cx * zoom + x > width - 36 || cy * zoom + y < 26 || cy * zoom + y > height - 26)
-          void flow.setCenter(cx, cy, { zoom });
+        if (cx * zoom + x < 36 || cx * zoom + x > width - 36 || cy * zoom + y < TOP_SAFE_INSET + 16 || cy * zoom + y > height - 26) {
+          programmaticMoveRef.current = true;
+          void flow.setCenter(cx, cy, { zoom }).finally(() => {
+            programmaticMoveRef.current = false;
+          });
+        }
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [flow, selected, cameraKey, viewport, width, height, graph]);
+  }, [flow, selected, cameraKey, viewport, width, height, graph, graphBounds]);
 
   const receipts = new Map<string, Delivery>();
   const deliveries = versions && versionItem
@@ -268,7 +317,13 @@ function MapBody({ storageKey, selected, pending, changed, snapshot, nodes, data
     <div className="relative min-h-0 flex-1">
       <ReactFlow<Tile, Link> nodes={tiles} edges={links} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         minZoom={fit.minZoom} maxZoom={1.9}
-        onMoveEnd={(_, view)=>{ if (lastBoard.current?.key === cameraKey) saveCamera(cameraKey,view); }} nodesDraggable={false}
+        onMoveEnd={(evt, view)=>{
+          if (programmaticMoveRef.current) return;
+          if (evt && lastBoard.current?.key === cameraKey) {
+            manualCameraRef.current = true;
+            saveCamera(cameraKey, view);
+          }
+        }} nodesDraggable={false}
         nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false}
         deleteKeyCode={null} zoomOnDoubleClick={false} proOptions={{ hideAttribution: true }}
         aria-label={t("项目依赖图", "Project dependency graph")}/>
@@ -295,7 +350,13 @@ function MapBody({ storageKey, selected, pending, changed, snapshot, nodes, data
         <div className="ov-tools">
           <button type="button" aria-label={t("缩小", "Zoom out")} onClick={() => void flow.zoomOut()}><Minus size={15}/></button>
           <button type="button" aria-label={t("显示全图", "Fit graph")} title={t("显示全图", "Fit graph")}
-            onClick={() => void flow.setViewport(viewport)}><Maximize size={14}/></button>
+            onClick={() => {
+              manualCameraRef.current = false;
+              programmaticMoveRef.current = true;
+              void flow.setViewport(viewport).finally(() => {
+                programmaticMoveRef.current = false;
+              });
+            }}><Maximize size={14}/></button>
           <button type="button" aria-label={t("放大", "Zoom in")} onClick={() => void flow.zoomIn()}><Plus size={15}/></button>
         </div>
       </div>

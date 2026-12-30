@@ -147,9 +147,11 @@ export function RightInspector({
   const [selectedTargetsState, setSelectedTargets] = useState<string[]>([]);
   const selectedTargets = selectedTargetsState;
   const [priority, setPriority] = useState<PriorityLevel>("P2");
-  const [requestIntent, setRequestIntent] = useState<"ask" | "handoff" | "deliver">("ask");
+  const [requestIntent, setRequestIntent] = useState<"ask" | "handoff" | "accept" | "deliver">("ask");
   const [handoffMode, setHandoffMode] = useState<"replace_primary" | "add_co_owner">("replace_primary");
   const [retainPreviousOwner, setRetainPreviousOwner] = useState(false);
+  const [decliningThreadReqId, setDecliningThreadReqId] = useState<string | null>(null);
+  const [threadDeclineReason, setThreadDeclineReason] = useState("");
   const [blocking, setBlocking] = useState(false);
   const [business, setBusiness] = useState(false);
   const [groundingEventIdState, setGroundingEventId] = useState<string | null>(null);
@@ -349,11 +351,52 @@ export function RightInspector({
   );
 
   function toggleTarget(memberId: string) {
-    setSelectedTargets((prev) =>
-      prev.includes(memberId)
-        ? prev.filter((id) => id !== memberId)
-        : [...prev, memberId],
-    );
+    setSelectedTargets((prev) => {
+      if (prev.includes(memberId)) {
+        return prev.filter((id) => id !== memberId);
+      }
+      if (
+        composerMode === "request" &&
+        requestIntent === "handoff" &&
+        handoffMode === "replace_primary"
+      ) {
+        return [memberId];
+      }
+      return [...prev, memberId];
+    });
+  }
+
+  async function handleRespondHandoffInThread(
+    requestId: string,
+    decision: "accept" | "decline" | "cancel",
+    reason?: string,
+  ) {
+    if (decision === "decline" && !(reason ?? "").trim()) {
+      onToast("请填写拒绝接手的简短原因");
+      return;
+    }
+    setBusy(true);
+    try {
+      await rossyApi.respondHandoffRequest({
+        requestId,
+        decision,
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      });
+      setDecliningThreadReqId(null);
+      setThreadDeclineReason("");
+      onToast(
+        decision === "accept"
+          ? "已确认接手节点责任（不会自动授权你的个人 Agent）"
+          : decision === "decline"
+            ? "已婉拒接手邀请，当前责任保持不变"
+            : "已撤回接手邀请",
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleClaimCurrentNode(targetNode: EnrichedWorkNode) {
@@ -564,29 +607,58 @@ export function RightInspector({
         });
         onToast(`已在 ${targetNode.title} 下创建子项`);
       } else {
-        const effectiveIntent = business ? "accept" : requestIntent;
-        await rossyApi.createRequest({
-          nodeId: targetNode.id,
-          authorMemberId: currentMemberId,
-          body: text.trim(),
-          targetMemberIds: selectedTargets,
-          intent: effectiveIntent,
-          ...(effectiveIntent === "handoff" ? { handoffMode } : {}),
-          ...(effectiveIntent === "handoff" && handoffMode === "replace_primary" && retainPreviousOwner
-            ? { retainPreviousOwner: true }
-            : {}),
-          priority,
-          blocking,
-          requiresBusinessAcceptance: business,
-          acceptanceCriteria: [],
-        });
-        onToast(
-          effectiveIntent === "handoff"
-            ? "接手邀请已发出，对方确认前仍由原负责人负责"
-            : selectedTargets.length === 0
-              ? "请求已发出，等待分配"
-              : "请求已发出",
-        );
+        const effectiveIntent = requestIntent;
+        const effectiveRequiresBusiness = effectiveIntent === "accept";
+        if (
+          effectiveIntent === "handoff" &&
+          handoffMode === "add_co_owner" &&
+          selectedTargets.length > 1
+        ) {
+          for (const targetId of selectedTargets) {
+            await rossyApi.createRequest({
+              nodeId: targetNode.id,
+              authorMemberId: currentMemberId,
+              body: text.trim(),
+              targetMemberIds: [targetId],
+              intent: "handoff",
+              handoffMode: "add_co_owner",
+              priority,
+              blocking,
+              requiresBusinessAcceptance: false,
+              acceptanceCriteria: [],
+            });
+          }
+          onToast(
+            `已分别向 ${selectedTargets.length} 位成员发出共同交付接手邀请，每人需独立确认`,
+          );
+        } else {
+          await rossyApi.createRequest({
+            nodeId: targetNode.id,
+            authorMemberId: currentMemberId,
+            body: text.trim(),
+            targetMemberIds: selectedTargets,
+            intent: effectiveIntent,
+            ...(effectiveIntent === "handoff" ? { handoffMode } : {}),
+            ...(effectiveIntent === "handoff" &&
+            handoffMode === "replace_primary" &&
+            retainPreviousOwner
+              ? { retainPreviousOwner: true }
+              : {}),
+            priority,
+            blocking,
+            requiresBusinessAcceptance: effectiveRequiresBusiness,
+            acceptanceCriteria: [],
+          });
+          onToast(
+            effectiveIntent === "handoff"
+              ? "接手邀请已发出，对方确认前仍由原负责人负责"
+              : effectiveIntent === "accept"
+                ? "业务验收请求已发出"
+                : selectedTargets.length === 0
+                  ? "请求已发出，等待分配"
+                  : "请求已发出",
+          );
+        }
       }
       setText("");
       setSelectedTargets([]);
@@ -2095,38 +2167,136 @@ export function RightInspector({
 
                         <div className="mt-0.5 whitespace-pre-wrap text-body text-ink">{item.body}</div>
 
-                        {item.request && (
-                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-caption text-ink-2">
-                            <div>
-                              {item.request.targetMemberIds.length > 0
-                                ? `给 ${item.request.targetMemberIds.map(memberName).join("、")}`
-                                : "没指定人，由各 Agent 判断该谁接"}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {isExplicitDemoTools && item.request.status === "triaging" && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleSimulateTriage(item.request!.requestId)}
-                                  className="rounded-btn px-1.5 py-0.5 font-medium text-wait hover:bg-wait-soft disabled:opacity-50"
-                                >
-                                  立即分配
-                                </button>
+                        {item.request && (() => {
+                          const reqMeta = item.request;
+                          const isPendingHandoff =
+                            reqMeta.intent === "handoff" &&
+                            reqMeta.status !== "resolved" &&
+                            (!reqMeta.handoffDecision || reqMeta.handoffDecision === "pending");
+                          const isHandoffTargetMe = reqMeta.targetMemberIds.includes(currentMemberId);
+                          const nodeAcc = resolveNodeAccountability(node);
+                          const canCancelHandoff =
+                            isPendingHandoff &&
+                            (item.authorMemberId === currentMemberId ||
+                              nodeAcc.primaryOwnerId === currentMemberId ||
+                              node.ownerMemberIds.includes(currentMemberId) ||
+                              Boolean(snapshot.project.adminMemberIds?.includes(currentMemberId)));
+                          const isDecliningThis = decliningThreadReqId === reqMeta.requestId;
+                          return (
+                            <div className="mt-1.5 space-y-1.5 text-caption text-ink-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {reqMeta.intent === "handoff" && (
+                                    <span className="rounded-tag bg-wait-soft px-1.5 py-0.5 font-medium text-wait">
+                                      {reqMeta.handoffMode === "add_co_owner"
+                                        ? "邀请共同交付"
+                                        : "邀请接手主责"}
+                                      {reqMeta.handoffDecision && reqMeta.handoffDecision !== "pending"
+                                        ? ` · ${
+                                            reqMeta.handoffDecision === "accepted"
+                                              ? "已接手"
+                                              : reqMeta.handoffDecision === "declined"
+                                                ? "已婉拒"
+                                                : "已撤回"
+                                          }`
+                                        : " · 待确认"}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {reqMeta.targetMemberIds.length > 0
+                                      ? `给 ${reqMeta.targetMemberIds.map(memberName).join("、")}`
+                                      : "没指定人，由各 Agent 判断该谁接"}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {isPendingHandoff && isHandoffTargetMe && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleRespondHandoffInThread(reqMeta.requestId, "accept")
+                                        }
+                                        className="rounded-btn bg-ink px-2 py-0.5 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                                      >
+                                        接受接手
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setDecliningThreadReqId(isDecliningThis ? null : reqMeta.requestId);
+                                          setThreadDeclineReason("");
+                                        }}
+                                        className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                                      >
+                                        暂不接手
+                                      </button>
+                                    </>
+                                  )}
+                                  {canCancelHandoff && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleRespondHandoffInThread(reqMeta.requestId, "cancel")
+                                      }
+                                      className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                                    >
+                                      撤回邀请
+                                    </button>
+                                  )}
+                                  {isExplicitDemoTools && reqMeta.status === "triaging" && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleSimulateTriage(reqMeta.requestId)}
+                                      className="rounded-btn px-1.5 py-0.5 font-medium text-wait hover:bg-wait-soft disabled:opacity-50"
+                                    >
+                                      立即分配
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMode("subnode");
+                                      setGroundingEventId(item.id);
+                                      onToast("已引用这条请求。在下方写子项标题即可拆分");
+                                    }}
+                                    className="rounded-btn px-1.5 py-0.5 font-medium text-ink-2 hover:bg-sunken hover:text-ink"
+                                  >
+                                    拆成子项
+                                  </button>
+                                </div>
+                              </div>
+                              {isDecliningThis && (
+                                <div className="flex flex-wrap items-center gap-1.5 rounded-tag border border-rule bg-paper p-2">
+                                  <input
+                                    type="text"
+                                    value={threadDeclineReason}
+                                    onChange={(e) => setThreadDeclineReason(e.target.value)}
+                                    placeholder="填写暂不接手的简短原因..."
+                                    className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2 py-1 text-caption text-ink outline-none focus:border-ink"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy || !threadDeclineReason.trim()}
+                                    onClick={() =>
+                                      void handleRespondHandoffInThread(
+                                        reqMeta.requestId,
+                                        "decline",
+                                        threadDeclineReason,
+                                      )
+                                    }
+                                    className="rounded-btn bg-ink px-2.5 py-1 font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                                  >
+                                    确认拒绝
+                                  </button>
+                                </div>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setComposerMode("subnode");
-                                  setGroundingEventId(item.id);
-                                  onToast("已引用这条请求。在下方写子项标题即可拆分");
-                                }}
-                                className="rounded-btn px-1.5 py-0.5 font-medium text-ink-2 hover:bg-sunken hover:text-ink"
-                              >
-                                拆成子项
-                              </button>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {item.reply && item.reply.evidence.length > 0 && (
                           <ul className="mt-1.5 space-y-0.5 text-caption text-ink-2">
@@ -3071,10 +3241,12 @@ export function RightInspector({
                         />
                         阻塞
                       </label>
-                      <label className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-ink-2">
-                        <input type="checkbox" className="accent-ink" checked={business} onChange={e=>setBusiness(e.target.checked)}/>
-                        需业务验收
-                      </label>
+                      {composerMode === "subnode" && (
+                        <label className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-ink-2">
+                          <input type="checkbox" className="accent-ink" checked={business} onChange={e=>setBusiness(e.target.checked)}/>
+                          需业务验收
+                        </label>
+                      )}
                     </>
                   )}
                   <button
@@ -3097,13 +3269,19 @@ export function RightInspector({
                       [
                         ["ask", "请答复"],
                         ["handoff", "请接手"],
+                        ["accept", "请业务验收"],
                         ["deliver", "请产出前置"],
                       ] as const
                     ).map(([intentKey, label]) => (
                       <button
                         key={intentKey}
                         type="button"
-                        onClick={() => setRequestIntent(intentKey)}
+                        onClick={() => {
+                          setRequestIntent(intentKey);
+                          if (intentKey === "handoff" && handoffMode === "replace_primary" && selectedTargets.length > 1) {
+                            setSelectedTargets((prev) => prev.slice(0, 1));
+                          }
+                        }}
                         className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
                           requestIntent === intentKey
                             ? "bg-surface text-ink ring-1 ring-rule"
@@ -3121,7 +3299,10 @@ export function RightInspector({
                           type="radio"
                           name="rossy-handoff-mode"
                           checked={handoffMode === "replace_primary"}
-                          onChange={() => setHandoffMode("replace_primary")}
+                          onChange={() => {
+                            setHandoffMode("replace_primary");
+                            setSelectedTargets((prev) => (prev.length > 1 ? prev.slice(0, 1) : prev));
+                          }}
                           className="accent-ink"
                         />
                         移交主责
@@ -3146,6 +3327,11 @@ export function RightInspector({
                           />
                           保留我共同交付
                         </label>
+                      )}
+                      {handoffMode === "add_co_owner" && selectedTargets.length > 1 && (
+                        <span className="text-ink-3">
+                          已选 {selectedTargets.length} 人，将分别发出独立邀请
+                        </span>
                       )}
                     </div>
                   )}

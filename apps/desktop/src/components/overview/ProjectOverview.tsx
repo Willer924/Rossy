@@ -49,11 +49,12 @@ function DockHome({ data, me, open, count, openInbox }: { count: number; openInb
   const { reviewCount, unknownCount } = data;
   const revision = versions.find(d => d.unknownImpactCount) ?? versions.find(d => d.pendingImpactCount) ?? older[0] ?? first;
   const impactCaption = [
+    unknownCount ? t(`${unknownCount} 项需我确认范围`, `${unknownCount} scope to confirm`) : "",
     reviewCount ? t(`${reviewCount} 项待复核`, `${reviewCount} to review`) : "",
-    unknownCount ? t(`${unknownCount} 项影响待确认`, `${unknownCount} unconfirmed`) : "",
   ].filter(Boolean).join(" · ");
   const checks = briefs.filter(b => !b.superseded && b.status === "awaiting_acceptance");
-  const reviews = proposals.filter(p => p.status === "pending");
+  const planProposals = proposals.filter(p => p.actionPayload.driftRole !== "unknown_scope_assist");
+  const reviews = planProposals.filter(p => p.status === "pending");
   const agentsRead = deliveries.filter(d => d.status === "current").length;
   const firstCheck = checks[0];
   const checkSource = firstCheck && data.byId.get(firstCheck.sourceNodeId);
@@ -77,10 +78,10 @@ function DockHome({ data, me, open, count, openInbox }: { count: number; openInb
       : briefs.length ? t(`${briefs.length} 份验收记录`, `${briefs.length} acceptance records`) : t("暂无验收记录", "No checklists yet"),
     review: reviews.length === 1 && reviewNode && optionCount > 0 ?
       t(`${reviewNode.title} · ${optionCount} 个方案`, `${reviewNode.title} · ${optionCount} options`)
-      : reviews.length ? t(`${reviews.length} 项提案待评审`, `${reviews.length} pending review`)
-      : proposals.length ? t(`${proposals.length} 项提案记录`, `${proposals.length} proposals`) : t("暂无评审记录", "No proposals yet"),
+      : reviews.length ? t(`${reviews.length} 项方案待评审`, `${reviews.length} pending review`)
+      : planProposals.length ? t(`${planProposals.length} 项方案记录`, `${planProposals.length} proposals`) : t("暂无评审记录", "No proposals yet"),
   };
-  const ids = { handoff: first?.id, versions: revision?.id ?? data.versions[0]?.id, acceptance: briefs[0]?.id, review: proposals[0]?.id };
+  const ids = { handoff: first?.id, versions: revision?.id ?? data.versions[0]?.id, acceptance: briefs[0]?.id, review: planProposals[0]?.id ?? proposals[0]?.id };
   return <div className="ov-home">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-title font-semibold tracking-tight">{t("项目概览", "Project overview")}</h2>

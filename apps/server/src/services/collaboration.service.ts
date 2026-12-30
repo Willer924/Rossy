@@ -191,8 +191,20 @@ export class CollaborationService {
     const now = new Date().toISOString();
     const requestId = `req_${randomUUID().slice(0, 8)}`;
     const targets = Array.from(new Set((input.targetMemberIds ?? []).filter(Boolean)));
+    if (
+      input.requiresBusinessAcceptance === true &&
+      input.intent !== undefined &&
+      input.intent !== "accept"
+    ) {
+      throw this.host.access.httpError(
+        "“需业务验收”不能与请答复、请接手或请产出前置同时生效；请直接选择“请业务验收”，如需先移交再验收请分两条请求发起",
+        400,
+      );
+    }
     const effectiveIntent: RequestIntent =
       input.intent ?? (input.requiresBusinessAcceptance ? "accept" : "ask");
+    const effectiveRequiresBusinessAcceptance =
+      effectiveIntent === "accept" || Boolean(input.requiresBusinessAcceptance);
     const handoffMode: HandoffTransferMode | undefined =
       effectiveIntent === "handoff" ? (input.handoffMode ?? "replace_primary") : undefined;
 
@@ -211,8 +223,11 @@ export class CollaborationService {
     }
 
     if (effectiveIntent === "handoff") {
-      if (handoffMode === "replace_primary" && targets.length > 1) {
-        throw this.host.access.httpError("移交唯一主责人时只能指定 1 位目标成员", 400);
+      if (targets.length > 1) {
+        throw this.host.access.httpError(
+          "每张接手邀请只面向 1 位目标成员；如需邀请多位共同交付人，请分别发起邀请",
+          400,
+        );
       }
       if (
         handoffMode === "replace_primary" &&
@@ -253,7 +268,7 @@ export class CollaborationService {
         targetMemberIds: targets,
         priority: input.priority ?? inferPriorityFromText(input.body),
         blocking: Boolean(input.blocking),
-        ...(input.requiresBusinessAcceptance ? { requiresBusinessAcceptance: true } : {}),
+        ...(effectiveRequiresBusinessAcceptance ? { requiresBusinessAcceptance: true } : {}),
         acceptanceCriteria: input.acceptanceCriteria ?? [],
         status: targets.length > 0 ? "assigned" : "triaging",
         ...(input.primaryParentRequestId
@@ -471,7 +486,9 @@ export class CollaborationService {
         handoffDecidedAt: now,
         ...(reasonClean ? { handoffDeclineReason: reasonClean } : {}),
       });
-      this.host.graph.setRequestStatus(input.requestId, "resolved", undefined, actor.id);
+      this.host.graph.setRequestStatus(input.requestId, "resolved", undefined, actor.id, {
+        handoffDecided: true,
+      });
       this.clearTriageTimer(input.requestId);
 
       const modeLabel =
@@ -622,16 +639,22 @@ export class CollaborationService {
 
     if (outcome.decision === "auto_assigned") {
       const originalOwnerIds = [...node.ownerMemberIds];
+      const isHandoff = reqItem.request.intent === "handoff";
+      // R2 invariant: handoff invitations NEVER mutate node.ownerMemberIds before explicit human acceptance.
       const shouldMutateOwners =
-        reqItem.request.intent === "handoff" ||
-        (reqItem.request.intent === undefined && node.ownerMemberIds.length === 0);
+        !isHandoff &&
+        reqItem.request.intent === undefined &&
+        node.ownerMemberIds.length === 0;
+      const assignedIds = isHandoff
+        ? outcome.assignedMemberIds.slice(0, 1)
+        : outcome.assignedMemberIds;
       if (shouldMutateOwners) {
         const merged = normalizeNodeOwnership({
-          ownerMemberIds: [...node.ownerMemberIds, ...outcome.assignedMemberIds],
+          ownerMemberIds: [...node.ownerMemberIds, ...assignedIds],
           primaryOwnerMemberId:
             node.primaryOwnerMemberId ??
-            (outcome.assignedMemberIds.length === 1 && node.ownerMemberIds.length === 0
-              ? (outcome.assignedMemberIds[0] ?? null)
+            (assignedIds.length === 1 && node.ownerMemberIds.length === 0
+              ? (assignedIds[0] ?? null)
               : null),
         });
         const nextNode: StoredWorkNode = {
@@ -648,26 +671,43 @@ export class CollaborationService {
       this.host.graph.setRequestStatus(
         requestId,
         "assigned",
-        outcome.assignedMemberIds,
-        outcome.assignedMemberIds[0] ?? reqItem.authorMemberId,
+        assignedIds,
+        assignedIds[0] ?? reqItem.authorMemberId,
         { originalNodeOwnerIds: originalOwnerIds },
       );
-      this.store.insertThreadItem({
-        id: `ti_${randomUUID().slice(0, 8)}`,
-        nodeId: node.id,
-        kind: "claim",
-        visibility: "public",
-        authorMemberId: outcome.assignedMemberIds[0] ?? reqItem.authorMemberId,
-        approvedByOwner: true,
-        body: outcome.reason,
-        chainDepth: reqItem.chainDepth,
-        idempotencyKey: `claim_${requestId}_${outcome.assignedMemberIds.join("_")}`,
-        claim: {
-          requestId,
-          claimedByMemberId: outcome.assignedMemberIds[0] ?? reqItem.authorMemberId,
-        },
-        createdAt: now,
-      });
+      if (isHandoff) {
+        const candidateName =
+          members.find((m) => m.id === assignedIds[0])?.displayName ?? assignedIds[0] ?? "候选成员";
+        this.store.insertThreadItem({
+          id: `ti_${randomUUID().slice(0, 8)}`,
+          nodeId: node.id,
+          kind: "comment",
+          visibility: "public",
+          authorMemberId: reqItem.authorMemberId,
+          approvedByOwner: true,
+          body: `已推荐由 ${candidateName} 接手（等待本人确认）：${outcome.reason}`,
+          chainDepth: reqItem.chainDepth,
+          idempotencyKey: `handoff_candidate_${requestId}_${assignedIds.join("_")}`,
+          createdAt: now,
+        });
+      } else {
+        this.store.insertThreadItem({
+          id: `ti_${randomUUID().slice(0, 8)}`,
+          nodeId: node.id,
+          kind: "claim",
+          visibility: "public",
+          authorMemberId: assignedIds[0] ?? reqItem.authorMemberId,
+          approvedByOwner: true,
+          body: outcome.reason,
+          chainDepth: reqItem.chainDepth,
+          idempotencyKey: `claim_${requestId}_${assignedIds.join("_")}`,
+          claim: {
+            requestId,
+            claimedByMemberId: assignedIds[0] ?? reqItem.authorMemberId,
+          },
+          createdAt: now,
+        });
+      }
       this.realtime.broadcast({
         event: "snapshot.changed",
         projectId: node.projectId,
@@ -717,6 +757,22 @@ export class CollaborationService {
     }
     const node = this.store.getNode(el.nodeId);
     if (!node) throw new Error(`Node not found: ${el.nodeId}`);
+    const assignedIds =
+      input.splitPlan && input.splitPlan.length > 0
+        ? Array.from(new Set(input.splitPlan.map((s) => s.memberId)))
+        : input.assignedMemberIds ?? [];
+
+    const originalOwnerIds = [...node.ownerMemberIds];
+    const isMultiSplit = Boolean(input.splitPlan && input.splitPlan.length > 1);
+    const sourceReq = this.store.findRequestThreadItem(el.requestId)?.request;
+    const isHandoff = sourceReq?.intent === "handoff";
+    if (isHandoff && assignedIds.length > 1) {
+      throw this.host.access.httpError(
+        "每张接手邀请只面向 1 位目标成员，请只选定 1 位接手人",
+        400,
+      );
+    }
+
     // S13: a manual decision cancels the pending silent-triage window.
     this.clearTriageTimer(el.requestId);
 
@@ -728,17 +784,11 @@ export class CollaborationService {
     };
     this.store.upsertElicitation(resolved);
 
-    const assignedIds =
-      input.splitPlan && input.splitPlan.length > 0
-        ? Array.from(new Set(input.splitPlan.map((s) => s.memberId)))
-        : input.assignedMemberIds ?? [];
-
-    const originalOwnerIds = [...node.ownerMemberIds];
-    const isMultiSplit = Boolean(input.splitPlan && input.splitPlan.length > 1);
-    const sourceReq = this.store.findRequestThreadItem(el.requestId)?.request;
+    // R2 invariant: handoff invitations NEVER mutate node.ownerMemberIds before explicit human acceptance.
     const shouldMutateOwners =
-      sourceReq?.intent === "handoff" ||
-      (sourceReq?.intent === undefined && node.ownerMemberIds.length === 0);
+      !isHandoff &&
+      sourceReq?.intent === undefined &&
+      node.ownerMemberIds.length === 0;
     if (assignedIds.length > 0) {
       if (shouldMutateOwners) {
         const merged = normalizeNodeOwnership({
@@ -773,7 +823,9 @@ export class CollaborationService {
         ? `已统一确认拆分指派：${input.splitPlan
             .map((s) => `${nameOf(s.memberId)}（${s.scope}）`)
             .join("；")}${input.note ? `。备注：${input.note}` : ""}`
-        : `已统一确认负责人：${assignedIds.map(nameOf).join("、")}${input.note ? `。备注：${input.note}` : ""}`;
+        : isHandoff
+          ? `已选定接手候选人：${assignedIds.map(nameOf).join("、")}（等待本人确认接手）${input.note ? `。备注：${input.note}` : ""}`
+          : `已统一确认负责人：${assignedIds.map(nameOf).join("、")}${input.note ? `。备注：${input.note}` : ""}`;
 
     this.store.insertThreadItem({
       id: `ti_${randomUUID().slice(0, 8)}`,

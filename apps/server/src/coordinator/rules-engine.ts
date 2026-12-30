@@ -131,6 +131,7 @@ export function evaluateHandoffDriftWakeup(
   projectId: string,
   sourceNodeId: string,
   artifactId: string,
+  options?: { roleFilter?: "unknown_scope_assist" | "session_steering" },
 ): HandoffDriftWakeup | null {
   const allNodes = store.listNodes(projectId);
   const sourceNode = allNodes.find((n) => n.id === sourceNodeId);
@@ -210,7 +211,11 @@ export function evaluateHandoffDriftWakeup(
     resolveNodeAccountability(sourceNode).primaryOwnerId;
 
   // Mode 1: Unresolved `unknown` rows exist -> publisher-only scope assistance.
-  if (unknownReviews.length > 0 && publisherMemberId) {
+  if (
+    options?.roleFilter !== "session_steering" &&
+    unknownReviews.length > 0 &&
+    publisherMemberId
+  ) {
     const unknownNodeIds = new Set(unknownReviews.map((r) => r.nodeId));
     const unknownNodes = allNodes.filter((n) => unknownNodeIds.has(n.id) && allowedNodeIds.has(n.id));
     if (unknownNodes.length === 0) return null;
@@ -287,7 +292,11 @@ export function evaluateHandoffDriftWakeup(
     };
   }
 
-  // Mode 2: Rule-scoped release with NO unknown rows -> wake ONLY for `review` branches with active AgentSession.
+  if (options?.roleFilter === "unknown_scope_assist") {
+    return null;
+  }
+
+  // Mode 2: Rule-scoped release -> wake ONLY for `review` branches with active AgentSession.
   // All-keep / formattingOnly / idle-review releases are muted at 0 tokens.
   let downstreamNodes: StoredWorkNode[];
   let linkedImpactReviewIds: string[] = [];
@@ -412,6 +421,31 @@ export function evaluateHandoffDriftWakeup(
     initialPrompt,
     ...(fallbackDraft ? { fallbackDraft } : {}),
   };
+}
+
+/**
+ * Evaluates independent Steward wakeups for a v2+ artifact release:
+ * - publisher-only `unknown_scope_assist` when unresolved `unknown` ImpactReviews exist
+ * - downstream `session_steering` when `review` (or free-form) branches have active AgentSessions
+ * Evaluating both independently guarantees a mixed `unknown` + active `review` release never drops
+ * steering alerts for already-confirmed branches (R8).
+ */
+export function evaluateHandoffDriftWakeups(
+  store: RossyStore,
+  projectId: string,
+  sourceNodeId: string,
+  artifactId: string,
+): HandoffDriftWakeup[] {
+  const out: HandoffDriftWakeup[] = [];
+  const unknownWakeup = evaluateHandoffDriftWakeup(store, projectId, sourceNodeId, artifactId, {
+    roleFilter: "unknown_scope_assist",
+  });
+  if (unknownWakeup) out.push(unknownWakeup);
+  const steeringWakeup = evaluateHandoffDriftWakeup(store, projectId, sourceNodeId, artifactId, {
+    roleFilter: "session_steering",
+  });
+  if (steeringWakeup) out.push(steeringWakeup);
+  return out;
 }
 
 /**

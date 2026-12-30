@@ -69,7 +69,7 @@ export type FlatInboxItem =
     }
   | {
       kind: "request";
-      queue: "requests";
+      queue: "requests" | "waiting";
       key: string;
       timestamp: string;
       nodeId: string;
@@ -168,6 +168,17 @@ function actions(snapshot: ProjectSnapshot, currentMemberId: string, summary: In
       kind: "request",
       queue: "requests",
       key: `req:${req.id}`,
+      timestamp: req.createdAt,
+      nodeId: req.nodeId,
+      req,
+    });
+  }
+
+  for (const req of summary.outgoingPendingHandoffs ?? []) {
+    out.push({
+      kind: "request",
+      queue: "waiting",
+      key: `req_out:${req.id}`,
       timestamp: req.createdAt,
       nodeId: req.nodeId,
       req,
