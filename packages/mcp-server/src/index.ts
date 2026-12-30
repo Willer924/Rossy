@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { CURRENT_ROSSY_PLUGIN_VERSION } from "../../protocol/src/types.ts";
 import {
   ROSSY_MCP_PROMPTS,
   ROSSY_MCP_RESOURCES,
@@ -35,6 +36,7 @@ export interface RossyMcpServerOptions {
 }
 
 const PROTOCOL_VERSION = "2025-03-26";
+export const ROSSY_PLUGIN_VERSION = CURRENT_ROSSY_PLUGIN_VERSION;
 
 function buildPromptMessages(
   name: string,
@@ -64,7 +66,7 @@ function buildPromptMessages(
           role: "user",
           content: {
             type: "text",
-            text: `请为节点 ${nodeId} 执行 Rossy 完工与接力流程：\n1. 读取资源 rossy://nodes/${nodeId}/context 获取完整上下文、上游交接文档（upstreamHandoffArtifacts）、验收标准与当前 threadVersion；如有可读上游交接文档，先调用 rossy_read_artifact 阅读要点。\n2. 若产出了给下游的 Markdown 规范、接口文档或云文档链接，调用 rossy_publish_artifact（role="handoff" + logicalKey + summary）交付给下游节点。\n3. 若为研发轨节点，先调用 rossy_check_file_conflicts 确认无热点冲突，并通过 rossy_report_progress 同步最新 Worktree 与 GitHub PR / CI 状态。\n4. 逐条核对验收标准与客观证据，调用 rossy_submit_reply 提交完工汇报；如有拿不准的细节写入 questionsForOwner，涉及高风险写入 riskFlags。\n5. 如需拆出下游子项，务必使用 rossy_create_or_link_subrequest 并提供 groundedInEventIds，若命中相似项优先共享挂载。`,
+            text: `请为节点 ${nodeId} 执行 Rossy 完工与接力流程：\n1. 读取资源 rossy://nodes/${nodeId}/context 获取完整上下文、上游交接文档（upstreamHandoffArtifacts）、验收标准与当前 threadVersion；如有可读上游交接文档，在本人于 Rossy 界面授权后调用 rossy_read_artifact 阅读要点（若返回 403 consent_required，请引导用户在 Rossy 界面确认授权，切勿循环重试）。\n2. 若产出了给下游的 Markdown 规范、接口文档或云文档链接，调用 rossy_publish_artifact（role="handoff" + logicalKey + summary）交付给下游节点。\n3. 若为研发轨节点，先调用 rossy_check_file_conflicts 确认无热点冲突，并通过 rossy_report_progress 同步最新 Worktree 与 GitHub PR / CI 状态。\n4. 逐条核对验收标准与客观证据，调用 rossy_submit_reply 提交完工汇报；如有拿不准的细节写入 questionsForOwner，涉及高风险写入 riskFlags。\n5. 如需拆出下游子项，务必使用 rossy_create_or_link_subrequest 并提供 groundedInEventIds，若命中相似项优先共享挂载。`,
           },
         },
       ],
@@ -116,12 +118,30 @@ async function postBridge(
     method: "POST",
     headers: {
       "content-type": "application/json",
+      "x-rossy-plugin-version": ROSSY_PLUGIN_VERSION,
       ...(options.apiToken ? { authorization: `Bearer ${options.apiToken}` } : {}),
       ...(options.agentId ? { "x-rossy-agent-id": options.agentId } : {}),
     },
     body: JSON.stringify(payload),
   });
   return { ok: res.ok, status: res.status, text: await res.text() };
+}
+
+function sendInitializeHeartbeat(options: RossyMcpServerOptions): void {
+  if (options.mockMode || !options.serverUrl || !options.apiToken) return;
+  const url = `${options.serverUrl.replace(/\/$/, "")}/api/v1/mcp/heartbeat`;
+  void fetch(url, {
+    method: "GET",
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.apiToken}`,
+      "x-rossy-plugin-version": ROSSY_PLUGIN_VERSION,
+      ...(options.agentId ? { "x-rossy-agent-id": options.agentId } : {}),
+    },
+    signal: AbortSignal.timeout(2000),
+  }).catch(() => {
+    // Non-blocking best-effort startup heartbeat (never falls back to /agent-dispatches/pending)
+  });
 }
 
 export async function handleJsonRpcRequest(
@@ -135,6 +155,7 @@ export async function handleJsonRpcRequest(
 
   switch (req.method) {
     case "initialize":
+      sendInitializeHeartbeat(options);
       return {
         jsonrpc: "2.0",
         id: req.id,
@@ -147,7 +168,7 @@ export async function handleJsonRpcRequest(
           },
           serverInfo: {
             name: "rossy-mcp-server",
-            version: "0.4.0",
+            version: ROSSY_PLUGIN_VERSION,
           },
         },
       };
@@ -414,7 +435,7 @@ function isDirectCliInvocation(): boolean {
 
 if (isDirectCliInvocation()) {
   if (process.argv.includes("--version") || process.argv.includes("-v")) {
-    process.stdout.write("rossy-mcp 0.2.0 (MCP 2025-03-26)\n");
+    process.stdout.write(`rossy-mcp ${ROSSY_PLUGIN_VERSION} (MCP ${PROTOCOL_VERSION})\n`);
     process.exit(0);
   }
   if (process.argv.includes("--help") || process.argv.includes("-h")) {

@@ -1610,6 +1610,32 @@ export class AuthWorkspaceService {
       else delete updated.githubLogin;
     }
     this.store.upsertMember(updated);
+    const wsId = this.host.access.resolveWorkspaceIdForMember(memberId);
+    const oldDisplayName = existing.displayName.trim();
+    const newDisplayName = updated.displayName.trim();
+    if (
+      newDisplayName &&
+      newDisplayName !== oldDisplayName &&
+      isWorkspaceAdmin(updated)
+    ) {
+      const ws = this.store.getWorkspace(wsId);
+      if (ws) {
+        const nextWsName =
+          ws.name === `${oldDisplayName} 的空间`
+            ? `${newDisplayName} 的空间`
+            : ws.name === `${oldDisplayName}'s Workspace`
+              ? `${newDisplayName}'s Workspace`
+              : null;
+        if (nextWsName && nextWsName.length <= 80) {
+          this.store.upsertWorkspace({ ...ws, name: nextWsName });
+          this.realtime.broadcast({
+            event: "snapshot.changed",
+            workspaceId: wsId,
+            data: { reason: "workspace.updated", workspaceId: ws.id },
+          });
+        }
+      }
+    }
     const account = this.store.getUserAccountByMemberId(memberId);
     if (account) {
       const nextAccount = { ...account, updatedAt: new Date().toISOString() };
@@ -1619,7 +1645,7 @@ export class AuthWorkspaceService {
     }
     this.realtime.broadcast({
       event: "snapshot.changed",
-      workspaceId: this.host.access.resolveWorkspaceIdForMember(memberId),
+      workspaceId: wsId,
       data: { reason: "member.updated", memberId },
     });
     return updated;

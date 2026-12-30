@@ -351,6 +351,42 @@
   background: color-mix(in srgb, var(--color-ink-3) 56%, transparent);
 }
 
+/* Keep the workflow view switcher reachable next to the editor and in narrow windows. */
+.workflow-header[data-compact="true"] [data-testid="live-relay-pill"],
+.workflow-header[data-compact="true"] .hardware-keycap,
+.workflow-header[data-compact="true"] .workflow-controls [role="tab"] svg {
+  display: none;
+}
+@media (max-width: 600px) {
+  .workflow-header { padding-inline: 8px; }
+  .workflow-header > div:first-child {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-block: 4px 8px;
+  }
+  .workflow-header > div:first-child > div:first-child {
+    max-width: 100%;
+    min-height: 44px;
+  }
+  .workflow-header h1 { flex-shrink: 1; }
+  .workflow-header input[data-testid="project-name-input"] { min-width: 0; flex-shrink: 1; }
+  .workflow-controls { width: 100%; gap: 4px; justify-content: space-between; }
+  .workflow-controls > button, .workflow-controls [data-testid="header-filter-btn"],
+  .workflow-header [data-testid="toggle-sidebar-btn"] {
+    height: 44px;
+    min-width: 44px;
+    justify-content: center;
+    padding-inline: 8px;
+  }
+  .workflow-controls [role="tablist"] { height: 44px; }
+  .workflow-controls [role="tab"] { padding-inline: 8px; height: 44px; min-width: 44px; }
+  .workflow-controls [data-testid="header-filter-btn"] > span:first-of-type,
+  .workflow-controls > button > span:last-child { display: none; }
+  .workflow-controls > button[title] { gap: 0; }
+  .workflow-controls .workflow-filter-menu { position: fixed; inset: 96px auto auto 8px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 112px); overflow: auto; }
+}
+
 /* React Flow overrides */
 .react-flow__background {
   background-color: var(--color-paper);

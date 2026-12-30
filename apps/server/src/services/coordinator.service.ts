@@ -6,6 +6,7 @@ import {
   isProjectAdmin,
   isWithinQuietHours,
   mergeVisibilityScopes,
+  normalizeArtifactLogicalKey,
   normalizeProjectCollabPolicy,
   type CoordinationAssessment,
   type CoordinationAssessmentVerdict,
@@ -31,6 +32,7 @@ import {
   type CoordinatorSourceTier,
   type CoordinatorStatusSummary,
   type CoordinatorVisibilityScope,
+  type HandoffDriftRole,
   type Member,
   type NegotiationActionKind,
   type Project,
@@ -760,7 +762,7 @@ export class CoordinatorService {
       const node = this.store.getNode(nodeId);
       const art = node?.artifactRefs.find((a) => a.id === artifactId);
       if (!node || !art || (art.version ?? 1) < 2) return;
-      const logicalKey = (art.logicalKey ?? art.title).trim().toLowerCase();
+      const logicalKey = normalizeArtifactLogicalKey(art.logicalKey, art.title);
       this.scheduleDebouncedJob({
         projectId,
         scenario: "handoff_drift",
@@ -1148,9 +1150,7 @@ export class CoordinatorService {
       maxNodes: policy.dossierMaxNodes,
       maxChars: policy.dossierMaxChars,
     });
-    const requestedMemberIds = Array.from(
-      new Set(wakeup.impactedDownstreamNodes.flatMap((n) => n.ownerMemberIds)),
-    );
+    const requestedMemberIds = wakeup.requestedMemberIds;
 
     return this.executeAgentOrFallback({
       project,
@@ -1170,8 +1170,13 @@ export class CoordinatorService {
         artifactId: wakeup.nextArtifact.id,
         artifactVersion: wakeup.nextArtifact.version ?? 2,
         logicalKey: wakeup.logicalKey,
+        driftRole: wakeup.driftRole,
+        ...(wakeup.linkedImpactReviewIds.length > 0
+          ? { linkedImpactReviewIds: wakeup.linkedImpactReviewIds }
+          : {}),
+        ...(wakeup.publisherMemberId ? { publisherMemberId: wakeup.publisherMemberId } : {}),
       },
-      fallbackDraft: wakeup.fallbackDraft,
+      ...(wakeup.fallbackDraft ? { fallbackDraft: wakeup.fallbackDraft } : {}),
     });
   }
 
@@ -1358,6 +1363,9 @@ export class CoordinatorService {
       artifactId?: string;
       artifactVersion?: number;
       logicalKey?: string;
+      driftRole?: HandoffDriftRole;
+      linkedImpactReviewIds?: string[];
+      publisherMemberId?: string;
     };
     fallbackDraft?: CandidateProposalDraft;
     /** Set when falling back from an expired federated ticket (skips opening another ticket). */
@@ -1798,6 +1806,9 @@ export class CoordinatorService {
       artifactId?: string;
       artifactVersion?: number;
       logicalKey?: string;
+      driftRole?: HandoffDriftRole;
+      linkedImpactReviewIds?: string[];
+      publisherMemberId?: string;
     };
     fallbackDraft?: CandidateProposalDraft;
   }): CoordinatorRun {
@@ -2964,7 +2975,7 @@ export class CoordinatorService {
           projectId: proposal.projectId,
           scenario: proposal.scenario,
           dedupeKey: `manual_review:${proposal.id}`,
-          triggerSummary: `人工请求本地 Agent 深度复核：「${proposal.title}」`,
+          triggerSummary: `人工请求本地 Agent 深度复核：“${proposal.title}”`,
           involvedNodeIds: proposal.relatedNodeIds,
           requestedMemberIds: [auth.memberId],
           groupVisibility: proposal.groupVisibility,
@@ -3286,13 +3297,13 @@ export class CoordinatorService {
       const effectiveTargetMemberId = s.targetMemberId?.trim() || auth.memberId;
       if (effectiveTargetMemberId !== auth.memberId) {
         throw this.host.access.httpError(
-          "基于本人同意优先（Consent-First）原则，仅目标节点负责人本人可将纠偏指令推送给其个人 Agent；如需提醒队友，请改用「发公开评论对齐」。",
+          "基于本人同意优先（Consent-First）原则，仅目标节点负责人本人可将纠偏指令推送给其个人 Agent；如需提醒队友，请改用“发公开评论对齐”。",
           403,
         );
       }
       if (!targetNode.ownerMemberIds.includes(auth.memberId)) {
         throw this.host.access.httpError(
-          "仅目标节点负责人本人可通过此提案向该节点的个人 Agent 发送纠偏指令；非负责人请使用「发公开评论对齐」。",
+          "仅目标节点负责人本人可通过此提案向该节点的个人 Agent 发送纠偏指令；非负责人请使用“发公开评论对齐”。",
           403,
         );
       }
@@ -3306,7 +3317,7 @@ export class CoordinatorService {
       (proposal.actionPayload.steeringTargets?.length ?? 0) > 0
     ) {
       throw this.host.access.httpError(
-        "基于本人同意优先（Consent-First）原则，该建议面向队友的个人 Agent，需由对方本人确认推送；你可以改用「发公开评论对齐」提醒对方。",
+        "基于本人同意优先（Consent-First）原则，该建议面向队友的个人 Agent，需由对方本人确认推送；你可以改用“发公开评论对齐”提醒对方。",
         403,
       );
     }

@@ -1,7 +1,15 @@
+import type { WorkflowFilterState } from "../types";
+export interface OverviewPanel {
+  selection: { kind: "handoff" | "versions" | "acceptance" | "review" | "node"; id: string } | null;
+  version: string | null;
+  node: string | null;
+}
 export type NavTab = "workflow" | "inbox" | "worktrees";
-export type NavWorkflowViewMode = "map" | "list";
+export type NavWorkflowViewMode = "overview" | "map" | "list";
 
 export interface NavEntry {
+  filter?: WorkflowFilterState;
+  overview?: OverviewPanel | null;
   tab: NavTab;
   workflowViewMode: NavWorkflowViewMode;
   groupId: string;
@@ -22,7 +30,8 @@ export function navEntriesEqual(a: NavEntry, b: NavEntry): boolean {
     a.workflowViewMode === b.workflowViewMode &&
     a.groupId === b.groupId &&
     a.nodeId === b.nodeId &&
-    a.settingsSection === b.settingsSection
+    a.settingsSection === b.settingsSection &&
+    JSON.stringify(a.overview ?? null) === JSON.stringify(b.overview ?? null)
   );
 }
 
@@ -36,6 +45,12 @@ export function pushNavEntry(
 ): NavHistoryState {
   const current = state.entries[state.index];
   if (current && navEntriesEqual(current, next)) {
+    // Editing a filter updates the current location without creating one history entry per keystroke.
+    if (next.filter && current.filter !== next.filter) {
+      const entries = [...state.entries];
+      entries[state.index] = next;
+      return { ...state, entries };
+    }
     return state;
   }
   const truncated = state.entries.slice(0, state.index + 1);

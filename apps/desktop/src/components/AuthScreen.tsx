@@ -369,7 +369,7 @@ export function AuthScreen({
   otherValidProfiles?: SavedAccountProfile[];
   onSwitchValidProfile?: (profile: SavedAccountProfile) => void;
   onDismissExpiredProfile?: (profileId: string) => void;
-  onAuthenticated: (profile: SavedAccountProfile) => void;
+  onAuthenticated: (profile: SavedAccountProfile, info?: { isNewUser?: boolean }) => void;
   onClose?: () => void;
 }) {
   const { locale, t, trError } = useI18n();
@@ -569,7 +569,7 @@ export function AuthScreen({
       .then((res) => {
         if (cancelled) return;
         const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
-        onAuthenticated(profile);
+        onAuthenticated(profile, { isNewUser: Boolean(res.isNewUser) });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -789,7 +789,7 @@ export function AuthScreen({
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
-      onAuthenticated(profile);
+      onAuthenticated(profile, { isNewUser: true });
     } catch (err) {
       setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -921,7 +921,7 @@ export function AuthScreen({
         ...(honeypot ? { honeypot } : {}),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
-      onAuthenticated(profile);
+      onAuthenticated(profile, { isNewUser: true });
     } catch (err) {
       setError(trError(err instanceof Error ? err.message : String(err)));
       if (!status?.emailVerificationRequired && status?.turnstileSiteKey) {
@@ -948,7 +948,7 @@ export function AuthScreen({
         deviceLabel: getDesktopDeviceLabel(isTauriRuntime()),
       });
       const profile = upsertSavedProfile(cleanUrl, res.user, res.sessionToken);
-      onAuthenticated(profile);
+      onAuthenticated(profile, { isNewUser: true });
     } catch (err) {
       setError(trError(err instanceof Error ? err.message : String(err)));
     } finally {

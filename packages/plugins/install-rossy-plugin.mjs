@@ -15,12 +15,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_VERSION = "0.7.0";
 
 function parseArgs(argv) {
-  const out = { client: "", serverUrl: "", agentId: "", agentToken: "", agentName: "" };
+  const out = { client: "", serverUrl: "", agentId: "", agentToken: "", agentName: "", upgrade: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i] ?? "";
-    if (a === "--client" && argv[i + 1]) out.client = argv[++i];
+    if (a === "--upgrade" || a === "--upgrade-all") out.upgrade = true;
+    else if (a === "--client" && argv[i + 1]) out.client = argv[++i];
     else if (a.startsWith("--client=")) out.client = a.slice("--client=".length);
     else if ((a === "--server" || a === "--server-url") && argv[i + 1]) out.serverUrl = argv[++i];
     else if (a.startsWith("--server=")) out.serverUrl = a.slice("--server=".length);
@@ -52,57 +54,98 @@ function backupFile(path) {
   }
 }
 
-function extractExistingCreds(client, home) {
+function readCodexTomlCreds(tomlPath) {
+  if (!existsSync(tomlPath)) return null;
+  try {
+    const txt = readFileSync(tomlPath, "utf8");
+    const urlM = /ROSSY_SERVER_URL\s*=\s*"([^"]+)"/.exec(txt);
+    const idM = /ROSSY_AGENT_ID\s*=\s*"([^"]+)"/.exec(txt);
+    const tokM = /ROSSY_AGENT_TOKEN\s*=\s*"([^"]+)"/.exec(txt);
+    if (urlM?.[1] || tokM?.[1]) {
+      return {
+        serverUrl: urlM?.[1] ?? "",
+        agentId: idM?.[1] ?? "",
+        agentToken: tokM?.[1] ?? "",
+      };
+    }
+  } catch {
+    // ignore unreadable toml
+  }
+  return null;
+}
+
+function readJsonMcpCreds(jsonPath) {
+  if (!existsSync(jsonPath)) return null;
+  try {
+    const doc = JSON.parse(readFileSync(jsonPath, "utf8"));
+    const rossy = doc?.mcpServers?.rossy;
+    if (rossy?.env) {
+      const serverUrl = String(rossy.env.ROSSY_SERVER_URL ?? "");
+      const agentId = String(rossy.env.ROSSY_AGENT_ID ?? "");
+      const agentToken = String(rossy.env.ROSSY_AGENT_TOKEN ?? "");
+      if (serverUrl || agentToken) return { serverUrl, agentId, agentToken };
+    }
+    if ((rossy?.url || rossy?.serverUrl) && rossy?.headers) {
+      const rawUrl = String(rossy.url ?? rossy.serverUrl);
+      const auth = String(rossy.headers.Authorization ?? rossy.headers.authorization ?? "");
+      const serverUrl = rawUrl.replace(/\/mcp\/?$/, "");
+      const agentId = String(rossy.headers["X-Rossy-Agent-Id"] ?? rossy.headers["x-rossy-agent-id"] ?? "");
+      const agentToken = auth.replace(/^Bearer\s+/i, "");
+      if (serverUrl || agentToken) return { serverUrl, agentId, agentToken };
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return null;
+}
+
+function readHookAuthCreds(hookPath) {
+  if (!existsSync(hookPath)) return null;
+  try {
+    const doc = JSON.parse(readFileSync(hookPath, "utf8"));
+    const serverUrl = String(doc?.serverUrl ?? "");
+    const agentId = String(doc?.agentId ?? "");
+    const agentToken = String(doc?.agentToken ?? "");
+    if (serverUrl || agentToken) return { serverUrl, agentId, agentToken };
+  } catch {
+    // ignore invalid json
+  }
+  return null;
+}
+
+function extractExistingCreds(client, home, targetAgentId = "") {
+  const hookAuthPath = join(home, ".rossy", "hooks", `${client}.json`);
+  const candidates = [];
+
   if (client === "codex") {
-    const tomlPath = join(home, ".codex", "config.toml");
-    if (existsSync(tomlPath)) {
-      const txt = readFileSync(tomlPath, "utf8");
-      const urlM = /ROSSY_SERVER_URL\s*=\s*"([^"]+)"/.exec(txt);
-      const idM = /ROSSY_AGENT_ID\s*=\s*"([^"]+)"/.exec(txt);
-      const tokM = /ROSSY_AGENT_TOKEN\s*=\s*"([^"]+)"/.exec(txt);
-      if (urlM?.[1] || tokM?.[1]) {
-        return {
-          serverUrl: urlM?.[1] ?? "",
-          agentId: idM?.[1] ?? "",
-          agentToken: tokM?.[1] ?? "",
-        };
-      }
-    }
-    return {};
+    candidates.push(readCodexTomlCreds(join(home, ".codex", "config.toml")));
+    candidates.push(readJsonMcpCreds(join(home, ".codex", "plugins", "rossy", ".mcp.json")));
+    candidates.push(readHookAuthCreds(hookAuthPath));
+  } else if (client === "antigravity") {
+    candidates.push(
+      readJsonMcpCreds(join(home, ".gemini", "config", "plugins", "rossy", "mcp_config.json")),
+    );
+    candidates.push(readHookAuthCreds(hookAuthPath));
+    candidates.push(readJsonMcpCreds(join(home, ".gemini", "config", "mcp_config.json")));
+  } else if (client === "workbuddy") {
+    candidates.push(readJsonMcpCreds(join(home, ".workbuddy", "mcp.json")));
+    candidates.push(readJsonMcpCreds(join(home, ".workbuddy", "plugins", "rossy", ".mcp.json")));
+    candidates.push(readHookAuthCreds(hookAuthPath));
+  } else {
+    candidates.push(readJsonMcpCreds(join(home, ".claude.json")));
+    candidates.push(readJsonMcpCreds(join(home, ".claude", "plugins", "rossy", ".mcp.json")));
+    candidates.push(readHookAuthCreds(hookAuthPath));
   }
 
-  const jsonPath =
-    client === "antigravity"
-      ? join(home, ".gemini", "config", "mcp_config.json")
-      : client === "workbuddy"
-        ? join(home, ".workbuddy", "mcp.json")
-        : join(home, ".claude.json");
+  const found = candidates.filter((c) => Boolean(c && (c.serverUrl || c.agentToken)));
+  if (found.length === 0) return {};
 
-  if (existsSync(jsonPath)) {
-    try {
-      const doc = JSON.parse(readFileSync(jsonPath, "utf8"));
-      const rossy = doc?.mcpServers?.rossy;
-      if (rossy?.env) {
-        return {
-          serverUrl: rossy.env.ROSSY_SERVER_URL ?? "",
-          agentId: rossy.env.ROSSY_AGENT_ID ?? "",
-          agentToken: rossy.env.ROSSY_AGENT_TOKEN ?? "",
-        };
-      }
-      if ((rossy?.url || rossy?.serverUrl) && rossy?.headers) {
-        const rawUrl = String(rossy.url ?? rossy.serverUrl);
-        const auth = String(rossy.headers.Authorization ?? rossy.headers.authorization ?? "");
-        return {
-          serverUrl: rawUrl.replace(/\/mcp\/?$/, ""),
-          agentId: String(rossy.headers["X-Rossy-Agent-Id"] ?? rossy.headers["x-rossy-agent-id"] ?? ""),
-          agentToken: auth.replace(/^Bearer\s+/i, ""),
-        };
-      }
-    } catch {
-      // ignore invalid json
-    }
+  const wantedId = targetAgentId.trim();
+  if (wantedId) {
+    const exactWithToken = found.find((c) => c.agentId === wantedId && c.agentToken);
+    if (exactWithToken) return exactWithToken;
   }
-  return {};
+  return found.find((c) => Boolean(c.agentToken)) ?? found[0];
 }
 
 async function ensureAsset(home, serverUrl, fileName, localCandidates, remotePath) {
@@ -165,6 +208,24 @@ function writeJsonMcpEntry(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, agen
   writeFileSync(cfgPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
 }
 
+function stripTomlSection(tomlText, sectionHeader) {
+  const lines = tomlText.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      if (trimmed === `[${sectionHeader}]`) {
+        skipping = true;
+        continue;
+      }
+      if (skipping) skipping = false;
+    }
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n");
+}
+
 function mergeCodexConfigToml(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, agentToken) {
   mkdirSync(dirname(cfgPath), { recursive: true });
   backupFile(cfgPath);
@@ -177,10 +238,14 @@ function mergeCodexConfigToml(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, a
   const e = existing.indexOf(markerEnd);
   if (s >= 0 && e > s) {
     next = existing.slice(0, s).trimEnd() + block + existing.slice(e + markerEnd.length).replace(/^\n+/, "");
-  } else if (!existing.includes("[mcp_servers.rossy]")) {
-    next = `${existing.trimEnd()}${block}`;
+  } else if (/^\s*\[mcp_servers\.rossy(?:\.env)?\]/m.test(existing)) {
+    const cleaned = stripTomlSection(
+      stripTomlSection(existing, "mcp_servers.rossy.env"),
+      "mcp_servers.rossy",
+    ).trimEnd();
+    next = cleaned ? `${cleaned}${block}` : block.trimStart();
   } else {
-    next = existing;
+    next = existing.trimEnd() ? `${existing.trimEnd()}${block}` : block.trimStart();
   }
   writeFileSync(cfgPath, next, "utf8");
 }
@@ -241,21 +306,39 @@ function copySkill(skillSrc, dest) {
   copyFileSync(skillSrc, dest);
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const client = args.client.trim().toLowerCase();
-  if (!["antigravity", "codex", "workbuddy", "claude"].includes(client)) {
+function detectInstalledClients(home) {
+  const detected = [];
+  const probes = [
+    ["antigravity", join(home, ".gemini", "config", "plugins", "rossy")],
+    ["codex", join(home, ".codex", "plugins", "rossy")],
+    ["workbuddy", join(home, ".workbuddy", "plugins", "rossy")],
+    ["claude", join(home, ".claude", "plugins", "rossy")],
+  ];
+  for (const [kind, dir] of probes) {
+    const creds = extractExistingCreds(kind, home, "");
+    if (existsSync(dir) || (creds.serverUrl && creds.agentToken)) {
+      detected.push(kind);
+    }
+  }
+  return detected;
+}
+
+async function installForClient(client, args) {
+  const home = homedir();
+  const requestedAgentId = args.agentId.trim();
+  const explicitToken = args.agentToken.trim();
+  const existing = extractExistingCreds(client, home, requestedAgentId);
+
+  if (!explicitToken && requestedAgentId && existing.agentId && requestedAgentId !== existing.agentId) {
     console.error(
-      "用法：node install-rossy-plugin.mjs --client <antigravity|codex|workbuddy|claude> [--server URL] [--agent-id ID] [--token TOKEN]",
+      `本机已配置的 ${client} Agent ID（${existing.agentId}）与本次指定的 --agent-id（${requestedAgentId}）不一致，为避免将旧 Agent 令牌错误复用给其他 Agent，已中止安装。请显式传入目标 Agent 的 --token，或在 Rossy “设置 → 我的 Agent” 为该 Agent 重新生成令牌后重试。`,
     );
     process.exit(1);
   }
 
-  const home = homedir();
-  const existing = extractExistingCreds(client, home);
   const serverUrl = (args.serverUrl || existing.serverUrl || "").trim().replace(/\/+$/, "");
-  const agentId = (args.agentId || existing.agentId || "").trim();
-  const agentToken = (args.agentToken || existing.agentToken || "").trim();
+  const agentId = (requestedAgentId || existing.agentId || "").trim();
+  const agentToken = (explicitToken || existing.agentToken || "").trim();
   const agentName =
     args.agentName.trim() ||
     (client === "antigravity"
@@ -267,6 +350,10 @@ async function main() {
           : "Codex");
 
   if (!serverUrl || !agentToken) {
+    if (args.upgrade) {
+      console.warn(`[rossy-plugin] 跳过 ${client}：未找到已保存的服务器地址或 Agent Token。`);
+      return;
+    }
     console.error("缺少 Rossy 服务器地址或 Agent Token（请传入 --server 与 --token，或先在客户端配置好 Rossy MCP）");
     process.exit(1);
   }
@@ -317,7 +404,7 @@ async function main() {
       `${JSON.stringify(
         {
           name: "rossy",
-          version: "0.5.0",
+          version: PLUGIN_VERSION,
           description: "Rossy multiplayer x multi-agent collaboration plugin (MCP + Skill + consent-first handoff auto-injection hook).",
         },
         null,
@@ -341,7 +428,7 @@ async function main() {
       )}\n`,
       "utf8",
     );
-    console.log(`[rossy-plugin] 已安装 Antigravity 完整插件（MCP + Skill + PreInvocation Hook）-> ${dir}`);
+    console.log(`[rossy-plugin] 已安装 Antigravity 完整插件 v${PLUGIN_VERSION}（MCP + Skill + PreInvocation Hook）-> ${dir}`);
   } else if (client === "codex") {
     const dir = join(home, ".codex", "plugins", "rossy");
     mkdirSync(join(dir, ".codex-plugin"), { recursive: true });
@@ -351,7 +438,7 @@ async function main() {
       `${JSON.stringify(
         {
           name: "rossy",
-          version: "0.5.0",
+          version: PLUGIN_VERSION,
           description: "Rossy collaboration plugin for Codex Desktop & CLI (MCP + Skill + consent-first handoff hooks).",
           skills: "./skills/",
           mcpServers: "./.mcp.json",
@@ -387,7 +474,7 @@ async function main() {
       "utf8",
     );
     mergeCodexHooks(join(home, ".codex", "hooks.json"), cmdFor("SessionStart"), cmdFor("UserPromptSubmit"));
-    console.log(`[rossy-plugin] 已安装 Codex Desktop/CLI 完整插件（MCP + Skill + 自动注入 Hook）-> ${dir}`);
+    console.log(`[rossy-plugin] 已安装 Codex Desktop/CLI 完整插件 v${PLUGIN_VERSION}（MCP + Skill + 自动注入 Hook）-> ${dir}`);
   } else if (client === "workbuddy") {
     const dir = join(home, ".workbuddy", "plugins", "rossy");
     mkdirSync(join(dir, ".workbuddy-plugin"), { recursive: true });
@@ -395,7 +482,7 @@ async function main() {
     const manifest = `${JSON.stringify(
       {
         name: "rossy",
-        version: "0.5.0",
+        version: PLUGIN_VERSION,
         description: "Rossy collaboration plugin for WorkBuddy Desktop (MCP + Skill + consent-first handoff hooks).",
         skills: "./skills/",
         mcpServers: "./.mcp.json",
@@ -407,16 +494,15 @@ async function main() {
     writeFileSync(join(dir, "plugin.json"), manifest, "utf8");
     writeFileSync(join(dir, ".workbuddy-plugin", "plugin.json"), manifest, "utf8");
     writeJsonMcpEntry(join(dir, ".mcp.json"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
-    if (!existsSync(join(home, ".workbuddy", "mcp.json"))) {
-      writeJsonMcpEntry(
-        join(home, ".workbuddy", "mcp.json"),
-        nodeBin,
-        mcpRunner,
-        serverUrl,
-        agentId,
-        agentToken,
-      );
-    }
+    // Always merge into global ~/.workbuddy/mcp.json (backing up & preserving existing MCP servers)
+    writeJsonMcpEntry(
+      join(home, ".workbuddy", "mcp.json"),
+      nodeBin,
+      mcpRunner,
+      serverUrl,
+      agentId,
+      agentToken,
+    );
     copySkill(skillFile, join(dir, "skills", "rossy-collab", "SKILL.md"));
     copySkill(skillFile, join(home, ".workbuddy", "skills", "rossy-collab", "SKILL.md"));
     writeFileSync(
@@ -438,7 +524,7 @@ async function main() {
       cmdFor("SessionStart"),
       cmdFor("UserPromptSubmit"),
     );
-    console.log(`[rossy-plugin] 已安装 WorkBuddy Desktop 完整插件并合并自动注入 Hook -> ${dir}`);
+    console.log(`[rossy-plugin] 已安装 WorkBuddy Desktop 完整插件 v${PLUGIN_VERSION} 并合并自动注入 Hook -> ${dir}`);
   } else if (client === "claude") {
     const dir = join(home, ".claude", "plugins", "rossy");
     mkdirSync(join(dir, "hooks"), { recursive: true });
@@ -447,7 +533,7 @@ async function main() {
       `${JSON.stringify(
         {
           name: "rossy",
-          version: "0.5.0",
+          version: PLUGIN_VERSION,
           description: "Rossy collaboration plugin for Claude Code (MCP + Skill + consent-first handoff hooks).",
           skills: "./skills/",
           mcpServers: "./.mcp.json",
@@ -459,6 +545,8 @@ async function main() {
       "utf8",
     );
     writeJsonMcpEntry(join(dir, ".mcp.json"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
+    // Also merge into global ~/.claude.json so standard `claude` sessions load Rossy MCP without --plugin-dir
+    writeJsonMcpEntry(join(home, ".claude.json"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
     copySkill(skillFile, join(dir, "skills", "rossy-collab", "SKILL.md"));
     copySkill(skillFile, join(home, ".claude", "skills", "rossy-collab", "SKILL.md"));
     mergeClaudeStyleSettings(
@@ -466,8 +554,86 @@ async function main() {
       cmdFor("SessionStart"),
       cmdFor("UserPromptSubmit"),
     );
-    console.log(`[rossy-plugin] 已安装 Claude Code 完整插件（MCP + Skill + 自动注入 Hook）-> ${dir}`);
+    console.log(`[rossy-plugin] 已安装 Claude Code 完整插件 v${PLUGIN_VERSION}（MCP + Skill + 自动注入 Hook）-> ${dir}`);
   }
+
+  // Post-install connectivity & credential self-check (read-only heartbeat; never hits /agent-dispatches/pending)
+  try {
+    const verifyRes = await fetch(`${serverUrl}/api/v1/mcp/heartbeat`, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${agentToken}`,
+        "x-rossy-plugin-version": PLUGIN_VERSION,
+        ...(agentId ? { "x-rossy-agent-id": agentId } : {}),
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (verifyRes.ok) {
+      console.log(
+        `[rossy-plugin] 已验证连通 Rossy 服务器（v${PLUGIN_VERSION}），网页端状态已自动点亮，重启一次 ${agentName} 即可生效。`,
+      );
+    } else if (verifyRes.status === 401 || verifyRes.status === 403) {
+      console.warn(
+        `[rossy-plugin] 警告：本地文件已写入，但服务器拒绝了当前令牌（HTTP ${verifyRes.status}）。请确认令牌未被轮换或吊销。`,
+      );
+    } else if (verifyRes.status === 404) {
+      try {
+        const healthRes = await fetch(`${serverUrl}/health`, {
+          method: "GET",
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (healthRes.ok) {
+          console.log(
+            `[rossy-plugin] 已连通 Rossy 服务器（旧版服务端暂未提供 /api/v1/mcp/heartbeat，本地插件 v${PLUGIN_VERSION} 已写入），重启一次 ${agentName} 即可生效。`,
+          );
+        } else {
+          console.warn(
+            `[rossy-plugin] 提示：本地文件已写入，服务器连通自检返回 HTTP 404（/health 返回 HTTP ${healthRes.status}），请确认服务地址 ${serverUrl} 正常。`,
+          );
+        }
+      } catch (healthErr) {
+        console.warn(
+          `[rossy-plugin] 提示：本地文件已写入，服务端未提供 /api/v1/mcp/heartbeat 且 /health 不可达（${healthErr instanceof Error ? healthErr.message : String(healthErr)}），请确认服务地址 ${serverUrl} 正常。`,
+        );
+      }
+    } else {
+      console.warn(
+        `[rossy-plugin] 提示：本地文件已写入，服务器连通自检返回 HTTP ${verifyRes.status}，请确认服务地址 ${serverUrl} 正常。`,
+      );
+    }
+  } catch (err) {
+    console.warn(
+      `[rossy-plugin] 提示：本地文件已写入，但暂无法连通 ${serverUrl}（${err instanceof Error ? err.message : String(err)}）。请检查网络或代理设置。`,
+    );
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const explicitClient = args.client.trim().toLowerCase();
+  if (args.upgrade && !explicitClient) {
+    const installed = detectInstalledClients(homedir());
+    if (installed.length === 0) {
+      console.error(
+        "未检测到已安装的 Rossy 客户端插件。请使用 --client <antigravity|codex|workbuddy|claude> --server URL --token TOKEN 首次安装。",
+      );
+      process.exit(1);
+    }
+    console.log(`[rossy-plugin] 检测到已安装客户端：${installed.join("、")}，开始无损升级至 v${PLUGIN_VERSION}...`);
+    for (const c of installed) {
+      await installForClient(c, args);
+    }
+    return;
+  }
+  if (!["antigravity", "codex", "workbuddy", "claude"].includes(explicitClient)) {
+    console.error(
+      "用法：node install-rossy-plugin.mjs --client <antigravity|codex|workbuddy|claude> [--server URL] [--agent-id ID] [--token TOKEN] | --upgrade",
+    );
+    process.exit(1);
+  }
+  await installForClient(explicitClient, args);
 }
 
 main().catch((err) => {

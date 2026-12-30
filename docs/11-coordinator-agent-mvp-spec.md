@@ -13,7 +13,7 @@
    - 同时在服务端预留可选的环境变量 `ROSSY_COORDINATOR_TRIAL_API_KEY`（配套 `ROSSY_COORDINATOR_TRIAL_BASE_URL`、`ROSSY_COORDINATOR_TRIAL_MODEL`、`ROSSY_COORDINATOR_TRIAL_DAILY_TOKENS`，默认每工作空间每日 `10,000 tokens`）。当服务端配置了 Trial 池且项目选择 `mode = "trial_llm"`（或公测新空间未填个人 Key 但开启体验模式）时，允许在严格日额度内体验完整多步 Agent 调查，超额无缝降级为 `rules_fallback`。
 2. **严格 Consent-First（本人同意优先）的纠偏写入权限**：
    - 当协调员发现跨人契约漂移或方案冲突并生成 `SteeringDirective` 建议时，**只有目标节点负责人本人（`targetMemberId === auth.memberId`）确认后，才会正式写入目标节点的 `steering_directives` 队列并推送给其个人 Agent**；
-   - 上游成员或项目管理员**无权**把指令直接硬塞进队友的个人 Agent，只能对该提案执行「**发一条公开对齐评论**」或「**提醒目标负责人确认**」（在对方收件箱高亮展示），完整守住 Rossy 的个人边界与责任归属。
+   - 上游成员或项目管理员**无权**把指令直接硬塞进队友的个人 Agent，只能对该提案执行“**发一条公开对齐评论**”或“**提醒目标负责人确认**”（在对方收件箱高亮展示），完整守住 Rossy 的个人边界与责任归属。
 3. **文档先行、分 Wave 落地**：按 Wave 1（协议/存储/加密/Diff）→ Wave 2（Layer 0 + 多步 Agent Loop + 服务/API/离线 Golden Eval）→ Wave 3（Calm UI 接入与全量门禁验收）稳步推进。
 
 ---
@@ -86,16 +86,16 @@ flowchart TB
 ### 3.1 王牌场景 A：`handoff_drift`（交接契约漂移检测与零复制纠偏）
 - **Layer 0 唤醒**：新发布非草稿交接产物 `version >= 2` 且存在同 `logicalKey` 前序版本（Rossy 已完整保留历史版本 `ArtifactRef` 与 `artifact_blobs`），且至少 1 个下游依赖节点存在活跃 `AgentSession`、已读/确认旧版记录或处于 `active / pending_owner_confirm`。防抖 `20s`。
 - **Agent 调查流**：`inspect_artifact_diff` → 若仅格式/错别字直接 `finish_noop` → 否则 `inspect_downstream_nodes`（按需 `search_project_lore` / `read_node_thread`）→ 对真正受影响的下游输出 `propose_steering_suggestion`（附精准 Diff `quote` 与可执行纠偏草稿）。
-- **Consent-First 闭环**：仅对应下游节点负责人本人点击「确认并发送给我的 Agent」后写入 `SteeringDirective`；上游或管理员可点击「发公开评论提醒对齐」。
+- **Consent-First 闭环**：仅对应下游节点负责人本人点击“确认并发送给我的 Agent”后写入 `SteeringDirective`；上游或管理员可点击“发公开评论提醒对齐”。
 
 ### 3.2 王牌场景 B：`plan_alignment`（跨 Agent 施工方案与契约预检）
 - **Layer 0 唤醒**：`agent_session.updated`（含非空 `planSummary` 或 `plannedFiles` 且内容哈希变更）或 `file_lease.updated`（`reserved`），且同项目存在其他成员的活跃关联节点（图邻接 `dependsOn/relatedTo`、文件路径/Glob/Worktree 碰撞，或同组并行带 `planSummary`）。防抖 `30s`。
 - **Agent 调查流**：`inspect_node_execution_context`（涉事双方）→ 按需 `search_project_lore` / `read_node_thread` → 核查四类碰撞（`file_overlap` / `contract_mismatch` / `lore_violation` / `duplicate_work`）→ 高置信（`>= 0.78`）且有双方原文 `quote` 才调用 `propose_plan_alignment_alert`，否则 `finish_noop`。
-- **Consent-First 闭环**：涉事成员各自只能将针对**自己负责节点**的建议一键转化为 `SteeringDirective` 推给自己的 Agent，或共同使用「发公开评论对齐」/「忽略」。
+- **Consent-First 闭环**：涉事成员各自只能将针对**自己负责节点**的建议一键转化为 `SteeringDirective` 推给自己的 Agent，或共同使用“发公开评论对齐”/“忽略”。
 
 ### 3.3 基础巡检场景 C：`blocker_cascade`（DAG 阻塞传导与静默卡滞折叠 · 0 Token 默认跑通）
 - **唤醒**：`github.pr_synced`（CI 失败/合并冲突，防抖 60s）+ 每 30 分钟定时扫描（跳过静默时段）。
-- **算法**：沿项目 DAG 计算根因阻塞节点的下游传递闭包与扇出权重 `blastScore`，达到阈值且 12 小时内未重复告警时，折叠输出唯一 1 张「关键路径阻断卡」。
+- **算法**：沿项目 DAG 计算根因阻塞节点的下游传递闭包与扇出权重 `blastScore`，达到阈值且 12 小时内未重复告警时，折叠输出唯一 1 张“关键路径阻断卡”。
 
 ---
 
@@ -136,5 +136,5 @@ flowchart TB
 
 - **REST**：`/api/v1/projects/:id/coordinator/settings`（GET/PUT）、`test-connection`（POST）、`proposals`（GET）、`runs`（GET）、`trigger-patrol`（POST）、`/api/v1/coordinator/proposals/:proposalId/resolve`（POST）。
 - **Snapshot / SSE**：`ProjectSnapshot` 增补 `coordinatorProposals` 与 `coordinatorStatus`；SSE 增发 `coordinator.proposal_created` / `coordinator.proposal_resolved`。
-- **Calm UI**：`InboxView` 新增「协调建议」筛选组与共享 `CoordinatorProposalCard`（含可展开调查轨迹 Drawer + Consent-First 动作区分）；接入 `NodeCollabIntelSection`、`WorkflowGraph` 静默徽章、`SettingsCenter` 配置区与 `EfficiencyMetricsView` 健康度面板。
+- **Calm UI**：`InboxView` 新增“协调建议”筛选组与共享 `CoordinatorProposalCard`（含可展开调查轨迹 Drawer + Consent-First 动作区分）；接入 `NodeCollabIntelSection`、`WorkflowGraph` 静默徽章、`SettingsCenter` 配置区与 `EfficiencyMetricsView` 健康度面板。
 - **Wave 拆分**：Wave 1（协议/存储/加密/Diff）→ Wave 2（Layer 0 + 多步 Agent Loop + 服务/API + Mock LLM Golden Eval 与安全回归）→ Wave 3（Calm UI 接入与全量门禁验收）。

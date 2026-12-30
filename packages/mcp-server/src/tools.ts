@@ -370,7 +370,7 @@ export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "rossy_submit_request",
     description:
-      "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Governed by Dual-Track Autonomy Gate and Loop Guard.",
+      "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Explicitly set `intent`: 'ask' (default, question/clarification — never mutates node owners or creates graph nodes), 'handoff' (invite teammate to take over or co-own this node — requires explicit human acceptance), or 'deliver' (request an independent upstream/cross-node deliverable — eligible for Scheme B auto-graphing when blocking). Governed by Dual-Track Autonomy Gate and Loop Guard.",
     annotations: {
       title: "Submit Follow-up Request",
       readOnlyHint: false,
@@ -384,6 +384,24 @@ export const ROSSY_MCP_TOOLS: McpToolDefinition[] = [
         nodeId: { type: "string" },
         title: { type: "string" },
         body: { type: "string" },
+        intent: {
+          type: "string",
+          enum: ["ask", "handoff", "deliver"],
+          default: "ask",
+          description:
+            "Collaboration intent: 'ask' (question/clarification, never changes owners), 'handoff' (invite recipient to take ownership after explicit human confirmation), 'deliver' (request an independent upstream deliverable node).",
+        },
+        handoffMode: {
+          type: "string",
+          enum: ["replace_primary", "add_co_owner"],
+          description: "Only for intent='handoff': transfer primary accountability or add a co-owner.",
+        },
+        retainPreviousOwner: {
+          type: "boolean",
+          default: false,
+          description:
+            "Only for intent='handoff' with handoffMode='replace_primary': keep previous primary owner as co-owner after acceptance (default false).",
+        },
         priority: {
           type: "string",
           enum: ["P0", "P1", "P2", "P3"],

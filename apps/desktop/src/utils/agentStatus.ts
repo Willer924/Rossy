@@ -1,8 +1,49 @@
+import { CURRENT_ROSSY_PLUGIN_VERSION } from "../../../../packages/protocol/src/types.ts";
 import type { RossyLocale } from "./i18nCore";
 import type { AgentInfo } from "../types";
 
 /** Window within which a genuine MCP/REST heartbeat marks a personal Agent as actively working. */
 export const AGENT_ACTIVE_WINDOW_MS = 15 * 60 * 1000;
+
+/** Latest recommended local Rossy plugin bundle version (single source of truth from @rossy/protocol). */
+export const CURRENT_PLUGIN_VERSION = CURRENT_ROSSY_PLUGIN_VERSION;
+
+function parseSemverTuple(raw: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function isAgentPluginOutdated(
+  agent: Pick<AgentInfo, "revokedAt" | "kind" | "pluginVersion">,
+  targetVersion = CURRENT_PLUGIN_VERSION,
+): boolean {
+  if (agent.revokedAt) return false;
+  const raw = (agent.pluginVersion ?? "").trim();
+  if (!raw) return false;
+  if (raw.toLowerCase() === "legacy") return true;
+  const cur = parseSemverTuple(raw);
+  const req = parseSemverTuple(targetVersion);
+  if (!cur || !req) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (cur[i]! < req[i]!) return true;
+    if (cur[i]! > req[i]!) return false;
+  }
+  return false;
+}
+
+export function selectOutdatedPersonalAgents(
+  agents: AgentInfo[],
+  currentMemberId: string,
+  targetVersion = CURRENT_PLUGIN_VERSION,
+): AgentInfo[] {
+  return agents.filter(
+    (a) =>
+      a.ownerMemberId === currentMemberId &&
+      !a.revokedAt &&
+      isAgentPluginOutdated(a, targetVersion),
+  );
+}
 
 export const AGENT_KIND_LABEL: Record<string, string> = {
   codex: "Codex",

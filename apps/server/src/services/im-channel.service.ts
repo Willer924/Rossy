@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
+  canReceiveGrant,
   canViewNode,
   isProjectAdmin,
   isWorkspaceAdmin,
@@ -751,6 +752,27 @@ export class ImChannelService {
 
   // ---- Outbound Event-Driven Interactive Card Delivery ----
 
+  private listEligibleAgentsForCollaboration(
+    workspaceId: string,
+    memberId: string,
+    projectId: string,
+  ) {
+    return this.store
+      .listAgentsForWorkspace(workspaceId)
+      .filter((agent) => canReceiveGrant(agent, memberId, projectId, "collaboration"));
+  }
+
+  private requiresItemizedAcceptance(brief: {
+    businessRequestId?: string;
+    checklist: Array<{ status: string; previous?: unknown }>;
+  }): boolean {
+    const hasPending = brief.checklist.some((item) => item.status === "pending");
+    return (
+      hasPending &&
+      (Boolean(brief.businessRequestId) || brief.checklist.some((item) => Boolean(item.previous)))
+    );
+  }
+
   private async handleBroadcastEvent(msg: RealtimeMessage): Promise<void> {
     if (!msg.projectId) return;
     const integrations = this.store
@@ -762,6 +784,59 @@ export class ImChannelService {
     if (!project) return;
     const wsId = project.workspaceId ?? "ws_default";
 
+    if (msg.event === "request.created") {
+      const requestId = typeof msg.data.requestId === "string" ? msg.data.requestId : "";
+      const reqItem = requestId ? this.store.findRequestThreadItem(requestId) : undefined;
+      if (reqItem?.request?.intent === "handoff" && reqItem.request.handoffDecision === "pending") {
+        const node = this.store.getNode(reqItem.nodeId);
+        if (node) {
+          const author = this.store.getMember(reqItem.authorMemberId);
+          const modeLabel =
+            (reqItem.request.handoffMode ?? "replace_primary") === "replace_primary"
+              ? "移交主责"
+              : "加入共同交付";
+          const linkUrl = this.host.access.buildNodeDeepLink(project.id, node.id);
+          for (const targetMemberId of reqItem.request.targetMemberIds) {
+            if (!targetMemberId || targetMemberId === reqItem.authorMemberId) continue;
+            await this.deliverDmCardToMember(integrations, wsId, targetMemberId, {
+              cardKind: "handoff_invite",
+              targetEntityId: requestId,
+              projectId: project.id,
+              projectName: project.name,
+              nodeId: node.id,
+              nodeTitle: node.title,
+              title: `收到任务接手邀请（${modeLabel}）`,
+              headline: `${author?.displayName ?? "队友"} 邀请你${modeLabel}“${node.title}”`,
+              summary: reqItem.body.slice(0, 260),
+              metaLines: [
+                `方式：${modeLabel}${reqItem.request.retainPreviousOwner ? "（原负责人保留共同交付）" : "（接手后由你作为当前主责）"}`,
+                "注：确认接手仅变更任务责任人，不会自动授权你的个人 Agent 读取任何材料。",
+              ],
+              tone: "wait",
+              ...(linkUrl ? { linkUrl } : {}),
+              buttons: [
+                {
+                  label: "接受接手",
+                  action: "accept_handoff",
+                  targetId: requestId,
+                  dispatchCardId: "",
+                  style: "primary",
+                },
+                {
+                  label: "暂不接手",
+                  action: "decline_handoff",
+                  targetId: requestId,
+                  dispatchCardId: "",
+                  style: "default",
+                },
+              ],
+            });
+          }
+        }
+      }
+      return;
+    }
+
     if (msg.event === "artifact.handoff_delivered") {
       const dispatchIds = Array.isArray(msg.data.dispatchIds)
         ? msg.data.dispatchIds.map(String)
@@ -772,6 +847,47 @@ export class ImChannelService {
         const sender = this.store.getMember(dsp.senderMemberId);
         const targetNode = this.store.getNode(dsp.nodeId);
         const linkUrl = this.host.access.buildNodeDeepLink(project.id, dsp.nodeId);
+        const eligibleAgents = this.listEligibleAgentsForCollaboration(
+          wsId,
+          dsp.recipientMemberId,
+          project.id,
+        );
+        const canQuickApprove = eligibleAgents.length === 1;
+        const guidance =
+          eligibleAgents.length >= 2
+            ? "你绑定了多个个人 Agent，请前往 Rossy 选择 Agent 授权。"
+            : eligibleAgents.length === 0
+              ? "当前暂无可接收此项目交接的个人 Agent，请前往 Rossy 选择 Agent 授权或直接查看。"
+              : "";
+        const summary = canQuickApprove
+          ? dsp.summary || "点击下方按钮同意后，你的个人 Agent 将在下一次对话中零复制自动读取完整正文。"
+          : [dsp.summary, guidance].filter(Boolean).join("\n");
+        const buttons: UnifiedImCardSpec["buttons"] = canQuickApprove
+          ? [
+              {
+                label: "同意并推给 Agent",
+                action: "approve_dispatch",
+                targetId: dsp.id,
+                dispatchCardId: "",
+                style: "primary",
+              },
+              {
+                label: "暂不需要",
+                action: "dismiss_dispatch",
+                targetId: dsp.id,
+                dispatchCardId: "",
+                style: "default",
+              },
+            ]
+          : [
+              {
+                label: "暂不需要",
+                action: "dismiss_dispatch",
+                targetId: dsp.id,
+                dispatchCardId: "",
+                style: "default",
+              },
+            ];
         await this.deliverDmCardToMember(integrations, wsId, dsp.recipientMemberId, {
           cardKind: "handoff_consent",
           targetEntityId: dsp.id,
@@ -781,29 +897,15 @@ export class ImChannelService {
           nodeTitle: targetNode?.title ?? dsp.title,
           title: "AI 交接文档待本人同意",
           headline: `${sender?.displayName ?? dsp.senderMemberId} 交付了 ${dsp.title} (v${dsp.artifactVersion ?? 1})`,
-          summary: dsp.summary || "点击下方按钮同意后，你的个人 Agent 将在下一次对话中零复制自动读取完整正文。",
+          summary,
           metaLines: [
             `项目：${project.name}`,
             `承接节点：${targetNode?.title ?? dsp.nodeId}`,
+            canQuickApprove ? `接收 Agent：${eligibleAgents[0]!.name}` : "前往 Rossy 选择 Agent 授权",
           ],
           ...(linkUrl ? { linkUrl } : {}),
           tone: "wait",
-          buttons: [
-            {
-              label: "同意并推给 Agent",
-              action: "approve_dispatch",
-              targetId: dsp.id,
-              dispatchCardId: "",
-              style: "primary",
-            },
-            {
-              label: "暂不需要",
-              action: "dismiss_dispatch",
-              targetId: dsp.id,
-              dispatchCardId: "",
-              style: "default",
-            },
-          ],
+          buttons,
         });
       }
       return;
@@ -1034,7 +1136,7 @@ export class ImChannelService {
           nodeId: brief.sourceNodeId,
           nodeTitle: sourceNode?.title ?? brief.sourceNodeId,
           title: `验收清单草稿 v${brief.version}（待研发确认发出）`,
-          headline: `已为「${sourceNode?.title ?? brief.sourceNodeId}」整理 ${brief.checklist.length} 项非研发验收要点`,
+          headline: `已为“${sourceNode?.title ?? brief.sourceNodeId}”整理 ${brief.checklist.length} 项非研发验收要点`,
           summary: brief.humanSummary.slice(0, 220),
           metaLines: [
             `项目：${project.name}`,
@@ -1069,14 +1171,43 @@ export class ImChannelService {
         .slice(0, 4)
         .map((item, idx) => `${idx + 1}. ${item.title}`)
         .join("\n");
+      const needsItemized = this.requiresItemizedAcceptance(brief);
       const summaryBody = [
         brief.humanSummary.slice(0, 140),
         previewItems ? `验收要点：\n${previewItems}` : "",
         brief.testEntryUrl ? `测试入口：${brief.testEntryUrl}` : "",
+        needsItemized ? "该清单需逐项核验，请前往 Rossy 逐项核验后提交通过。" : "",
       ]
         .filter(Boolean)
         .join("\n")
         .slice(0, 260);
+
+      const acceptanceButtons: UnifiedImCardSpec["buttons"] = needsItemized
+        ? [
+            {
+              label: "有问题打回",
+              action: "reject_acceptance",
+              targetId: brief.id,
+              dispatchCardId: "",
+              style: "danger",
+            },
+          ]
+        : [
+            {
+              label: "全部验收通过",
+              action: "approve_acceptance",
+              targetId: brief.id,
+              dispatchCardId: "",
+              style: "primary",
+            },
+            {
+              label: "有问题打回",
+              action: "reject_acceptance",
+              targetId: brief.id,
+              dispatchCardId: "",
+              style: "danger",
+            },
+          ];
 
       for (const reviewerId of brief.reviewerMemberIds) {
         const viewer = this.store.getMember(reviewerId);
@@ -1095,26 +1226,15 @@ export class ImChannelService {
           summary: summaryBody,
           metaLines: [
             `项目：${project.name}`,
-            brief.prRefs.length > 0 ? `PR #${brief.prRefs[0]!.number}` : "研发交付验收",
+            needsItemized
+              ? "前往 Rossy 逐项核验"
+              : brief.prRefs.length > 0
+                ? `PR #${brief.prRefs[0]!.number}`
+                : "研发交付验收",
           ],
           ...(linkUrl ? { linkUrl } : {}),
           tone: "info",
-          buttons: [
-            {
-              label: "全部验收通过",
-              action: "approve_acceptance",
-              targetId: brief.id,
-              dispatchCardId: "",
-              style: "primary",
-            },
-            {
-              label: "有问题打回",
-              action: "reject_acceptance",
-              targetId: brief.id,
-              dispatchCardId: "",
-              style: "danger",
-            },
-          ],
+          buttons: acceptanceButtons,
         });
       }
     }
@@ -1530,7 +1650,7 @@ export class ImChannelService {
       await adapter.sendTextReply(ctx, {
         targetType: msg.chatType === "p2p" ? "dm" : "group",
         externalTargetId: msg.chatType === "p2p" ? msg.externalUserId : (msg.chatId ?? msg.externalUserId),
-        text: `已转入 Rossy 项目「${project.name}」节点：${targetNode.title}${syncNote}${linkUrl ? `\n查看详情：${linkUrl}` : ""}`,
+        text: `已转入 Rossy 项目“${project.name}”节点：${targetNode.title}${syncNote}${linkUrl ? `\n查看详情：${linkUrl}` : ""}`,
         replyToMessageId: msg.messageId,
         ...(msg.sessionWebhook ? { sessionWebhook: msg.sessionWebhook } : {}),
       });
@@ -1605,14 +1725,47 @@ export class ImChannelService {
         return { ok: false, toastText: "交接单不存在或不属于当前项目", updatedStatusLabel: "未找到" };
       }
       if (action === "approve_dispatch") {
-        const approved = this.host.handoff.approveAgentDispatch(actorAuth, targetId);
-        const linkUrl = this.host.access.buildNodeDeepLink(stored.projectId, approved.dispatch.nodeId);
+        if (dsp.recipientMemberId !== actorMemberId) {
+          return {
+            ok: false,
+            toastText: "仅接收人本人可以授权",
+            updatedStatusLabel: "无权操作",
+          };
+        }
+        const linkUrl = this.host.access.buildNodeDeepLink(stored.projectId, dsp.nodeId);
+        const eligibleAgents = this.listEligibleAgentsForCollaboration(
+          stored.workspaceId,
+          actorMemberId,
+          stored.projectId,
+        );
+        if (eligibleAgents.length !== 1) {
+          const guidance =
+            eligibleAgents.length === 0
+              ? "当前暂无可接收此项目交接的个人 Agent，请前往 Rossy 选择 Agent 授权或直接查看"
+              : `你绑定了 ${eligibleAgents.length} 个个人 Agent，无法自动选择，请前往 Rossy 选择 Agent 授权`;
+          return {
+            ok: false,
+            toastText: linkUrl ? `${guidance}（${linkUrl}）` : guidance,
+            updatedStatusLabel: "前往 Rossy 选择 Agent 授权",
+            updatedSummary: guidance,
+            ...(linkUrl ? { linkUrl } : {}),
+          };
+        }
+        const selectedAgent = eligibleAgents[0]!;
+        const approved = this.host.handoff.approveAgentDispatch(actorAuth, targetId, {
+          agentId: selectedAgent.id,
+          purpose: "collaboration",
+        });
+        const approvedLinkUrl = this.host.access.buildNodeDeepLink(
+          stored.projectId,
+          approved.dispatch.nodeId,
+        );
         return {
           ok: true,
-          toastText: "已同意并推送至你的个人 Agent，下次对话将自动零复制注入正文",
+          toastText: `已同意并推送至 ${selectedAgent.name}，下次对话将自动零复制注入正文`,
           updatedStatusLabel: "已同意推给 Agent",
-          updatedSummary: `${approved.dispatch.title} 已授权你的本地 Agent 直读。`,
-          ...(linkUrl ? { linkUrl } : {}),
+          updatedSummary: `${approved.dispatch.title} 已授权 ${selectedAgent.name} 直读。`,
+          ...(approvedLinkUrl ? { linkUrl: approvedLinkUrl } : {}),
         };
       }
       this.host.handoff.dismissAgentDispatch(actorAuth, targetId);
@@ -1620,6 +1773,34 @@ export class ImChannelService {
         ok: true,
         toastText: "已忽略本次交接提醒",
         updatedStatusLabel: "已忽略",
+      };
+    }
+
+    if (action === "accept_handoff" || action === "decline_handoff") {
+      const reqItem = this.store.findRequestThreadItem(targetId);
+      if (!reqItem?.request) {
+        return { ok: false, toastText: "接手邀请不存在", updatedStatusLabel: "未找到" };
+      }
+      const node = this.store.getNode(reqItem.nodeId);
+      if (!node || node.projectId !== stored.projectId) {
+        return { ok: false, toastText: "该请求不属于当前项目", updatedStatusLabel: "无权操作" };
+      }
+      const res = this.host.collab.respondHandoffRequest({
+        auth: actorAuth,
+        requestId: targetId,
+        decision: action === "accept_handoff" ? "accept" : "decline",
+        ...(action === "decline_handoff" ? { reason: "通过企业 IM 卡片暂不接手" } : {}),
+      });
+      const linkUrl = this.host.access.buildNodeDeepLink(stored.projectId, res.node.id);
+      return {
+        ok: true,
+        toastText:
+          action === "accept_handoff"
+            ? `已确认接手“${res.node.title}”（个人 Agent 仍需你在 Rossy 显式授权）`
+            : `已婉拒接手“${res.node.title}”，原负责人保持不变`,
+        updatedStatusLabel: action === "accept_handoff" ? "已确认接手" : "已婉拒接手",
+        updatedSummary: `节点：${res.node.title}`,
+        ...(linkUrl ? { linkUrl } : {}),
       };
     }
 
@@ -1766,6 +1947,28 @@ export class ImChannelService {
       const brief = this.store.getAcceptanceBrief(targetId);
       if (!brief || brief.projectId !== stored.projectId) {
         return { ok: false, toastText: "验收清单不存在", updatedStatusLabel: "未找到" };
+      }
+      if (action === "approve_acceptance" && brief.status === "awaiting_acceptance" && this.requiresItemizedAcceptance(brief)) {
+        const sourceNode = this.store.getNode(brief.sourceNodeId);
+        const project = this.store.getProject(stored.projectId);
+        const groups = this.store.listGroupsForProject(stored.projectId, false);
+        const viewer = this.store.getMember(actorMemberId);
+        if (
+          !sourceNode ||
+          !project ||
+          !canViewNode({ node: sourceNode, project, groups, ...(viewer ? { viewer } : {}) })
+        ) {
+          return { ok: false, toastText: "无权操作该验收清单", updatedStatusLabel: "无权操作" };
+        }
+        const linkUrl = this.host.access.buildNodeDeepLink(stored.projectId, brief.sourceNodeId);
+        const guidance = "该业务验收或复验清单仍有待核验条目，请前往 Rossy 逐项核验后再确认通过";
+        return {
+          ok: false,
+          toastText: linkUrl ? `${guidance}（${linkUrl}）` : guidance,
+          updatedStatusLabel: "前往 Rossy 逐项核验",
+          updatedSummary: guidance,
+          ...(linkUrl ? { linkUrl } : {}),
+        };
       }
       const note = act.extra?.note?.trim();
       const decided = this.host.acceptance.decideAcceptanceBrief(actorAuth, targetId, {

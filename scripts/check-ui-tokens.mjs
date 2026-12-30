@@ -129,6 +129,7 @@ const STANDARD_ROUNDED = new Set([
 const STANDARD_SHADOW = new Set(["none", "inner"]);
 const DIRECTIONAL_SIDE_RE = /^(?:t|r|b|l|x|y|s|e|tl|tr|bl|br|ss|se|es|ee)-(.+)$/;
 
+const CORNER_QUOTE = /[\u300c\u300d]|\\u(?:300[cd]|\{300[cd]\})|&#(?:x0*300[cd]|0*1230[01]);/i;
 const RULES = [
   { id: "hex-in-class", re: /\[#[0-9a-fA-F]{3,8}\]/g, hint: "use a semantic token (bg-paper, text-ink, border-rule, ...)" },
   { id: "tiny-font", re: /text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/g, hint: "use text-caption (12px) or larger" },
@@ -138,7 +139,7 @@ const RULES = [
     hint: "no decorative edge accent bars or capsules on any side (top/bottom/left/right) of cards, boxes, tabs, or buttons; use tonal surface fill, font weight, or full hairline outline",
   },
   { id: "uppercase", re: /(?<![\w.-])uppercase(?![\w-])/g, hint: "no uppercase eyebrow labels" },
-  { id: "corner-quotes", re: /[「」]/g, hint: "avoid corner quotes in crisp Simplified Chinese UI copy; use spacing or standard quotes" },
+  { id: "corner-quotes", re: new RegExp(CORNER_QUOTE.source, "gi"), hint: "avoid corner quotes in crisp Simplified Chinese UI copy; use spacing or standard quotes" },
   { id: "heavy-brackets", re: /[【】]/g, hint: "avoid heavy bracket prefixes in UI copy; use concise labels or colons" },
 ];
 
@@ -204,16 +205,37 @@ function extractStringSegments(line) {
   return segments;
 }
 
-function walk(dir, out = []) {
+function walk(dir, out = [], files = /\.(tsx?|jsx?|css)$/) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.(tsx?|jsx?|css)$/.test(name)) out.push(p);
+    if (statSync(p).isDirectory()) walk(p, out, files);
+    else if (files.test(name)) out.push(p);
   }
   return out;
 }
 
 const violations = [];
+// Copy also reaches the UI through notifications, generated summaries and bundled agents.
+const copyRoots = [
+  "apps/server/src", "apps/desktop/src-tauri/src", "apps/desktop/src-tauri/resources",
+  "packages/protocol/src", "packages/mcp-server/src", "packages/skill", "packages/plugins", "connectors",
+];
+const copyFiles = [
+  "apps/desktop/index.html", "README.md", "DESIGN.md", "deploy/DEPLOY.md", "start-rossy.command",
+  // Local design explorations and privately held HTML demos under docs/ are not shipped.
+  ...readdirSync(join(repoRoot, "docs")).filter(name => name.endsWith(".md")).map(name => join("docs", name)),
+].map(name => join(repoRoot, name));
+for (const dir of copyRoots) {
+  walk(join(repoRoot, dir), copyFiles, /\.(?:[cm]?[jt]sx?|rs|md|example|html|json)$/);
+}
+for (const file of copyFiles) {
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines.forEach((line, i) => {
+    const found = CORNER_QUOTE.exec(line);
+    if (found) violations.push({ file: relative(repoRoot, file), line: i + 1,
+      id: "corner-quotes", match: found[0], hint: "use standard quotes or spacing in product copy" });
+  });
+}
 for (const file of walk(srcRoot)) {
   const rel = relative(repoRoot, file);
   const isCodeFile = /\.(tsx?|jsx?)$/.test(file);

@@ -3,12 +3,14 @@ import {
   canViewNode,
   isProjectAdmin,
   mergeVisibilityScopes,
+  resolveNodeAccountability,
   type AcceptanceBrief,
   type AcceptanceBriefPrRef,
   type AcceptanceCheckItem,
   type AcceptanceCheckItemStatus,
   type GitHubPrInfo,
   type Member,
+  type ItemEvidence,
   type Project,
 } from "../../../../packages/protocol/src/index.ts";
 import type { RealtimeHub } from "../realtime.ts";
@@ -148,7 +150,8 @@ export class AcceptanceBriefService {
       if (originReq) {
         const originNode = nodeById.get(originReq.nodeId);
         collectGeneralNode(originNode);
-        if (originReq.authorMemberId && originReq.authorMemberId !== node.ownerMemberIds[0]) {
+        const primaryOwner = resolveNodeAccountability(node).primaryOwnerId;
+        if (originReq.authorMemberId && originReq.authorMemberId !== primaryOwner && !node.ownerMemberIds.includes(originReq.authorMemberId)) {
           routedMemberIds.add(originReq.authorMemberId);
         }
       }
@@ -165,8 +168,10 @@ export class AcceptanceBriefService {
       if (clean) routedMemberIds.add(clean);
     }
 
-    // Filter to valid workspace members who pass canViewNode on `node`
-    const wsMembers = this.store.listMembersForWorkspace(wsId);
+    // Filter to valid real workspace members (excluding virtual m_sim_* demo teammates) who pass canViewNode
+    const wsMembers = this.store
+      .listMembersForWorkspace(wsId)
+      .filter((m) => !m.id.startsWith("m_sim_"));
     const memberById = new Map(wsMembers.map((m) => [m.id, m]));
     const validReviewers: string[] = [];
     for (const mid of routedMemberIds) {
@@ -257,14 +262,14 @@ export class AcceptanceBriefService {
     for (const ti of nodeThread) {
       if (ti.kind === "request" && ti.request?.acceptanceCriteria) {
         for (const ac of ti.request.acceptanceCriteria) {
-          addCheck(ac, `验证「${ac}」在目标环境行为与需求一致`, `请求 ${ti.request.requestId}`, prTag);
+          addCheck(ac, `验证“${ac}”在目标环境行为与需求一致`, `请求 ${ti.request.requestId}`, prTag);
         }
       }
     }
     if (node.originRequestId) {
       const originReq = this.store.findRequestThreadItem(node.originRequestId);
       for (const ac of originReq?.request?.acceptanceCriteria ?? []) {
-        addCheck(ac, `验证上游阻塞需求「${ac}」已满足`, `上游请求 ${node.originRequestId}`, prTag);
+        addCheck(ac, `验证上游阻塞需求“${ac}”已满足`, `上游请求 ${node.originRequestId}`, prTag);
       }
     }
 
@@ -288,8 +293,8 @@ export class AcceptanceBriefService {
       addCheck(
         `主流程功能核验：${node.title}`,
         node.description
-          ? `确认「${node.description.slice(0, 120)}」在测试环境中主流程可完整走通`
-          : `确认「${node.title}」核心功能在测试环境表现正常且无控制台/接口异常`,
+          ? `确认“${node.description.slice(0, 120)}”在测试环境中主流程可完整走通`
+          : `确认“${node.title}”核心功能在测试环境表现正常且无控制台/接口异常`,
         `节点 ${node.title}`,
         prTag,
       );
@@ -298,16 +303,16 @@ export class AcceptanceBriefService {
     // 5. Infer human-friendly summary & regression reminders
     const prDesc =
       prRefs.length > 0
-        ? `（关联 ${prRefs.map((p) => `PR #${p.number}「${p.title}」`).join("、")}）`
+        ? `（关联 ${prRefs.map((p) => `PR #${p.number}“${p.title}”`).join("、")}）`
         : "";
-    const humanSummary = `研发节点「${node.title}」已完成当前阶段开发${prDesc}，共整理 ${items.length} 项待核验要点，请在确认测试环境就绪后逐条验收。`;
+    const humanSummary = `研发节点“${node.title}”已完成当前阶段开发${prDesc}，共整理 ${items.length} 项待核验要点，请在确认测试环境就绪后逐条验收。`;
 
     const regressionRisks: string[] = [];
     const project = this.store.getProject(node.projectId);
     const protectedGlobs = project?.collabPolicy?.protectedGlobs ?? [];
     if (changedFiles.size > 0) {
       regressionRisks.push(
-        `本次共改动 ${changedFiles.size} 个代码文件，建议快速回归与「${node.title}」相邻的核心主流程。`,
+        `本次共改动 ${changedFiles.size} 个代码文件，建议快速回归与“${node.title}”相邻的核心主流程。`,
       );
     }
     if (protectedGlobs.length > 0 && changedFiles.size > 0) {
@@ -358,6 +363,7 @@ export class AcceptanceBriefService {
       reviewerMemberIds?: string[];
       prRefs?: AcceptanceBriefPrRef[];
       sendImmediately?: boolean;
+      businessRequestId?: string;
       authorAgentId?: string;
     } = {},
   ): AcceptanceBrief {
@@ -398,6 +404,17 @@ export class AcceptanceBriefService {
       Array.isArray(input.prRefs) && input.prRefs.length > 0 ? input.prRefs.slice(0, 8) : defaults.prRefs;
 
     const nextVersion = this.store.getMaxAcceptanceBriefVersionForNode(node.id) + 1;
+    const origin = node.originRequestId ? this.store.findRequestThreadItem(node.originRequestId)?.request : undefined;
+    const businessRequestId = input.businessRequestId || (origin?.requiresBusinessAcceptance && origin.status !== "resolved" ? origin.requestId : undefined);
+    if (businessRequestId) {
+      const item = this.store.findRequestThreadItem(businessRequestId);
+      if (!item?.request?.requiresBusinessAcceptance || item.request.status === "resolved" ||
+        (item.nodeId !== node.id && businessRequestId !== node.originRequestId)) {
+        throw this.host.access.httpError("请关联当前节点未完成的业务验收请求", 409);
+      }
+      if (item.nodeId !== node.id) this.host.access.assertCanAccessNode(auth, item.nodeId);
+    }
+    if (new Set(checklist.map(x => x.id)).size !== checklist.length) throw this.host.access.httpError("验收项重复", 400);
     const scope = mergeVisibilityScopes([node, ...routing.linkedNodes]);
     const now = new Date().toISOString();
 
@@ -422,6 +439,7 @@ export class AcceptanceBriefService {
         ? { authorAgentId: input.authorAgentId ?? auth.agentId }
         : {}),
       version: nextVersion,
+      ...(businessRequestId ? { businessRequestId } : {}),
       status: canSendNow ? "awaiting_acceptance" : "draft_dev_review",
       humanSummary,
       ...(testEntryUrl ? { testEntryUrl } : {}),
@@ -491,7 +509,12 @@ export class AcceptanceBriefService {
     const hasAcceptanceCriteria = this.store
       .listThreadItemsForNode(node.id)
       .some((t) => t.kind === "request" && (t.request?.acceptanceCriteria?.length ?? 0) > 0);
-    if (routing.linkedNodes.length === 0 && !hasAcceptanceCriteria) {
+    const origin = node.originRequestId ? this.store.findRequestThreadItem(node.originRequestId)?.request : undefined;
+    const pendingBusiness = this.store.listThreadItemsForNode(node.id)
+      .flatMap(item => item.request?.requiresBusinessAcceptance && item.request.status !== "resolved" ? [item.request] : []);
+    const business = origin?.requiresBusinessAcceptance && origin.status !== "resolved"
+      ? origin : pendingBusiness.length === 1 ? pendingBusiness[0] : undefined;
+    if (routing.linkedNodes.length === 0 && !hasAcceptanceCriteria && !business) {
       return null;
     }
 
@@ -502,6 +525,7 @@ export class AcceptanceBriefService {
       principalKind: "agent_token",
     };
     return this.createAcceptanceBrief(auth, node.id, {
+      ...(business ? { businessRequestId: business.requestId } : {}),
       humanSummary: defaults.humanSummary,
       checklist: defaults.checklist.map((c) => ({
         id: c.id,
@@ -544,6 +568,8 @@ export class AcceptanceBriefService {
     if (!canSend) {
       throw this.host.access.httpError("仅该研发节点负责人或管理员可确认发出验收清单", 403);
     }
+    if (auth.agentId || auth.principalKind === "agent_token") throw this.host.access.httpError("验收清单需要本人确认发送", 403);
+    if (brief.superseded) throw this.host.access.httpError("已有更新的验收清单，本版仅供查阅", 409);
     if (brief.status !== "draft_dev_review") {
       throw this.host.access.httpError(`该验收清单当前状态为 ${brief.status}，无需重复发出`, 409);
     }
@@ -554,8 +580,10 @@ export class AcceptanceBriefService {
       nextReviewers = routing.reviewerMemberIds;
     }
     if (nextReviewers.length === 0) {
-      // Fall back to project members (excluding sender if others exist) so confirmation can always proceed
-      const wsMembers = this.store.listMembersForWorkspace(brief.workspaceId);
+      // Fall back to real project members (excluding virtual m_sim_* teammates and sender if others exist)
+      const wsMembers = this.store
+        .listMembersForWorkspace(brief.workspaceId)
+        .filter((m) => !m.id.startsWith("m_sim_"));
       const groups = this.store.listGroupsForProject(project.id, false);
       const visible = wsMembers
         .filter((m) => canViewNode({ node, project, groups, viewer: m }))
@@ -564,6 +592,9 @@ export class AcceptanceBriefService {
       nextReviewers = others.length > 0 ? others.slice(0, 3) : [auth.memberId];
     }
 
+    if (patch.checklist?.length && brief.checklist.some(item => item.previous)) {
+      throw this.host.access.httpError("复验清单保留原条目关联，无法整体替换", 409);
+    }
     const nextChecklist =
       Array.isArray(patch.checklist) && patch.checklist.length > 0
         ? patch.checklist
@@ -582,6 +613,9 @@ export class AcceptanceBriefService {
               status: "pending" as const,
             }))
         : brief.checklist;
+    if (!nextChecklist.length || new Set(nextChecklist.map(x => x.id)).size !== nextChecklist.length) {
+      throw this.host.access.httpError("请检查验收条目是否为空或重复", 400);
+    }
 
     const now = new Date().toISOString();
     const nextTestUrl =
@@ -639,11 +673,81 @@ export class AcceptanceBriefService {
     return updated;
   }
 
+  createRetest(auth: AgentAuthContext, id: string, input: Record<string, unknown>): AcceptanceBrief {
+    const prior = this.store.getAcceptanceBrief(id);
+    if (!prior) throw this.host.access.httpError("验收记录不存在", 404);
+    const node = this.host.access.assertCanAccessNode(auth, prior.sourceNodeId);
+    const project = this.store.getProject(node.projectId)!;
+    const actor = this.store.getMember(auth.memberId);
+    if (auth.agentId || auth.principalKind === "agent_token" || !this.canMemberViewBrief(prior, project, actor) ||
+        !(node.ownerMemberIds.includes(auth.memberId) || prior.authorMemberId === auth.memberId || isProjectAdmin(project, actor))) {
+      throw this.host.access.httpError("请由交付负责人发起复验", 403);
+    }
+    if (!["accepted", "changes_requested"].includes(prior.status) ||
+      this.store.getMaxAcceptanceBriefVersionForNode(node.id) !== prior.version) {
+      throw this.host.access.httpError("请使用最新的已结束清单，避免重复送验", 409);
+    }
+    const target = typeof input.target === "string" ? input.target.trim().slice(0, 200) : "";
+    const selected = new Set(Array.isArray(input.itemIds) ? input.itemIds.map(String) : []);
+    if (!target || !selected.size || [...selected].some(id => !prior.checklist.some(i => i.id === id))) {
+      throw this.host.access.httpError("请指定新版构建或素材版本，并选择需要复验的项目", 400);
+    }
+    const checklist: AcceptanceCheckItem[] = prior.checklist.map((item): AcceptanceCheckItem => {
+      const verified = (prior.status !== "accepted" || prior.decisionMode) && item.reviewedAt &&
+        (item.evidence || item.verification?.target || item.reviewerNote);
+      const carried = !!verified && !selected.has(item.id) && (item.status === "passed" || item.status === "na");
+      const previous = { briefId: prior.id, version: prior.version, itemId: item.id, status: item.status, carried };
+      if (carried) return { ...item, previous };
+      return {
+        id: item.id, title: item.title, expectedBehavior: item.expectedBehavior, previous, status: "pending",
+        ...(item.sourceRef ? { sourceRef: item.sourceRef } : {}),
+        verification: { target },
+      };
+    }).sort((a, b) => Number(b.previous?.status === "failed") - Number(a.previous?.status === "failed"));
+    const now = new Date().toISOString();
+    const business = prior.businessRequestId && this.store.findRequestThreadItem(prior.businessRequestId)?.request;
+    const brief: AcceptanceBrief = {
+      id: "acb_" + randomUUID().slice(0, 10), workspaceId: prior.workspaceId, projectId: prior.projectId,
+      sourceNodeId: node.id, targetNodeIds: prior.targetNodeIds, reviewerMemberIds: prior.reviewerMemberIds,
+      authorMemberId: auth.memberId, version: prior.version + 1, status: "draft_dev_review",
+      ...(business && business.status !== "resolved" ? { businessRequestId: business.requestId } : {}),
+      humanSummary: "复验 " + target + " · 基于清单 v" + prior.version,
+      checklist, regressionRisks: prior.regressionRisks, caveats: [], prRefs: [],
+      groupVisibility: prior.groupVisibility, groupIds: prior.groupIds, createdAt: now, updatedAt: now,
+    };
+    this.store.upsertAcceptanceBrief(brief);
+    this.realtime.broadcast({ event: "snapshot.changed", projectId: brief.projectId, onlyMemberIds: [auth.memberId],
+      data: { reason: "acceptance_brief.retest" } });
+    return brief;
+  }
+
+  private evidenceFor(nodeId: string, raw: unknown): ItemEvidence {
+    const fail = (): never => { throw this.host.access.httpError("请核对证据版本、截图和批注范围", 400); };
+    if (!raw || typeof raw !== "object") return fail();
+    const value = raw as ItemEvidence;
+    const target = typeof value.target === "string" ? value.target.trim().slice(0, 200) : "";
+    if (!target) return fail();
+    const imageId = value.imageId;
+    if (imageId) {
+      const art = this.store.getNode(nodeId)?.artifactRefs.find(a => a.id === imageId);
+      if (!art || art.role === "working_draft" || art.status === "draft" ||
+        !/^image\/(?:png|jpeg|webp|gif)$/.test(art.mimeType ?? "") || !art.uri.startsWith("/api/v1/artifacts/")) return fail();
+    }
+    if (value.marks && (!imageId || !Array.isArray(value.marks) || value.marks.length > 12)) return fail();
+    const marks = (value.marks ?? []).map(m => {
+      if (!m || ![m.x, m.y, m.width, m.height].every(Number.isFinite) ||
+        m.x < 0 || m.y < 0 || m.width <= 0 || m.height <= 0 || m.x + m.width > 1.000001 ||
+        m.y + m.height > 1.000001 || typeof m.note !== "string" || !m.note.trim()) return fail();
+      return { x: m.x, y: m.y, width: m.width, height: m.height, note: m.note.trim().slice(0, 240) };
+    });
+    return { target, ...(imageId ? { imageId, marks } : {}) };
+  }
+
   updateCheckItem(
     auth: AgentAuthContext,
     briefId: string,
     itemId: string,
-    input: { status: AcceptanceCheckItemStatus; note?: string },
+    input: { status: AcceptanceCheckItemStatus; note?: string; verification?: unknown; evidence?: string },
   ): AcceptanceBrief {
     const brief = this.store.getAcceptanceBrief(briefId);
     if (!brief) throw this.host.access.httpError("验收清单不存在", 404);
@@ -654,8 +758,13 @@ export class AcceptanceBriefService {
     if (!this.canMemberViewBrief(brief, project, viewer)) {
       throw this.host.access.httpError("无权访问该验收清单", 403);
     }
+    if (brief.superseded) throw this.host.access.httpError("已有更新的验收清单，本版仅供查阅", 409);
     if (brief.status !== "awaiting_acceptance") {
       throw this.host.access.httpError("仅待验收状态的清单可勾选核验条目", 409);
+    }
+    if (auth.agentId || auth.principalKind === "agent_token" || (brief.reviewerMemberIds.length &&
+      !brief.reviewerMemberIds.includes(auth.memberId) && !isProjectAdmin(project, viewer))) {
+      throw this.host.access.httpError("仅验收人可提交核验结果", 403);
     }
     const validStatuses: AcceptanceCheckItemStatus[] = ["pending", "passed", "failed", "na"];
     if (!validStatuses.includes(input.status)) {
@@ -670,6 +779,9 @@ export class AcceptanceBriefService {
         ? {
             ...item,
             status: input.status,
+            ...(input.verification !== undefined ? { verification: this.evidenceFor(brief.sourceNodeId, input.verification) } : {}),
+            ...(input.evidence !== undefined ? { evidence: input.evidence.trim().slice(0, 500) } : {}),
+            ...(item.previous ? { previous: { ...item.previous, carried: false } } : {}),
             reviewerMemberId: auth.memberId,
             ...(input.note !== undefined && input.note.trim()
               ? { reviewerNote: input.note.trim().slice(0, 320) }
@@ -699,6 +811,25 @@ export class AcceptanceBriefService {
     return updated;
   }
 
+  /** Only an explicit retest links a new verdict to a previous repair request. */
+  private resolveRetestRepairs(brief: AcceptanceBrief, actorId: string): void {
+    let current = brief;
+    while (current.checklist.length) {
+      const priorId = current.checklist[0]?.previous?.briefId;
+      if (!priorId || current.checklist.some(item => item.previous?.briefId !== priorId)) return;
+      const prior = this.store.getAcceptanceBrief(priorId);
+      if (!prior || prior.status !== "changes_requested" || prior.version >= current.version ||
+          prior.sourceNodeId !== brief.sourceNodeId || prior.projectId !== brief.projectId) return;
+      if (prior.followUpRequestId) {
+        const repair = this.store.findRequestThreadItem(prior.followUpRequestId);
+        if (repair?.nodeId === brief.sourceNodeId && repair.request && repair.request.status !== "resolved") {
+          this.host.graph.setRequestStatus(prior.followUpRequestId, "resolved", undefined, actorId);
+        }
+      }
+      current = prior;
+    }
+  }
+
   decideAcceptanceBrief(
     auth: AgentAuthContext,
     briefId: string,
@@ -717,6 +848,7 @@ export class AcceptanceBriefService {
     if (!this.canMemberViewBrief(brief, project, actor)) {
       throw this.host.access.httpError("无权操作该验收清单", 403);
     }
+    if (brief.superseded) throw this.host.access.httpError("已有更新的验收清单，本版仅供查阅", 409);
     if (brief.status !== "awaiting_acceptance") {
       throw this.host.access.httpError(`该验收清单当前状态为 ${brief.status}，无法重复提交结论`, 409);
     }
@@ -724,7 +856,7 @@ export class AcceptanceBriefService {
       brief.reviewerMemberIds.length === 0 ||
       brief.reviewerMemberIds.includes(auth.memberId) ||
       isProjectAdmin(project, actor);
-    if (!isAllowedReviewer) {
+    if (auth.agentId || auth.principalKind === "agent_token" || !isAllowedReviewer) {
       throw this.host.access.httpError("仅指定的验收人或项目管理员可提交验收结论", 403);
     }
 
@@ -736,29 +868,40 @@ export class AcceptanceBriefService {
     });
 
     if (input.decision === "accept") {
-      const nextChecklist = brief.checklist.map((item) =>
-        item.status === "pending"
-          ? { ...item, status: "passed" as const, reviewerMemberId: auth.memberId, reviewedAt: now }
-          : item,
-      );
+      if (brief.checklist.some(item => item.status === "failed")) {
+        throw this.host.access.httpError("仍有未通过项，请先处理或退回", 409);
+      }
+      const nextChecklist = brief.checklist;
+      const overall = nextChecklist.some(item => item.status === "pending");
+      if (overall && (brief.businessRequestId || nextChecklist.some(i => i.previous))) {
+        throw this.host.access.httpError("请先逐项核验业务验收或复验清单", 409);
+      }
       const updated: AcceptanceBrief = {
         ...brief,
         status: "accepted",
+        decisionMode: overall ? "overall" : "verified",
         checklist: nextChecklist,
         decidedByMemberId: auth.memberId,
         ...(noteClean ? { decisionNote: noteClean } : {}),
         decidedAt: now,
         updatedAt: now,
       };
-      this.store.upsertAcceptanceBrief(updated);
+      this.store.transaction(() => {
+        this.store.upsertAcceptanceBrief(updated);
+        if (!overall) this.resolveRetestRepairs(updated, auth.memberId);
+      });
 
       this.host.collab.addComment({
         nodeId: sourceNode.id,
         authorMemberId: auth.memberId,
-        body: `验收清单 v${updated.version} 已验收通过（${nextChecklist.filter((i) => i.status === "passed").length}/${nextChecklist.length} 项通过）${noteClean ? `。说明：${noteClean}` : ""}`,
+        body: `验收清单 v${updated.version} ${overall ? "整体通过，未核验项保持原状" : "已验收通过"}（${nextChecklist.filter((i) => i.status === "passed").length}/${nextChecklist.length} 项通过）${noteClean ? `。说明：${noteClean}` : ""}`,
       });
       // Reverse-unblock origin request and any waiting downstream flow
-      this.host.graph.onOriginRequestNodeCompleted(sourceNode.id, auth.memberId);
+      if (brief.businessRequestId && brief.businessRequestId !== sourceNode.originRequestId) {
+        this.host.graph.setRequestStatus(brief.businessRequestId, "resolved", undefined, auth.memberId, { businessAccepted: true });
+      } else {
+        this.host.graph.onOriginRequestNodeCompleted(sourceNode.id, auth.memberId, !!brief.businessRequestId);
+      }
 
       this.realtime.broadcast({
         event: "acceptance_brief.decided",
@@ -805,20 +948,22 @@ export class AcceptanceBriefService {
       ...(noteClean ? [`补充说明：${noteClean}`] : []),
     ].join("\n");
 
+    const accountability = resolveNodeAccountability(sourceNode);
     const followUp = this.host.collab.createRequest({
       nodeId: sourceNode.id,
       authorMemberId: auth.memberId,
       body: reqBody,
+      intent: "ask",
       targetMemberIds:
-        sourceNode.ownerMemberIds.length > 0
-          ? sourceNode.ownerMemberIds
+        accountability.deliveryOwnerIds.length > 0
+          ? accountability.deliveryOwnerIds
           : [brief.authorMemberId],
       priority: sourceNode.priority ?? "P1",
       blocking: true,
       acceptanceCriteria:
         failedItems.length > 0
           ? failedItems.map((i) => `修复验收项：${i.title}`)
-          : [`修复验收打回问题并重新提交 v${brief.version + 1} 验收清单`],
+          : [`处理验收未通过的问题并重新提交 v${brief.version + 1} 验收清单`],
       idempotencyKey: `acb_reject_${brief.id}`,
       autoScheduleTriage: false,
     });

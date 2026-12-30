@@ -1,3 +1,4 @@
+import { firstCollaboration } from "../utils/firstCollaboration";
 import {
   Archive,
   ArrowLeft,
@@ -34,7 +35,7 @@ export type OnboardingStage = "connect" | "simulate" | "invite" | "graduate";
 
 const JOURNEY_STEPS: Array<{ id: OnboardingStage; num: number; zh: string; en: string }> = [
   { id: "connect", num: 1, zh: "接入 AI", en: "Connect AI" },
-  { id: "simulate", num: 2, zh: "模拟交接", en: "Live Handoff" },
+  { id: "simulate", num: 2, zh: "模拟交接", en: "Demo Handoff" },
   { id: "invite", num: 3, zh: "邀请队友", en: "Invite Team" },
   { id: "graduate", num: 4, zh: "正式项目", en: "Real Project" },
 ];
@@ -177,9 +178,7 @@ export function OnboardingSpotlightModal({
         Boolean(a.lastHeartbeatAt),
     ),
   );
-  const hasConsumedDispatch = Boolean(
-    (snapshot?.agentDispatches ?? []).some((d) => d.status === "consumed_by_agent"),
-  );
+  const hasConsumedDispatch = snapshot ? firstCollaboration(snapshot, activeProfile.memberId).demoRead : false;
   const realMemberCount = (snapshot?.members ?? []).filter(
     (m) => !m.id.startsWith("m_sim_"),
   ).length;
@@ -563,7 +562,7 @@ export function OnboardingSpotlightModal({
                   </div>
                   <p className="text-caption leading-relaxed text-ink-2">
                     {t(
-                      "AI 顺手在画布生成了一张虚线预览节点。你在画布上直接点一下确认新建（或忽略），即可决定是否正式落图。",
+                      "AI 顺手在画布生成了一张虚线预览节点。你在画布上直接点一下 确认落图（或忽略），即可决定是否正式落图。",
                       "The agent proposes a dashed preview node on the canvas. Click Confirm (or Ignore) directly on the canvas to accept it.",
                     )}
                   </p>
@@ -1071,24 +1070,51 @@ export function SimulationMissionCard({
   return (
     <div
       data-testid="simulation-mission-card"
-      className="rossy-fade-up absolute bottom-16 left-4 z-30 w-[372px] max-w-[calc(100%-2rem)] rounded-card border border-rule-strong bg-surface/95 p-4 shadow-pop backdrop-blur-md"
+      className="rossy-fade-up absolute bottom-14 left-3 right-3 z-30 mx-auto max-w-[740px] rounded-card border border-rule-strong bg-surface/95 p-3 shadow-pop backdrop-blur-md"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-caption font-semibold text-accent">
-          <Compass className="h-3.5 w-3.5 shrink-0" />
-          <span>{t("新手引导 · 第 2 步 实景演练", "Quickstart · Step 2 Live Drill")}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-caption">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
+            <Compass className="h-3.5 w-3.5 shrink-0" />
+            <span>{t("新手引导 · 第 2 步 实景演练", "Quickstart · Step 2 Live Drill")}</span>
+          </span>
+          {bothDone ? (
+            <span className="inline-flex items-center gap-1 font-medium text-done">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {t("全部完成，正在进入下一步…", "All done! Advancing…")}
+            </span>
+          ) : (
+            <span className="hidden text-ink-3 sm:inline">
+              {t("随时可点右侧进入邀请步骤", "Continue to invite anytime")}
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={t("收起演练引导卡", "Dismiss drill card")}
-          className="rounded-tag p-0.5 text-ink-3 hover:bg-sunken hover:text-ink"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="sim-mission-continue-btn"
+            onClick={onContinueToInvite}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-btn px-2.5 py-1 text-caption font-semibold transition-colors ${
+              anyProgress || bothDone
+                ? "bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
+                : "border border-rule-strong bg-surface text-ink hover:bg-sunken"
+            }`}
+          >
+            <span>{anyProgress ? t("体验完成，下一步", "Next Step") : t("跳过，下一步", "Skip")}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t("收起演练引导卡", "Dismiss drill card")}
+            className="rounded-tag p-1 text-ink-3 hover:bg-sunken hover:text-ink"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
-      <div className="mt-2 space-y-2 text-caption">
+      <div className="mt-2 grid grid-cols-1 gap-2 text-caption sm:grid-cols-2">
         {/* Micro-task 1: Approve doc & let AI read */}
         <div
           className={`rounded-btn border px-3 py-2 transition-colors ${
@@ -1133,8 +1159,8 @@ export function SimulationMissionCard({
                         "Ask your AI 'check my latest Rossy handoff' and this card turns green automatically.",
                       )
                     : t(
-                        "点击右下角或下方按钮，授权个人 AI 自动直读虚拟队友 小林 的规范文档。",
-                        "Click Approve below (or bottom-right) so your AI reads the simulated teammate's spec.",
+                        "点击右侧或下方按钮，授权个人 AI 自动直读虚拟队友 小林 的规范文档。",
+                        "Click Approve below (or in the inspector) so your AI reads the spec.",
                       )}
               </div>
               {latestSimDispatch && latestSimDispatch.status === "awaiting_consent" && (
@@ -1191,7 +1217,7 @@ export function SimulationMissionCard({
                       "Human-in-the-loop graph confirmation complete.",
                     )
                   : t(
-                      "在画布找到虚线卡片 演示后续：登录错误码回归验收，直接点 确认新建 或 忽略。",
+                      "在画布找到虚线卡片 演示后续：登录错误码回归验收，直接点 确认落图 或 忽略。",
                       "Find the dashed draft card on the canvas and click Confirm Node or Ignore.",
                     )}
               </div>
@@ -1207,32 +1233,6 @@ export function SimulationMissionCard({
             </div>
           </div>
         </div>
-      </div>
-
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-rule pt-2.5">
-        {bothDone ? (
-          <span className="inline-flex items-center gap-1 text-caption font-medium text-done">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {t("全部完成，正在进入下一步…", "All done! Advancing…")}
-          </span>
-        ) : (
-          <span className="text-caption text-ink-3">
-            {t("随时可点右侧进入邀请步骤", "Continue to invite anytime")}
-          </span>
-        )}
-        <button
-          type="button"
-          data-testid="sim-mission-continue-btn"
-          onClick={onContinueToInvite}
-          className={`inline-flex shrink-0 items-center gap-1 rounded-btn px-3 py-1.5 text-caption font-semibold transition-colors ${
-            anyProgress || bothDone
-              ? "bg-ink text-ink-fg shadow-card hover:bg-ink-hover"
-              : "border border-rule-strong bg-surface text-ink hover:bg-sunken"
-          }`}
-        >
-          <span>{anyProgress ? t("体验完成，下一步", "Next Step") : t("跳过，下一步", "Skip")}</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
       </div>
     </div>
   );

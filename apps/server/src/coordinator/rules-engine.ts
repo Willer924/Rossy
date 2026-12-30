@@ -3,10 +3,14 @@ import {
   deriveNodeStatus,
   getAllParentIds,
   mergeVisibilityScopes,
+  normalizeArtifactLogicalKey,
   patternsMayOverlap,
+  resolveNodeAccountability,
   type ArtifactRef,
+  type CoordinatorScopeSuggestion,
   type CoordinatorVisibilityScope,
   type DerivedNodeState,
+  type HandoffDriftRole,
   type InferredNodeStatus,
   type PrivateDraft,
   type ThreadItem,
@@ -22,12 +26,17 @@ export interface HandoffDriftWakeup {
   logicalKey: string;
   prevArtifact: ArtifactRef;
   nextArtifact: ArtifactRef;
+  driftRole: HandoffDriftRole;
+  linkedImpactReviewIds: string[];
+  publisherMemberId?: string;
+  requestedMemberIds: string[];
   impactedDownstreamNodes: StoredWorkNode[];
   allowedNodeIds: Set<string>;
   visibilityScope: CoordinatorVisibilityScope;
   triggerSummary: string;
   initialPrompt: string;
-  fallbackDraft: CandidateProposalDraft;
+  /** Optional: undefined in free-doc mode when no downstream node has an active old-version AgentSession (prevents double cards). */
+  fallbackDraft?: CandidateProposalDraft;
 }
 
 export interface PlanAlignmentWakeup {
@@ -110,8 +119,12 @@ function readArtifactPlaintext(store: RossyStore, art: ArtifactRef): string {
 
 /**
  * Layer 0 Wake-Up Gate for Scenario A (`handoff_drift`):
- * Triggers ONLY when an upstream handoff artifact reaches version >= 2 with a real prior version
- * AND at least one downstream node has an active AgentSession, prior read receipt, or active status.
+ * Unified boundary with `DeliveryService (ImpactReview)`:
+ * - `keep` branches are strictly muted (excluded from `allowedNodeIds` and downstream list).
+ * - Unresolved `unknown` ImpactReviews wake Steward in publisher-only `unknown_scope_assist` mode.
+ * - `impactScoped` releases with no `unknown` wake Steward ONLY when a `review` downstream has an active AgentSession.
+ * - Free-form releases (no ImpactReviews) omit `fallbackDraft` unless an active downstream AgentSession exists,
+ *   eliminating duplicate rules-engine cards alongside `AgentDispatchItem`.
  */
 export function evaluateHandoffDriftWakeup(
   store: RossyStore,
@@ -130,12 +143,12 @@ export function evaluateHandoffDriftWakeup(
   const nextVer = nextArtifact.version ?? 1;
   if (nextVer < 2) return null;
 
-  const logicalKey = (nextArtifact.logicalKey ?? nextArtifact.title).trim().toLowerCase();
+  const logicalKey = normalizeArtifactLogicalKey(nextArtifact.logicalKey, nextArtifact.title);
   const priorCandidates = sourceNode.artifactRefs
     .filter((a) => {
       if (a.id === nextArtifact.id) return false;
       if (a.role === "working_draft" || a.status === "draft") return false;
-      const k = (a.logicalKey ?? a.title).trim().toLowerCase();
+      const k = normalizeArtifactLogicalKey(a.logicalKey, a.title);
       return k === logicalKey && (a.version ?? 1) < nextVer;
     })
     .sort((a, b) => (b.version ?? 1) - (a.version ?? 1));
@@ -146,14 +159,15 @@ export function evaluateHandoffDriftWakeup(
   // Quick zero-cost check: if text blobs are identical or pure whitespace-only, don't wake LLM!
   const oldText = readArtifactPlaintext(store, prevArtifact);
   const newText = readArtifactPlaintext(store, nextArtifact);
-  if (oldText && newText) {
-    const quickDiff = computeUnifiedTextDiff(oldText, newText, { contextLines: 1, maxChars: 600 });
-    if (!quickDiff.hasChanges || quickDiff.whitespaceOnly) {
-      return null;
-    }
+  const quickDiff =
+    oldText && newText
+      ? computeUnifiedTextDiff(oldText, newText, { contextLines: 1, maxChars: 600 })
+      : null;
+  if (quickDiff && (!quickDiff.hasChanges || quickDiff.whitespaceOnly)) {
+    return null;
   }
 
-  const allowedNodeIds = buildAllowedNodeSetForTrigger(sourceNode, allNodes);
+  const baseAllowedNodeIds = buildAllowedNodeSetForTrigger(sourceNode, allNodes);
   const sessions = store.listProjectAgentSessions(projectId);
   const nowMs = Date.now();
   const activeSessionNodeIds = new Set(
@@ -165,91 +179,238 @@ export function evaluateHandoffDriftWakeup(
       .map((s) => s.nodeId),
   );
 
-  const downstreamNodes = allNodes.filter((n) => {
-    if (!allowedNodeIds.has(n.id)) return false;
-    if (!n.dependsOn.includes(sourceNode.id)) return false;
-    const hasActiveSession = activeSessionNodeIds.has(n.id);
-    const hasPriorRead = n.ownerMemberIds.some(
-      (mid) =>
-        Boolean(prevArtifact.acknowledgedBy?.[mid]) ||
-        Boolean(prevArtifact.agentReadBy?.[mid]),
-    );
-    const hasOwners = n.ownerMemberIds.length > 0;
-    return hasActiveSession || hasPriorRead || hasOwners;
-  });
+  const openReviews = store
+    .listImpactReviews(projectId)
+    .filter((r) => r.artifactId === nextArtifact.id && !r.resolution);
+  const allReviewsForArtifact = store
+    .listImpactReviews(projectId)
+    .filter((r) => r.artifactId === nextArtifact.id);
+  const hasLedgerRows = allReviewsForArtifact.length > 0 || Boolean(nextArtifact.impactScoped);
 
-  if (downstreamNodes.length === 0) return null;
+  const unknownReviews = openReviews.filter((r) => r.decision === "unknown");
+  const reviewRows = openReviews.filter((r) => r.decision === "review");
+  const keepOnlyNodeIds = new Set<string>();
+  if (hasLedgerRows) {
+    for (const r of allReviewsForArtifact) {
+      if (r.decision === "keep" && !openReviews.some((o) => o.nodeId === r.nodeId && o.decision !== "keep")) {
+        keepOnlyNodeIds.add(r.nodeId);
+      }
+    }
+  }
+
+  // Hard mute rule: `keep` branches are never exposed to Steward context.
+  const allowedNodeIds = new Set(
+    Array.from(baseAllowedNodeIds).filter((id) => !keepOnlyNodeIds.has(id)),
+  );
 
   const prevVer = prevArtifact.version ?? 1;
+  const publisherMemberId =
+    unknownReviews[0]?.createdBy ??
+    nextArtifact.uploadedByMemberId ??
+    resolveNodeAccountability(sourceNode).primaryOwnerId;
+
+  // Mode 1: Unresolved `unknown` rows exist -> publisher-only scope assistance.
+  if (unknownReviews.length > 0 && publisherMemberId) {
+    const unknownNodeIds = new Set(unknownReviews.map((r) => r.nodeId));
+    const unknownNodes = allNodes.filter((n) => unknownNodeIds.has(n.id) && allowedNodeIds.has(n.id));
+    if (unknownNodes.length === 0) return null;
+
+    const visibilityScope = mergeVisibilityScopes([sourceNode, ...unknownNodes]);
+    const linkedImpactReviewIds = unknownReviews.map((r) => r.id);
+    const diffSnippet =
+      quickDiff?.diffText?.split("\n").find((l) => l.startsWith("+") || l.startsWith("-"))?.slice(0, 180) ||
+      nextArtifact.summary ||
+      `${nextArtifact.title} v${prevVer} -> v${nextVer}`;
+    const scopeSuggestions: CoordinatorScopeSuggestion[] = unknownReviews.map((r) => {
+      const targetNode = unknownNodes.find((n) => n.id === r.nodeId);
+      return {
+        impactReviewId: r.id,
+        nodeId: r.nodeId,
+        ...(r.outputId ? { outputId: r.outputId } : {}),
+        suggestedDecision: "review",
+        rationale: `文档“${nextArtifact.title}”发生实质变更，下游节点“${targetNode?.title ?? r.nodeId}”尚未登记完整规则引用，建议核对后决定复核或保留。`,
+        quote: diffSnippet,
+      };
+    });
+
+    const triggerSummary = `文档“${nextArtifact.title}”升至 v${nextVer}，有 ${unknownReviews.length} 项未明范围待发布者确认`;
+    const initialPrompt = [
+      `事件触发：上游节点 ${sourceNode.id}（“${sourceNode.title}”）的文档“${nextArtifact.title}”（logicalKey="${logicalKey}"）从 v${prevVer} 更新到 v${nextVer}（artifactId=${nextArtifact.id}）。`,
+      `当前有 ${unknownReviews.length} 条范围待确认（unknown）的下游节点：${unknownNodes.map((n) => `${n.id}（${n.title}）`).join("、")}。`,
+      `请注意：本建议仅展示给发布者 ${publisherMemberId} 用于辅助判断范围，严禁通知已被判定为 keep 的下游分支。`,
+      `请先调用 inspect_artifact_diff(sourceNodeId="${sourceNode.id}", logicalKey="${logicalKey}", fromVersion=${prevVer}, toVersion=${nextVer}) 检查精确变更并给出简明范围建议，若仅排版则调用 finish_noop。`,
+    ].join("\n");
+
+    const fallbackDraft: CandidateProposalDraft = {
+      scenario: "handoff_drift",
+      kind: "steering_suggestion",
+      severity: "info",
+      title: `范围预判：“${nextArtifact.title}” v${nextVer} 有 ${unknownReviews.length} 项待确认`,
+      rationale: `文档“${nextArtifact.title}”从 v${prevVer} 升至 v${nextVer} 且包含实质内容变更，以下直接下游缺少完整规则引用（unknown），请由发布者确认是否需要复核。`,
+      confidence: 0.84,
+      targetMemberIds: [publisherMemberId],
+      relatedNodeIds: [sourceNode.id, ...unknownNodes.map((n) => n.id)],
+      evidence: [
+        {
+          sourceKind: "artifact_diff",
+          sourceId: nextArtifact.id,
+          label: `${nextArtifact.title} v${prevVer} -> v${nextVer}`,
+          quote: diffSnippet,
+        },
+      ],
+      actionPayload: {
+        sourceNodeId: sourceNode.id,
+        artifactId: nextArtifact.id,
+        artifactVersion: nextVer,
+        logicalKey,
+        driftRole: "unknown_scope_assist",
+        linkedImpactReviewIds,
+        scopeSuggestions,
+      },
+    };
+
+    return {
+      sourceNode,
+      logicalKey,
+      prevArtifact,
+      nextArtifact,
+      driftRole: "unknown_scope_assist",
+      linkedImpactReviewIds,
+      publisherMemberId,
+      requestedMemberIds: [publisherMemberId],
+      impactedDownstreamNodes: unknownNodes,
+      allowedNodeIds,
+      visibilityScope,
+      triggerSummary,
+      initialPrompt,
+      fallbackDraft,
+    };
+  }
+
+  // Mode 2: Rule-scoped release with NO unknown rows -> wake ONLY for `review` branches with active AgentSession.
+  // All-keep / formattingOnly / idle-review releases are muted at 0 tokens.
+  let downstreamNodes: StoredWorkNode[];
+  let linkedImpactReviewIds: string[] = [];
+  if (hasLedgerRows) {
+    const reviewNodeIds = new Set(reviewRows.map((r) => r.nodeId));
+    downstreamNodes = allNodes.filter(
+      (n) => allowedNodeIds.has(n.id) && reviewNodeIds.has(n.id) && activeSessionNodeIds.has(n.id),
+    );
+    if (downstreamNodes.length === 0) return null;
+    linkedImpactReviewIds = reviewRows
+      .filter((r) => downstreamNodes.some((n) => n.id === r.nodeId))
+      .map((r) => r.id);
+  } else {
+    // Mode 3: Free-form release (no rules/references).
+    downstreamNodes = allNodes.filter((n) => {
+      if (!allowedNodeIds.has(n.id)) return false;
+      if (!n.dependsOn.includes(sourceNode.id)) return false;
+      const owners = resolveNodeAccountability(n).deliveryOwnerIds;
+      const hasActiveSession = activeSessionNodeIds.has(n.id);
+      const hasPriorRead = owners.some(
+        (mid) =>
+          Boolean(prevArtifact.acknowledgedBy?.[mid]) ||
+          Boolean(prevArtifact.agentReadBy?.[mid]),
+      );
+      return hasActiveSession || hasPriorRead || owners.length > 0;
+    });
+    if (downstreamNodes.length === 0) return null;
+  }
+
+  const activeDownstreamNodes = downstreamNodes.filter((n) => activeSessionNodeIds.has(n.id));
   const visibilityScope = mergeVisibilityScopes([sourceNode, ...downstreamNodes]);
-  const triggerSummary = `上游节点「${sourceNode.title}」交接文档「${nextArtifact.title}」由 v${prevVer} 升级至 v${nextVer}，波及 ${downstreamNodes.length} 个下游节点`;
+  const triggerSummary = `上游节点“${sourceNode.title}”交接文档“${nextArtifact.title}”由 v${prevVer} 升级至 v${nextVer}，波及 ${downstreamNodes.length} 个下游节点`;
 
   const initialPrompt = [
-    `事件触发：上游节点 ${sourceNode.id}（「${sourceNode.title}」）的交接文档「${nextArtifact.title}」（logicalKey="${logicalKey}"）刚从 v${prevVer} 更新到 v${nextVer}（新 artifactId=${nextArtifact.id}）。`,
+    `事件触发：上游节点 ${sourceNode.id}（“${sourceNode.title}”）的交接文档“${nextArtifact.title}”（logicalKey="${logicalKey}"）刚从 v${prevVer} 更新到 v${nextVer}（新 artifactId=${nextArtifact.id}）。`,
     `已知下游依赖节点 ID：${downstreamNodes.map((n) => `${n.id}（${n.title}）`).join("、")}。`,
     `请先调用 inspect_artifact_diff(sourceNodeId="${sourceNode.id}", logicalKey="${logicalKey}", fromVersion=${prevVer}, toVersion=${nextVer}) 查看精确变更，再决定是否需要调用 inspect_downstream_nodes 评估真实影响，最后给出终结裁决。`,
   ].join("\n");
 
-  const fallbackTargets = downstreamNodes
-    .filter((dn) => dn.ownerMemberIds.length > 0)
-    .slice(0, 3)
-    .map((dn) => {
-      const targetMemberId = dn.ownerMemberIds[0]!;
-      const sess = sessions.find((s) => s.nodeId === dn.id && s.memberId === targetMemberId);
+  // Rules-only fallback ONLY emits a steering proposal when at least one downstream node has an active AgentSession.
+  // Otherwise HandoffService's AgentDispatchItem already handles consent cleanly (no duplicate cards).
+  const fallbackTargets = activeDownstreamNodes.flatMap((dn) => {
+    const owners = resolveNodeAccountability(dn).deliveryOwnerIds;
+    const activeSessionsOnNode = sessions.filter(
+      (s) =>
+        s.nodeId === dn.id &&
+        ["active", "pending", "awaiting_input"].includes(deriveAgentSessionState(s, nowMs)),
+    );
+    const targetMembers = Array.from(
+      new Set([
+        ...activeSessionsOnNode.map((s) => s.memberId).filter((id) => owners.includes(id)),
+        ...owners,
+      ]),
+    );
+    return targetMembers.map((targetMemberId) => {
+      const sess = activeSessionsOnNode.find((s) => s.memberId === targetMemberId);
       return {
         targetNodeId: dn.id,
         targetMemberId,
         ...(sess ? { targetAgentId: sess.agentId } : {}),
-        suggestedSteeringBody: `上游节点「${sourceNode.title}」的交接文档「${nextArtifact.title}」已更新至 v${nextVer}（${nextArtifact.summary || "请重新读取最新正文"}），请先调用 rossy_read_artifact("${nextArtifact.id}") 核对最新约定后再继续当前工作。`,
+        suggestedSteeringBody: `上游节点“${sourceNode.title}”的交接文档“${nextArtifact.title}”已更新至 v${nextVer}（${nextArtifact.summary || "请重新读取最新正文"}），请先调用 rossy_read_artifact("${nextArtifact.id}") 核对最新约定后再继续当前工作。`,
         priority: "normal" as const,
         artifactId: nextArtifact.id,
         artifactVersion: nextVer,
       };
     });
+  });
 
-  const fallbackDraft: CandidateProposalDraft = {
-    scenario: "handoff_drift",
-    kind: "steering_suggestion",
-    severity: "warn",
-    title: `上游交接文档「${nextArtifact.title}」升级至 v${nextVer}`,
-    rationale: `上游节点「${sourceNode.title}」已发布 v${nextVer} 版本，当前有 ${downstreamNodes.length} 个下游节点已开工或曾读取旧版本，建议本人确认后将变更同步给下游 Agent（当前为规则引擎提示，接入模型可自动提炼字段级 Diff）。`,
-    confidence: 0.85,
-    targetMemberIds: Array.from(new Set(fallbackTargets.map((t) => t.targetMemberId))),
-    relatedNodeIds: [sourceNode.id, ...downstreamNodes.map((n) => n.id)],
-    evidence: [
-      {
-        sourceKind: "artifact_diff",
-        sourceId: nextArtifact.id,
-        label: `${nextArtifact.title} v${prevVer} -> v${nextVer}`,
-        quote: nextArtifact.summary || `${nextArtifact.title} v${nextVer}`,
-      },
-    ],
-    actionPayload: {
-      sourceNodeId: sourceNode.id,
-      artifactId: nextArtifact.id,
-      artifactVersion: nextVer,
-      logicalKey,
-      steeringTargets: fallbackTargets,
-      ...(downstreamNodes[0]
-        ? {
-            suggestedCommentNodeId: downstreamNodes[0].id,
-            suggestedCommentBody: `【上游文档更新提醒】「${sourceNode.title}」的交接文档「${nextArtifact.title}」已升级至 v${nextVer}，请核对最新约定。`,
-          }
-        : {}),
-    },
-  };
+  const fallbackDraft: CandidateProposalDraft | undefined =
+    fallbackTargets.length > 0
+      ? {
+          scenario: "handoff_drift",
+          kind: "steering_suggestion",
+          severity: "warn",
+          title: `运行中会话纠偏：“${nextArtifact.title}”已升至 v${nextVer}`,
+          rationale: `上游节点“${sourceNode.title}”已发布 v${nextVer}，当前有 ${activeDownstreamNodes.length} 个下游节点存在运行中会话，建议本人确认后将变更作为中途纠偏推给对应 Agent。`,
+          confidence: 0.85,
+          targetMemberIds: Array.from(new Set(fallbackTargets.map((t) => t.targetMemberId))),
+          relatedNodeIds: [sourceNode.id, ...activeDownstreamNodes.map((n) => n.id)],
+          evidence: [
+            {
+              sourceKind: "artifact_diff",
+              sourceId: nextArtifact.id,
+              label: `${nextArtifact.title} v${prevVer} -> v${nextVer}`,
+              quote: nextArtifact.summary || `${nextArtifact.title} v${nextVer}`,
+            },
+          ],
+          actionPayload: {
+            sourceNodeId: sourceNode.id,
+            artifactId: nextArtifact.id,
+            artifactVersion: nextVer,
+            logicalKey,
+            driftRole: "session_steering",
+            ...(linkedImpactReviewIds.length > 0 ? { linkedImpactReviewIds } : {}),
+            steeringTargets: fallbackTargets,
+            ...(activeDownstreamNodes[0]
+              ? {
+                  suggestedCommentNodeId: activeDownstreamNodes[0].id,
+                  suggestedCommentBody: `【上游文档更新提醒】“${sourceNode.title}”的交接文档“${nextArtifact.title}”已升级至 v${nextVer}，请核对最新约定。`,
+                }
+              : {}),
+          },
+        }
+      : undefined;
+
+  const requestedMemberIds = Array.from(
+    new Set(downstreamNodes.flatMap((n) => resolveNodeAccountability(n).deliveryOwnerIds)),
+  );
 
   return {
     sourceNode,
     logicalKey,
     prevArtifact,
     nextArtifact,
+    driftRole: "session_steering",
+    linkedImpactReviewIds,
+    requestedMemberIds,
     impactedDownstreamNodes: downstreamNodes,
     allowedNodeIds,
     visibilityScope,
     triggerSummary,
     initialPrompt,
-    fallbackDraft,
+    ...(fallbackDraft ? { fallbackDraft } : {}),
   };
 }
 
@@ -375,7 +536,7 @@ export function evaluatePlanAlignmentWakeup(
 
   const topPeers = candidatePeerNodes.slice(0, 4);
   const visibilityScope = mergeVisibilityScopes([triggerNode, ...topPeers]);
-  const triggerSummary = `节点「${triggerNode.title}」更新施工方案/文件租约，检测到 ${topPeers.length} 个跨人活跃关联节点${deterministicFileOverlaps.length > 0 ? `（含 ${deterministicFileOverlaps.length} 处路径重叠）` : ""}`;
+  const triggerSummary = `节点“${triggerNode.title}”更新施工方案/文件租约，检测到 ${topPeers.length} 个跨人活跃关联节点${deterministicFileOverlaps.length > 0 ? `（含 ${deterministicFileOverlaps.length} 处路径重叠）` : ""}`;
 
   const overlapNote =
     deterministicFileOverlaps.length > 0
@@ -385,7 +546,7 @@ export function evaluatePlanAlignmentWakeup(
       : "当前未检测到直接文件路径重叠，重点核查跨节点接口/字段/业务契约语义及 Team Lore 一致性。";
 
   const initialPrompt = [
-    `事件触发：节点 ${triggerNode.id}（「${triggerNode.title}」）的 Agent 上报了新的执行方案（planSummary/plannedFiles）或文件租约。`,
+    `事件触发：节点 ${triggerNode.id}（“${triggerNode.title}”）的 Agent 上报了新的执行方案（planSummary/plannedFiles）或文件租约。`,
     `跨人活跃候选关联节点：${topPeers.map((p) => `${p.id}（${p.title}）`).join("、")}。`,
     overlapNote,
     `请调用 inspect_node_execution_context 分别核对触发节点和候选节点的方案细节，必要时调用 search_project_lore 或 read_node_thread，确认是否存在真实跨人冲突；如无实质冲突请直接调用 finish_noop。`,
@@ -407,7 +568,7 @@ export function evaluatePlanAlignmentWakeup(
       targetNodeId: triggerNode.id,
       targetMemberId: mid,
       ...(triggerSessions[0] ? { targetAgentId: triggerSessions[0].agentId } : {}),
-      suggestedSteeringBody: `注意文件并发冲突：你的计划路径 ${firstOverlap.triggerPattern} 与队友节点「${firstOverlap.peerTitle}」的活跃路径 ${firstOverlap.peerPattern} 重叠，请先对齐接口边界或错开修改同一文件。`,
+      suggestedSteeringBody: `注意文件并发冲突：你的计划路径 ${firstOverlap.triggerPattern} 与队友节点“${firstOverlap.peerTitle}”的活跃路径 ${firstOverlap.peerPattern} 重叠，请先对齐接口边界或错开修改同一文件。`,
       priority: "urgent" as const,
     }));
 
@@ -416,7 +577,7 @@ export function evaluatePlanAlignmentWakeup(
       kind: "plan_alignment_alert",
       severity: "warn",
       title: `跨人计划文件重叠：${firstOverlap.triggerPattern}`,
-      rationale: `节点「${triggerNode.title}」的计划修改路径（${firstOverlap.triggerPattern}）与队友活跃节点「${firstOverlap.peerTitle}」（${firstOverlap.peerPattern}）重叠，建议提前对齐修改边界避免合并冲突。`,
+      rationale: `节点“${triggerNode.title}”的计划修改路径（${firstOverlap.triggerPattern}）与队友活跃节点“${firstOverlap.peerTitle}”（${firstOverlap.peerPattern}）重叠，建议提前对齐修改边界避免合并冲突。`,
       confidence: 0.92,
       targetMemberIds: targetMembers,
       relatedNodeIds: involvedIds,
@@ -430,7 +591,7 @@ export function evaluatePlanAlignmentWakeup(
         conflictKind: "file_overlap",
         ...(steeringTargets.length > 0 ? { steeringTargets } : {}),
         suggestedCommentNodeId: triggerNode.id,
-        suggestedCommentBody: `【文件冲突预检】「${triggerNode.title}」与「${firstOverlap.peerTitle}」计划同时修改 ${firstOverlap.triggerPattern} / ${firstOverlap.peerPattern}，建议先拉齐改动范围。`,
+        suggestedCommentBody: `【文件冲突预检】“${triggerNode.title}”与“${firstOverlap.peerTitle}”计划同时修改 ${firstOverlap.triggerPattern} / ${firstOverlap.peerPattern}，建议先拉齐改动范围。`,
       },
     };
   }
@@ -681,7 +842,7 @@ export function evaluateBlockerCascadePatrol(
       impacted.length > 0
         ? `直接/间接阻塞 ${impacted.length} 个下游节点（${impacted
             .slice(0, 3)
-            .map((n) => `「${n.title}」`)
+            .map((n) => `“${n.title}”`)
             .join("、")}${impacted.length > 3 ? " 等" : ""}）`
         : "属于高优关键节点且持续卡滞";
 
@@ -689,7 +850,7 @@ export function evaluateBlockerCascadePatrol(
       scenario: "blocker_cascade",
       kind: "blocker_cascade",
       severity: p0Count > 0 || impacted.length >= 2 || Boolean(failingPr) ? "urgent" : "warn",
-      title: `关键路径阻断：「${node.title}」${impacted.length > 0 ? `影响 ${impacted.length} 个下游节点` : "需要优先解除卡滞"}`,
+      title: `关键路径阻断：“${node.title}”${impacted.length > 0 ? `影响 ${impacted.length} 个下游节点` : "需要优先解除卡滞"}`,
       rationale: `根因：${rootSignals.join("；")}。该节点${impactedLabel}，优先解除此处阻塞可释放整条下游链路。`,
       confidence: 0.95,
       targetMemberIds,
@@ -706,7 +867,7 @@ export function evaluateBlockerCascadePatrol(
         blastScore: Math.round(blastScore * 10) / 10,
         stalledHours: Math.round(stalledHours * 10) / 10,
         suggestedCommentNodeId: node.id,
-        suggestedCommentBody: `【关键路径阻断提醒】节点「${node.title}」当前存在阻塞（${rootSignals.join("；")}），${impactedLabel}，请优先排查处理。`,
+        suggestedCommentBody: `【关键路径阻断提醒】节点“${node.title}”当前存在阻塞（${rootSignals.join("；")}），${impactedLabel}，请优先排查处理。`,
       },
     };
 

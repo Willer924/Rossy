@@ -25,6 +25,7 @@ static ACTIVE_LLM_ABORTS: OnceLock<Mutex<HashMap<String, Box<dyn FnOnce() + Send
     OnceLock::new();
 const GH_CACHE_TTL: Duration = Duration::from_secs(300);
 const KEYCHAIN_SERVICE: &str = "dev.rossy.desktop";
+const ROSSY_PLUGIN_VERSION: &str = "0.7.0";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -62,6 +63,138 @@ fn escape_toml_string(raw: &str) -> String {
         }
     }
     out
+}
+
+fn parse_toml_table_header(trimmed: &str) -> Option<&str> {
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut end_idx = trimmed.len();
+    for (idx, ch) in trimmed.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => {
+                end_idx = idx;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let header = trimmed[..end_idx].trim();
+    if header.starts_with("[[") && header.ends_with("]]") && header.len() >= 4 {
+        Some(header[2..header.len() - 2].trim())
+    } else if header.starts_with('[') && header.ends_with(']') && header.len() >= 2 {
+        Some(header[1..header.len() - 1].trim())
+    } else {
+        None
+    }
+}
+
+fn strip_toml_section(toml_text: &str, section_header: &str) -> String {
+    let normalized = toml_text.replace("\r\n", "\n");
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in normalized.split('\n') {
+        let trimmed = line.trim();
+        if let Some(name) = parse_toml_table_header(trimmed) {
+            if name == section_header {
+                skipping = true;
+                continue;
+            }
+            if skipping {
+                skipping = false;
+            }
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+fn merge_codex_config_toml_content(
+    existing: &str,
+    node_bin: &str,
+    mcp_entry_str: &str,
+    server_url: &str,
+    agent_id: &str,
+    agent_token: &str,
+) -> String {
+    let marker_start = "# --- Added by Rossy Desktop ---";
+    let marker_end = "# --- End Rossy Desktop ---";
+    let block = format!(
+        "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
+        marker_start,
+        escape_toml_string(node_bin),
+        escape_toml_string(mcp_entry_str),
+        escape_toml_string(server_url),
+        escape_toml_string(agent_id),
+        escape_toml_string(agent_token),
+        marker_end
+    );
+    let normalized = existing.replace("\r\n", "\n");
+    if let (Some(s), Some(e)) = (normalized.find(marker_start), normalized.find(marker_end)) {
+        if e > s {
+            let before = normalized[..s].trim_end();
+            let after = normalized[(e + marker_end.len())..].trim_start_matches('\n');
+            let mut replaced = String::new();
+            if !before.is_empty() {
+                replaced.push_str(before);
+                replaced.push_str(&block);
+            } else {
+                replaced.push_str(block.trim_start_matches('\n'));
+            }
+            if !after.is_empty() {
+                if !replaced.ends_with('\n') {
+                    replaced.push('\n');
+                }
+                replaced.push('\n');
+                replaced.push_str(after);
+            }
+            return replaced;
+        }
+    }
+
+    let has_manual_rossy = normalized.lines().any(|line| {
+        matches!(
+            parse_toml_table_header(line.trim()),
+            Some("mcp_servers.rossy" | "mcp_servers.rossy.env")
+        )
+    });
+    let base = if has_manual_rossy {
+        let no_env = strip_toml_section(&normalized, "mcp_servers.rossy.env");
+        strip_toml_section(&no_env, "mcp_servers.rossy")
+    } else {
+        normalized
+    };
+    let trimmed_base = base.trim_end();
+    if trimmed_base.is_empty() {
+        block.trim_start_matches('\n').to_string()
+    } else {
+        format!("{}{}", trimmed_base, block)
+    }
 }
 
 fn validate_git_repo_path(raw: &str) -> Result<PathBuf, String> {
@@ -714,7 +847,7 @@ fn get_mcp_bundle_info(app: AppHandle) -> Value {
     json!({
         "cliPath": cli.display().to_string(),
         "standalone": is_bundled,
-        "version": "0.2.0"
+        "version": ROSSY_PLUGIN_VERSION
     })
 }
 
@@ -802,32 +935,15 @@ fn install_agent_bridge_sync(
             }
             backup_if_exists(&cfg_path);
             let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
-            let marker_start = "# --- Added by Rossy Desktop ---";
-            let marker_end = "# --- End Rossy Desktop ---";
             let mcp_entry_str = mcp_entry.display().to_string();
-            let block = format!(
-                "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
-                marker_start,
-                escape_toml_string(&node_bin),
-                escape_toml_string(&mcp_entry_str),
-                escape_toml_string(&server_url),
-                escape_toml_string(&agent_id),
-                escape_toml_string(&agent_token),
-                marker_end
+            let next = merge_codex_config_toml_content(
+                &existing,
+                &node_bin,
+                &mcp_entry_str,
+                &server_url,
+                &agent_id,
+                &agent_token,
             );
-            let next = if let (Some(s), Some(e)) = (existing.find(marker_start), existing.find(marker_end)) {
-                let mut replaced = String::new();
-                replaced.push_str(existing[..s].trim_end());
-                replaced.push_str(&block);
-                replaced.push_str(existing[(e + marker_end.len())..].trim_start_matches('\n'));
-                replaced
-            } else if !existing.contains("[mcp_servers.rossy]") {
-                let mut appended = existing;
-                appended.push_str(&block);
-                appended
-            } else {
-                existing
-            };
             fs::write(&cfg_path, next).map_err(|e| e.to_string())?;
             let skill_dest = home
                 .join(".codex")
@@ -855,7 +971,7 @@ fn install_agent_bridge_sync(
                 plugin_dir.join(".codex-plugin").join("plugin.json"),
                 serde_json::to_string_pretty(&json!({
                     "name": "rossy",
-                    "version": "0.5.0",
+                    "version": ROSSY_PLUGIN_VERSION,
                     "description": "Rossy collaboration plugin for Codex Desktop & CLI (MCP + Skill + consent-first handoff hooks).",
                     "skills": "./skills/",
                     "mcpServers": "./.mcp.json"
@@ -919,7 +1035,7 @@ fn install_agent_bridge_sync(
                 plugin_dir.join("plugin.json"),
                 serde_json::to_string_pretty(&json!({
                     "name": "rossy",
-                    "version": "0.5.0",
+                    "version": ROSSY_PLUGIN_VERSION,
                     "description": "Rossy collaboration plugin for Claude Code (MCP + Skill + consent-first handoff hooks).",
                     "skills": "./skills/",
                     "mcpServers": "./.mcp.json",
@@ -1006,7 +1122,7 @@ fn install_agent_bridge_sync(
                 plugin_dir.join("plugin.json"),
                 serde_json::to_string_pretty(&json!({
                     "name": "rossy",
-                    "version": "0.5.0",
+                    "version": ROSSY_PLUGIN_VERSION,
                     "description": "Rossy collaboration plugin for Antigravity (MCP + Skill + consent-first handoff auto-injection hook)."
                 }))
                 .map_err(|e| e.to_string())?,
@@ -1065,7 +1181,7 @@ fn install_agent_bridge_sync(
             fs::create_dir_all(plugin_dir.join("hooks")).map_err(|e| e.to_string())?;
             let manifest = serde_json::to_string_pretty(&json!({
                 "name": "rossy",
-                "version": "0.5.0",
+                "version": ROSSY_PLUGIN_VERSION,
                 "description": "Rossy collaboration plugin for WorkBuddy Desktop (MCP + Skill + consent-first handoff hooks).",
                 "skills": "./skills/",
                 "mcpServers": "./.mcp.json",
@@ -3252,5 +3368,61 @@ mod tests {
         assert!(!detect_dirty_workspace_delta(" M src/a.ts\n", " M src/a.ts\n"));
         assert!(detect_dirty_workspace_delta(" M src/a.ts\n", " M src/a.ts\n?? rogue.txt\n"));
         assert!(detect_dirty_workspace_delta("", " M src/a.ts\n"));
+    }
+
+    #[test]
+    fn merge_codex_config_toml_replaces_manual_rossy_and_preserves_other_sections() {
+        let manual = [
+            r#"model = "gpt-5""#,
+            "",
+            "[mcp_servers.rossy] # manually configured",
+            r#"command = "node""#,
+            r#"args = ["/old/rossy-mcp.mjs"]"#,
+            "",
+            "[mcp_servers.rossy.env]",
+            r#"ROSSY_SERVER_URL = "http://old.local""#,
+            r#"ROSSY_AGENT_TOKEN = "rossy_tok_OLD""#,
+            "",
+            "[mcp_servers.rossy_other]",
+            r#"command = "echo""#,
+            "",
+            "[mcp_servers.other]",
+            r#"command = "npx""#,
+            "",
+        ]
+        .join("\n");
+
+        let updated = merge_codex_config_toml_content(
+            &manual,
+            "/usr/local/bin/node",
+            "/new/rossy-mcp.mjs",
+            "http://127.0.0.1:4310",
+            "ag_codex_1",
+            "rossy_tok_FRESH",
+        );
+
+        assert!(!updated.contains("rossy_tok_OLD"));
+        assert!(!updated.contains("/old/rossy-mcp.mjs"));
+        assert!(updated.contains("rossy_tok_FRESH"));
+        assert!(updated.contains("/new/rossy-mcp.mjs"));
+        assert!(updated.contains(r#"model = "gpt-5""#));
+        assert!(updated.contains("[mcp_servers.rossy_other]"));
+        assert!(updated.contains("[mcp_servers.other]"));
+
+        // Second run must update the marked block idempotently without duplicating sections
+        let updated_again = merge_codex_config_toml_content(
+            &updated,
+            "/usr/local/bin/node",
+            "/new/rossy-mcp.mjs",
+            "http://127.0.0.1:4310",
+            "ag_codex_1",
+            "rossy_tok_V2",
+        );
+        assert!(!updated_again.contains("rossy_tok_FRESH"));
+        assert!(updated_again.contains("rossy_tok_V2"));
+        assert_eq!(updated_again.matches("[mcp_servers.rossy]").count(), 1);
+        assert_eq!(updated_again.matches("[mcp_servers.rossy.env]").count(), 1);
+        assert!(updated_again.contains("[mcp_servers.other]"));
+        assert_eq!(ROSSY_PLUGIN_VERSION, "0.7.0");
     }
 }

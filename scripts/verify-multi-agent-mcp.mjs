@@ -169,9 +169,11 @@ async function main() {
       // 1. Read project overview & node statuses
       const dagRes = await client.callTool("rossy_list_projects_and_nodes");
       const projectEntries = Array.isArray(dagRes.data) ? dagRes.data : [];
-      const firstEntry = projectEntries[0];
-      const projectId = firstEntry?.project?.id ?? "proj_rossy_q1";
-      const nodes = firstEntry?.nodes ?? [];
+      // The private draft, sample requests and permission check all belong to the seeded project.
+      const projectId = "proj_rossy_q1";
+      const demo = projectEntries.find(entry => entry?.project?.id === projectId);
+      if (!demo) throw new Error("没有找到可访问的 Q1 演示项目，无法验证四个演示身份。");
+      const nodes = demo.nodes ?? [];
       const blockedNodes = nodes.filter(
         (n) => n.derivedState?.status === "blocked" || n.status === "blocked",
       );
@@ -259,7 +261,7 @@ async function main() {
       if (myRequests.length > 0) {
         const preview = myRequests
           .slice(0, 2)
-          .map((r) => `「${String(r.body ?? r.title ?? r.id).slice(0, 36)}」`)
+          .map((r) => `“${String(r.body ?? r.title ?? r.id).slice(0, 36)}”`)
           .join("、");
         console.log(`  - 命中 Request 样例: ${preview}`);
       }
@@ -268,7 +270,7 @@ async function main() {
         const previewText = String(
           d.proposedReplyBody ?? d.proposedRequestBody ?? d.draftBody ?? d.body ?? d.id ?? "",
         ).slice(0, 46);
-        console.log(`  - 仅本人可见草稿: 「${previewText}…」`);
+        console.log(`  - 仅本人可见草稿: “${previewText}…”`);
       }
       console.log(`  - 隐私与权限校验: 私密草稿隔离=${privacyOk ? "PASS" : "FAIL"} | ${scopeCheck}\n`);
     } finally {

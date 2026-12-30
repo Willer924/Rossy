@@ -5,6 +5,7 @@ import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
+  CURRENT_ROSSY_PLUGIN_VERSION,
   canViewProject,
   evaluateAgentAccess,
   isWorkspaceAdmin,
@@ -27,6 +28,7 @@ import {
   type CoordinatorScenario,
   type GitHubPrInfo,
   type GroupColor,
+  type HandoffTransferMode,
   type ImChannelPlatform,
   type InferredNodeStatus,
   type McpAuditStatus,
@@ -40,6 +42,7 @@ import {
   type ProjectLoreCategory,
   type ProjectTrack,
   type ProposedDownstreamRequest,
+  type RequestIntent,
   type RiskFlag,
   type StructuredContractSpec,
   type WorkspaceRole,
@@ -305,7 +308,7 @@ function setCors(
   res.setHeader("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader(
     "access-control-allow-headers",
-    "content-type,authorization,if-none-match,x-rossy-member-id,x-rossy-agent-id,mcp-session-id,last-event-id",
+    "content-type,authorization,if-none-match,x-rossy-member-id,x-rossy-agent-id,x-rossy-plugin-version,mcp-session-id,last-event-id",
   );
   res.setHeader("access-control-expose-headers", "mcp-session-id,etag,x-rossy-revision");
 }
@@ -457,7 +460,13 @@ function resolveAuth(
           throw err;
         }
       }
-      service.recordAgentHeartbeat(agent);
+      const rawPluginVer =
+        typeof req.headers["x-rossy-plugin-version"] === "string"
+          ? req.headers["x-rossy-plugin-version"].trim().slice(0, 32)
+          : "";
+      const detectedPluginVersion =
+        rawPluginVer || (routePath.startsWith("/api/v1/mcp/") ? "legacy" : undefined);
+      service.recordAgentHeartbeat(agent, detectedPluginVersion);
       return {
         memberId: agent.ownerMemberId,
         agentId: agent.id,
@@ -639,7 +648,7 @@ export function createRossyHttpServer(
         reply(200, {
           ok: true,
           service: "rossy-sync-server",
-          version: "0.5.0",
+          version: CURRENT_ROSSY_PLUGIN_VERSION,
           authMode: service.authMode,
           initialized: service.store.countUserAccounts() > 0,
           webEnabled: Boolean(webRoot),
@@ -1336,15 +1345,37 @@ export function createRossyHttpServer(
         return;
       }
 
-      // ---- Agent Plugin Hook Endpoints (Antigravity / Codex / WorkBuddy / Claude) ----
+      // ---- Agent Plugin Heartbeat & Hook Endpoints (Antigravity / Codex / WorkBuddy / Claude) ----
+      if (method === "GET" && path === "/api/v1/mcp/heartbeat") {
+        const auth = resolveAuth(req, service);
+        const agent = auth.agentId ? service.store.getAgent(auth.agentId) : undefined;
+        if (agent && auth.principalKind !== "agent_token") {
+          const rawPluginVer =
+            typeof req.headers["x-rossy-plugin-version"] === "string"
+              ? req.headers["x-rossy-plugin-version"].trim().slice(0, 32)
+              : "";
+          service.recordAgentHeartbeat(agent, rawPluginVer || "legacy");
+        }
+        res.setHeader("cache-control", "no-store");
+        reply(200, {
+          ok: true,
+          agentId: agent?.id ?? auth.agentId ?? null,
+          serverVersion: CURRENT_ROSSY_PLUGIN_VERSION,
+        });
+        return;
+      }
+
       if (method === "GET" && path === "/api/v1/mcp/agent-dispatches/pending") {
         const auth = resolveAuth(req, service);
         const projectId = url.searchParams.get("projectId") || undefined;
         const maxCharsParam = url.searchParams.get("maxContentChars");
         const maxContentChars = maxCharsParam ? Number(maxCharsParam) : undefined;
-        const result = service.getPendingAgentDispatchesForMcp(auth, {
+        const peekParam = (url.searchParams.get("peek") ?? "").trim().toLowerCase();
+        const peek = peekParam === "1" || peekParam === "true";
+        const result = service.handoff.getPendingAgentDispatchesForMcp(auth, {
           ...(projectId ? { projectId } : {}),
           ...(maxContentChars && Number.isFinite(maxContentChars) ? { maxContentChars } : {}),
+          ...(peek ? { peek: true } : {}),
         });
         reply(200, result);
         return;
@@ -1526,6 +1557,11 @@ export function createRossyHttpServer(
           service.authMode === "strict" || auth.principalKind === "user_session"
             ? auth.memberId
             : (url.searchParams.get("viewerMemberId") ?? auth.memberId);
+        if (auth.agentId || auth.principalKind === "agent_token") {
+          res.setHeader("cache-control", "private, no-store");
+          reply(200, service.handoff.snapshotForCaller(projectId, auth));
+          return;
+        }
         const meta = service.getProjectSnapshotMeta(projectId, viewerMemberId);
         res.setHeader("etag", meta.etag);
         res.setHeader("x-rossy-revision", String(meta.revision));
@@ -1576,7 +1612,7 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service);
         service.assertCanAccessProject(auth, projectId);
         const viewerMemberId =
-          service.authMode === "strict" || auth.principalKind === "user_session"
+          service.authMode === "strict" || auth.principalKind === "user_session" || auth.agentId || auth.principalKind === "agent_token"
             ? auth.memberId
             : (url.searchParams.get("viewerMemberId") ?? auth.memberId);
         const rawQ = url.searchParams.get("q");
@@ -1591,7 +1627,7 @@ export function createRossyHttpServer(
           status: (url.searchParams.get("status") as InferredNodeStatus | "all") ?? "all",
           viewerMemberId,
         });
-        reply(200, { nodes });
+        reply(200, { nodes: auth.agentId || auth.principalKind === "agent_token" ? service.handoff.projectNodesForAgent(nodes) : nodes });
         return;
       }
 
@@ -2223,6 +2259,7 @@ export function createRossyHttpServer(
               ? rawInitReq.targetMemberIds.map(String)
               : [],
             blocking: Boolean(rawInitReq.blocking),
+            ...(rawInitReq.requiresBusinessAcceptance === true ? { requiresBusinessAcceptance: true } : {}),
             ...(Array.isArray(rawInitReq.acceptanceCriteria)
               ? { acceptanceCriteria: rawInitReq.acceptanceCriteria.map(String) }
               : {}),
@@ -2232,6 +2269,35 @@ export function createRossyHttpServer(
         }
         const node = service.createNode(nodeInput);
         reply(201, { node });
+        return;
+      }
+
+      const continuationMatch = /^\/api\/v1\/agent-sessions\/([^/]+)\/continuation$/.exec(path);
+      if (continuationMatch && (method === "GET" || method === "POST")) {
+        const auth = resolveAuth(req, service);
+        reply(200, service.delivery.continuation(auth, decodeURIComponent(continuationMatch[1]!),
+          method === "POST" ? await readJsonBody(req) : undefined));
+        return;
+      }
+      const deliveryRoute = /^\/api\/v1\/nodes\/([^/]+)\/(delivery-rules|delivery-reference|impact-preview)$/.exec(path);
+      if (method === "POST" && deliveryRoute) {
+        const auth = resolveAuth(req, service);
+        const nodeId = decodeURIComponent(deliveryRoute[1]!);
+        const body = await readJsonBody(req);
+        if (deliveryRoute[2] === "delivery-rules") {
+          reply(200, { rules: service.delivery.setRules(auth, nodeId, String(body.artifactId ?? ""), body.rules) });
+        } else if (deliveryRoute[2] === "delivery-reference") {
+          reply(200, { reference: service.delivery.link(auth, nodeId, body) });
+        } else {
+          reply(200, service.delivery.preview(auth, nodeId, body as unknown as import("../../../packages/protocol/src/delivery.ts").ImpactSelection));
+        }
+        return;
+      }
+      const impactReview = /^\/api\/v1\/projects\/([^/]+)\/impact-reviews\/([^/]+)$/.exec(path);
+      if (method === "POST" && impactReview) {
+        const auth = resolveAuth(req, service);
+        reply(200, service.delivery.resolve(auth, decodeURIComponent(impactReview[1]!),
+          decodeURIComponent(impactReview[2]!), await readJsonBody(req)));
         return;
       }
 
@@ -2259,7 +2325,7 @@ export function createRossyHttpServer(
         const shouldAutoSyncFeishuDoc =
           auth.principalKind === "user_session" &&
           mode === "link" &&
-          body.syncCloudDoc !== false &&
+          body.impact === undefined && body.syncCloudDoc !== false &&
           typeof body.uri === "string" &&
           Boolean(parseFeishuDocUrl(body.uri.trim())) &&
           Boolean(
@@ -2320,7 +2386,9 @@ export function createRossyHttpServer(
             return;
           }
         }
-        const result = service.addNodeArtifact({
+        const result = service.handoff.addNodeArtifact({
+          ...(body.impact !== undefined ? { publication: service.delivery.prepare(auth, nodeId,
+            body.impact as import("../../../packages/protocol/src/delivery.ts").ImpactPublication) } : {}),
           nodeId,
           mode,
           title: String(body.title ?? ""),
@@ -2414,7 +2482,7 @@ export function createRossyHttpServer(
           typeof body.targetNodeId === "string" && body.targetNodeId.trim()
             ? body.targetNodeId.trim()
             : undefined;
-        const result = service.approveArtifactForAgent(auth, nodeId, artifactId, targetNodeId);
+        const result = service.handoff.approveArtifactForAgent(auth, nodeId, artifactId, targetNodeId, body.grant);
         reply(200, result);
         return;
       }
@@ -2423,7 +2491,7 @@ export function createRossyHttpServer(
       if (method === "POST" && dispatchRequestMatch) {
         const auth = resolveAuth(req, service);
         const requestId = decodeURIComponent(dispatchRequestMatch[1]!);
-        const result = service.approveRequestForAgent(auth, requestId);
+        const result = service.handoff.approveRequestForAgent(auth, requestId, (await readJsonBody(req)).grant);
         reply(200, result);
         return;
       }
@@ -2432,7 +2500,7 @@ export function createRossyHttpServer(
       if (method === "POST" && approveDispatchMatch) {
         const auth = resolveAuth(req, service);
         const dispatchId = decodeURIComponent(approveDispatchMatch[1]!);
-        const result = service.approveAgentDispatch(auth, dispatchId);
+        const result = service.handoff.approveAgentDispatch(auth, dispatchId, (await readJsonBody(req)).grant);
         reply(200, result);
         return;
       }
@@ -2488,6 +2556,11 @@ export function createRossyHttpServer(
             ? { priority: body.priority as PriorityLevel }
             : {}),
           ...(typeof body.track === "string" ? { track: body.track as ProjectTrack } : {}),
+          ...(body.primaryOwnerMemberId === null
+            ? { primaryOwnerMemberId: null }
+            : typeof body.primaryOwnerMemberId === "string"
+              ? { primaryOwnerMemberId: body.primaryOwnerMemberId }
+              : {}),
           ...(Array.isArray(body.ownerMemberIds)
             ? { ownerMemberIds: body.ownerMemberIds.map(String) }
             : {}),
@@ -2799,6 +2872,15 @@ export function createRossyHttpServer(
           typeof body.authorAgentId === "string" || auth.principalKind === "agent_token"
             ? service.resolveActingAgentId(auth, body.authorAgentId)
             : undefined;
+        const rawIntent = typeof body.intent === "string" ? body.intent.trim() : "";
+        const intent: RequestIntent | undefined =
+          rawIntent === "ask" || rawIntent === "handoff" || rawIntent === "accept" || rawIntent === "deliver"
+            ? rawIntent
+            : undefined;
+        const handoffMode: HandoffTransferMode | undefined =
+          body.handoffMode === "replace_primary" || body.handoffMode === "add_co_owner"
+            ? body.handoffMode
+            : undefined;
         const item = service.createRequest({
           nodeId,
           authorMemberId: effectiveActorMemberId(auth, service, body.authorMemberId),
@@ -2807,10 +2889,14 @@ export function createRossyHttpServer(
           targetMemberIds: Array.isArray(body.targetMemberIds)
             ? body.targetMemberIds.map(String)
             : [],
+          ...(intent ? { intent } : {}),
+          ...(handoffMode ? { handoffMode } : {}),
+          ...(body.retainPreviousOwner === true ? { retainPreviousOwner: true } : {}),
           ...(typeof body.priority === "string"
             ? { priority: body.priority as PriorityLevel }
             : {}),
           blocking: Boolean(body.blocking),
+          ...(body.requiresBusinessAcceptance === true ? { requiresBusinessAcceptance: true } : {}),
           acceptanceCriteria: Array.isArray(body.acceptanceCriteria)
             ? body.acceptanceCriteria.map(String)
             : [],
@@ -2867,6 +2953,27 @@ export function createRossyHttpServer(
           actorMemberId: effectiveActorMemberId(auth, service, body.actorMemberId),
           ...(typeof body.replyBody === "string" ? { replyBody: body.replyBody } : {}),
           marksNodeComplete: Boolean(body.marksNodeComplete),
+        });
+        reply(200, result);
+        return;
+      }
+
+      const handoffRespMatch = /^\/api\/v1\/requests\/([^/]+)\/handoff-response$/.exec(path);
+      if (method === "POST" && handoffRespMatch) {
+        const auth = resolveAuth(req, service);
+        const requestId = decodeURIComponent(handoffRespMatch[1]!);
+        service.assertCanAccessRequest(auth, requestId);
+        const body = await readJsonBody(req);
+        const rawDecision = String(body.decision ?? "").trim();
+        if (rawDecision !== "accept" && rawDecision !== "decline" && rawDecision !== "cancel") {
+          reply(400, { error: "decision 必须是 accept、decline 或 cancel" });
+          return;
+        }
+        const result = service.respondHandoffRequest({
+          auth,
+          requestId,
+          decision: rawDecision,
+          ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
         });
         reply(200, result);
         return;
@@ -3941,6 +4048,7 @@ export function createRossyHttpServer(
           ? (body.prRefs as AcceptanceBriefPrRef[])
           : undefined;
         const brief = service.acceptance.createAcceptanceBrief(auth, nodeId, {
+          ...(typeof body.businessRequestId === "string" ? { businessRequestId: body.businessRequestId } : {}),
           ...(typeof body.humanSummary === "string" ? { humanSummary: body.humanSummary } : {}),
           ...(typeof body.testEntryUrl === "string" ? { testEntryUrl: body.testEntryUrl } : {}),
           ...(typeof body.testCredentialsHint === "string"
@@ -3957,6 +4065,14 @@ export function createRossyHttpServer(
           ...(prRefs ? { prRefs } : {}),
           ...(body.sendImmediately === true ? { sendImmediately: true } : {}),
         });
+        reply(201, { brief });
+        return;
+      }
+
+      const retestAcceptance = /^\/api\/v1\/acceptance-briefs\/([^/]+)\/retest$/.exec(path);
+      if (method === "POST" && retestAcceptance) {
+        const auth = resolveAuth(req, service);
+        const brief = service.acceptance.createRetest(auth, decodeURIComponent(retestAcceptance[1]!), await readJsonBody(req));
         reply(201, { brief });
         return;
       }
@@ -4002,6 +4118,8 @@ export function createRossyHttpServer(
         const itemId = decodeURIComponent(updateAcceptanceItemMatch[2]!);
         const body = await readJsonBody(req);
         const brief = service.acceptance.updateCheckItem(auth, briefId, itemId, {
+          ...(body.verification !== undefined ? { verification: body.verification } : {}),
+          ...(typeof body.evidence === "string" ? { evidence: body.evidence } : {}),
           status: String(body.status ?? "pending") as AcceptanceCheckItemStatus,
           ...(typeof body.note === "string" ? { note: body.note } : {}),
         });
@@ -4014,7 +4132,8 @@ export function createRossyHttpServer(
         const auth = resolveAuth(req, service);
         const briefId = decodeURIComponent(decideAcceptanceMatch[1]!);
         const body = await readJsonBody(req);
-        const decision = body.decision === "request_changes" ? "request_changes" : "accept";
+        if (body.decision !== "accept" && body.decision !== "request_changes") throw service.access.httpError("请选择验收结论", 400);
+        const decision = body.decision;
         const result = service.acceptance.decideAcceptanceBrief(auth, briefId, {
           decision,
           ...(typeof body.note === "string" ? { note: body.note } : {}),

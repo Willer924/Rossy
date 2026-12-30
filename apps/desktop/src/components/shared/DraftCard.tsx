@@ -44,6 +44,11 @@ export function DraftCard({
   const [answerNote, setAnswerNote] = useState("");
   const [editing, setEditing] = useState(!draft.proposedReplyBody?.trim());
   const [busy, setBusy] = useState(false);
+  const [requestIntents, setRequestIntents] = useState<Array<"ask" | "handoff" | "deliver">>(() =>
+    draft.proposedRequests.map((r) =>
+      r.intent === "handoff" || r.intent === "deliver" ? r.intent : "ask",
+    ),
+  );
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -61,12 +66,20 @@ export function DraftCard({
     }
     setBusy(true);
     try {
+      const editedRequests =
+        draft.proposedRequests.length > 0
+          ? draft.proposedRequests.map((req, idx) => ({
+              ...req,
+              intent: requestIntents[idx] ?? req.intent ?? "ask",
+            }))
+          : undefined;
       await rossyApi.decideDraft({
         draftId: draft.id,
         actorMemberId: currentMemberId,
         decision: "approve",
         editedReplyBody: replyBody,
         ...(answerNote.trim() ? { ownerAnswerNote: answerNote.trim() } : {}),
+        ...(editedRequests ? { editedRequests } : {}),
       });
       onMarkRead?.();
       onToast(
@@ -313,26 +326,69 @@ export function DraftCard({
           </div>
         )}
 
-        {/* Proposed downstream requests */}
+        {/* Proposed downstream requests with L2 intent override safety net */}
         {draft.proposedRequests.length > 0 && (
           <div
-            className="space-y-1.5 border-t pt-2.5 text-caption"
+            className="space-y-2 border-t pt-2.5 text-caption"
             style={{ borderColor: "var(--vault-border)" }}
           >
             <div className="font-medium" style={{ color: "var(--vault-ink)" }}>
-              发布时附带发出 {draft.proposedRequests.length} 个下游请求
+              发布时附带发出 {draft.proposedRequests.length} 个协作请求（可在发布前切换意图）
             </div>
-            {draft.proposedRequests.map((req, idx) => (
-              <div key={idx} style={{ color: "var(--vault-ink-2)" }}>
-                <span className="font-medium" style={{ color: "var(--vault-ink)" }}>
-                  {req.title}
-                </span>
-                {req.targetMemberIds.length > 0 && (
-                  <span> · 发给 {req.targetMemberIds.map(memberName).join("、")}</span>
-                )}
-                <div className="mt-0.5 opacity-85">{req.body}</div>
-              </div>
-            ))}
+            {draft.proposedRequests.map((req, idx) => {
+              const currentIntent = requestIntents[idx] ?? "ask";
+              return (
+                <div
+                  key={idx}
+                  className="space-y-1.5 rounded-tag border p-2"
+                  style={{ borderColor: "var(--vault-border)", color: "var(--vault-ink-2)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium" style={{ color: "var(--vault-ink)" }}>
+                        {req.title}
+                      </span>
+                      {req.targetMemberIds.length > 0 && (
+                        <span> · 发给 {req.targetMemberIds.map(memberName).join("、")}</span>
+                      )}
+                    </div>
+                    <div className="inline-flex items-center gap-1">
+                      {(
+                        [
+                          ["ask", "请答复"],
+                          ["handoff", "请接手"],
+                          ["deliver", "请产出前置"],
+                        ] as const
+                      ).map(([intentKey, label]) => {
+                        const active = currentIntent === intentKey;
+                        return (
+                          <button
+                            key={intentKey}
+                            type="button"
+                            onClick={() =>
+                              setRequestIntents((prev) => {
+                                const next = [...prev];
+                                next[idx] = intentKey;
+                                return next;
+                              })
+                            }
+                            className="rounded-tag px-2 py-0.5 text-caption font-medium transition-opacity"
+                            style={{
+                              backgroundColor: active ? "var(--vault-ink)" : "transparent",
+                              color: active ? "var(--vault-bg)" : "var(--vault-ink-2)",
+                              border: "1px solid var(--vault-border)",
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="opacity-85">{req.body}</div>
+                </div>
+              );
+            })}
           </div>
         )}
 

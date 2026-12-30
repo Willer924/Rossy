@@ -200,7 +200,7 @@ export class McpService {
           uri,
           members: this.store.listMembersForWorkspace(viewerWsId),
           projects: visibleProjects.map((p) => {
-            const snap = this.host.snapshot.getProjectSnapshot(p.id, auth.memberId);
+            const snap = this.host.handoff.snapshotForCaller(p.id, auth);
             return {
               project: snap.project,
               nodes: snap.nodes.map((n) => ({
@@ -220,7 +220,7 @@ export class McpService {
           }),
         };
       } else if (uri === "rossy://me/inbox") {
-        const snap = this.host.snapshot.getProjectSnapshot(defaultProjId, auth.memberId);
+        const snap = this.host.handoff.snapshotForCaller(defaultProjId, auth);
         const assignedNodes = snap.nodes.filter((n) =>
           n.ownerMemberIds.includes(auth.memberId),
         );
@@ -234,6 +234,7 @@ export class McpService {
         );
         const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, {
           projectId: defaultProjId,
+          peek: true,
         });
         const openCoordinationTickets = this.host.coordinator.listPendingTicketsForMemberHook(
           auth,
@@ -261,7 +262,7 @@ export class McpService {
           ...(openCoordinationTickets.length > 0 ? { openCoordinationTickets } : {}),
         };
       } else if (uri === "rossy://engineering/worktrees") {
-        const snap = this.host.snapshot.getProjectSnapshot(defaultProjId, auth.memberId);
+        const snap = this.host.handoff.snapshotForCaller(defaultProjId, auth);
         result = {
           uri,
           worktrees: snap.worktrees,
@@ -269,7 +270,7 @@ export class McpService {
         };
       } else if (nodeCtxMatch && targetNodeId) {
         if (!targetNode) throw new Error(`Node not found for resource URI: ${uri}`);
-        const snap = this.host.snapshot.getProjectSnapshot(targetNode.projectId, auth.memberId);
+        const snap = this.host.handoff.snapshotForCaller(targetNode.projectId, auth);
         const node = snap.nodes.find((n) => n.id === targetNodeId);
         if (!node) throw this.host.access.httpError("权限不足：该节点仅对所属协作小组可见", 403);
         const parents = getAllParentIds(node)
@@ -528,7 +529,7 @@ export class McpService {
           }
         });
         return projects.map((p) => {
-          const snap = this.host.snapshot.getProjectSnapshot(p.id, auth.memberId);
+          const snap = this.host.handoff.snapshotForCaller(p.id, auth);
           return {
             project: snap.project,
             nodes: snap.nodes.map((n) => ({
@@ -554,7 +555,7 @@ export class McpService {
           typeof args.sinceEventId === "string" ? args.sinceEventId : undefined;
         const detailLevel =
           typeof args.detailLevel === "string" ? args.detailLevel : "L1_node_summary";
-        const snap = this.host.snapshot.getProjectSnapshot(projectId, auth.memberId);
+        const snap = this.host.handoff.snapshotForCaller(projectId, auth);
         let items = snap.threadItems;
         if (nodeId) items = items.filter((i) => i.nodeId === nodeId);
         if (sinceEventId) {
@@ -723,7 +724,7 @@ export class McpService {
       case "rossy_get_my_inbox": {
         const projectId = requireProjectId();
         const includeUnassigned = args.includeUnassigned !== false;
-        const snap = this.host.snapshot.getProjectSnapshot(projectId, auth.memberId);
+        const snap = this.host.handoff.snapshotForCaller(projectId, auth);
         const openRequests = snap.threadItems.filter((ti) => {
           if (ti.kind !== "request" || !ti.request || ti.request.status === "resolved") {
             return false;
@@ -732,7 +733,10 @@ export class McpService {
           const isUnassigned = ti.request.targetMemberIds.length === 0;
           return isMine || (includeUnassigned && isUnassigned);
         });
-        const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, { projectId });
+        const pendingDispatches = this.host.handoff.getPendingAgentDispatchesForMcp(auth, {
+          projectId,
+          peek: true,
+        });
         const openCoordinationTickets = this.host.coordinator.listPendingTicketsForMemberHook(
           auth,
           projectId,
@@ -772,6 +776,15 @@ export class McpService {
       }
 
       case "rossy_report_progress": {
+        const strayWorktreeKeys = ["repoName", "branch", "changedFiles", "worktreePath"].filter(
+          (k) => args[k] !== undefined,
+        );
+        if (!args.worktree && strayWorktreeKeys.length > 0) {
+          throw this.host.access.httpError(
+            `参数格式错误：检测到顶层字段 ${strayWorktreeKeys.join("、")}，请将其放入嵌套对象 worktree: { repoName, branch, worktreePath, changedFiles, testStatus } 中，并附带 completionPercent 与 summary`,
+            400,
+          );
+        }
         return this.host.collab.reportProgress({
           nodeId: String(args.nodeId ?? ""),
           authorMemberId: auth.memberId,
@@ -818,7 +831,19 @@ export class McpService {
       }
 
       case "rossy_submit_request": {
-        return this.host.collab.submitAgentAction({
+        const rawIntent = typeof args.intent === "string" ? args.intent.trim() : "";
+        const explicitIntent =
+          rawIntent === "ask" || rawIntent === "handoff" || rawIntent === "deliver"
+            ? rawIntent
+            : undefined;
+        // Decision 3A: omit intent -> safely default to "ask" (never mutates owners or auto-graphs).
+        const effectiveIntent = explicitIntent ?? "ask";
+        const handoffMode =
+          args.handoffMode === "replace_primary" || args.handoffMode === "add_co_owner"
+            ? args.handoffMode
+            : undefined;
+        const blocking = Boolean(args.blocking);
+        const result = this.host.collab.submitAgentAction({
           nodeId: String(args.nodeId ?? ""),
           agentId: auth.agentId ?? this.findDefaultAgentIdForMember(auth.memberId),
           ownerMemberId: auth.memberId,
@@ -830,7 +855,10 @@ export class McpService {
               targetMemberIds: Array.isArray(args.targetMemberIds)
                 ? args.targetMemberIds.map(String)
                 : [],
-              blocking: Boolean(args.blocking),
+              intent: effectiveIntent,
+              ...(handoffMode ? { handoffMode } : {}),
+              ...(args.retainPreviousOwner === true ? { retainPreviousOwner: true } : {}),
+              blocking,
               acceptanceCriteria: Array.isArray(args.acceptanceCriteria)
                 ? args.acceptanceCriteria.map(String)
                 : [],
@@ -844,6 +872,17 @@ export class McpService {
           baseThreadVersion: Number(args.baseThreadVersion ?? 0),
           idempotencyKey: String(args.idempotencyKey ?? randomUUID()),
         });
+        const needsUpgradeHint = !explicitIntent && blocking;
+        return {
+          ...result,
+          effectiveIntent,
+          ...(needsUpgradeHint
+            ? {
+                upgradeHint:
+                  "未指定 intent，服务端已按『请答复(ask)』安全处理（不修改节点负责人、不自动在画布新建前置节点）。若需对方独立产出前置交付物，请显式传入 intent='deliver'，并升级 Rossy 插件至 v0.7.0。",
+              }
+            : {}),
+        };
       }
 
       case "rossy_answer_elicitation": {
@@ -999,8 +1038,10 @@ export class McpService {
         const downstreamNodes = this.store
           .listNodes(res.node.projectId)
           .filter((n) => n.dependsOn.includes(res.node.id));
+        const pendingScopeConfirmation = Boolean(res.artifact.impactScoped);
         return {
           status: "delivered",
+          pendingScopeConfirmation,
           artifact: {
             id: res.artifact.id,
             title: res.artifact.title,
@@ -1013,10 +1054,11 @@ export class McpService {
             updatedAt: res.artifact.updatedAt,
           },
           downstreamNodeIds: downstreamNodes.map((n) => n.id),
-          hint:
-            downstreamNodes.length > 0
-              ? `文档已交接至 ${downstreamNodes.length} 个下游节点，下游成员与个人 Agent 可直接读取。`
-              : "文档已挂载到当前节点；后续依赖此节点的下游任务会自动收到该交接文档。",
+          hint: pendingScopeConfirmation
+            ? `该文档已有规则/下游引用：新版 v${res.artifact.version ?? 1} 已自动延续规则账本并挂出待确认影响范围（暂未盲目广播全员）。请提醒发布者在 Rossy 5 秒确认受影响下游后定向派发。`
+            : downstreamNodes.length > 0
+              ? `文档已交接至 ${downstreamNodes.length} 个下游节点：下游成员可在 Rossy 中查看，个人 Agent 需经下游成员本人同意授权后方可读取正文。`
+              : "文档已挂载到当前节点；后续依赖此节点的下游任务会自动收到交接提醒，个人 Agent 需经成员本人同意授权后方可读取正文。",
         };
       }
 

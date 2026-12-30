@@ -1,3 +1,4 @@
+import { CheckEvidence, Retest } from "./delivery/AcceptanceEvidence";
 import {
   AlertTriangle,
   Check,
@@ -26,13 +27,13 @@ function statusMeta(status: AcceptanceBrief["status"], isZh: boolean) {
   switch (status) {
     case "draft_dev_review":
       return {
-        label: isZh ? "L2 研发预检待放行" : "L2 Dev Pre-flight",
+        label: isZh ? "待研发确认" : "Pending dev check",
         cls: "bg-wait-soft text-wait border border-wait/30",
       };
     case "awaiting_acceptance":
       return {
-        label: isZh ? "L2 研发预检已放行" : "L2 Pre-flight Cleared",
-        cls: "bg-done-soft text-done border border-done/30",
+        label: isZh ? "待验收" : "Awaiting acceptance",
+        cls: "bg-wait-soft text-wait border border-wait/30",
       };
     case "accepted":
       return {
@@ -41,7 +42,7 @@ function statusMeta(status: AcceptanceBrief["status"], isZh: boolean) {
       };
     case "changes_requested":
       return {
-        label: isZh ? "已退回研发修复" : "Changes Requested",
+        label: isZh ? "已退回修复" : "Changes Requested",
         cls: "bg-collide-soft text-collide border border-collide/30",
       };
   }
@@ -50,6 +51,8 @@ function statusMeta(status: AcceptanceBrief["status"], isZh: boolean) {
 export function NodeAcceptanceSection({
   node,
   snapshot,
+  briefId,
+  onOpenBrief,
   currentMemberId,
   memberName,
   onRefresh,
@@ -57,6 +60,8 @@ export function NodeAcceptanceSection({
 }: {
   node: EnrichedWorkNode;
   snapshot: ProjectSnapshot;
+  briefId?: string;
+  onOpenBrief?: (id:string)=>void;
   currentMemberId: string;
   memberName: (id: string) => string;
   onRefresh: () => void;
@@ -68,9 +73,9 @@ export function NodeAcceptanceSection({
   const briefs = useMemo(
     () =>
       (snapshot.acceptanceBriefs ?? [])
-        .filter((b) => b.sourceNodeId === node.id || b.targetNodeIds.includes(node.id))
+        .filter((b) => (!briefId || briefId === b.id) && (b.sourceNodeId === node.id || b.targetNodeIds.includes(node.id)))
         .sort((a, b) => b.version - a.version || b.updatedAt.localeCompare(a.updatedAt)),
-    [snapshot.acceptanceBriefs, node.id],
+    [snapshot.acceptanceBriefs, node.id, briefId],
   );
 
   const [creating, setCreating] = useState(false);
@@ -89,7 +94,14 @@ export function NodeAcceptanceSection({
     snapshot.project.adminMemberIds?.includes(currentMemberId) ||
       snapshot.members.find((m) => m.id === currentMemberId)?.workspaceRole === "admin",
   );
-  const canGenerate = node.track === "engineering" && (isDevOwner || isProjectAdmin);
+  const canGenerate = !briefId && (isDevOwner || isProjectAdmin);
+  const businessItems = snapshot.threadItems.filter(it => it.request?.requiresBusinessAcceptance &&
+    it.request.status !== "resolved" && (it.nodeId === node.id || it.request.requestId === node.originRequestId));
+  const [businessId,setBusinessId] = useState("");
+  const [reviewer,setReviewer] = useState("");
+  const businessRequestId = businessItems.find(i=>i.request?.requestId===businessId)?.request?.requestId ??
+    (businessItems.length === 1 ? businessItems[0]?.request?.requestId : undefined);
+
 
   async function handleGenerateBrief() {
     setCreating(true);
@@ -100,6 +112,8 @@ export function NodeAcceptanceSection({
         .filter(Boolean)
         .map((title) => ({ title }));
       await rossyApi.createAcceptanceBrief(node.id, {
+        ...(businessRequestId ? {businessRequestId} : {}),
+        ...(reviewer ? {reviewerMemberIds:[reviewer]} : {}),
         ...(draftSummary.trim() ? { humanSummary: draftSummary.trim() } : {}),
         ...(draftTestUrl.trim() ? { testEntryUrl: draftTestUrl.trim() } : {}),
         ...(draftCredHint.trim() ? { testCredentialsHint: draftCredHint.trim() } : {}),
@@ -107,6 +121,7 @@ export function NodeAcceptanceSection({
       });
       setComposerOpen(false);
       setDraftSummary("");
+      setBusinessId(""); setReviewer("");
       setDraftTestUrl("");
       setDraftCredHint("");
       setDraftChecklistText("");
@@ -201,13 +216,13 @@ export function NodeAcceptanceSection({
       setRejectBoxBriefId(null);
       onToast(
         decision === "accept"
-          ? t("验收清单已通过，下游发布流程已同步放行", "Acceptance passed and downstream unblocked")
+          ? t("已记录验收通过的结论", "Acceptance recorded")
           : res.followUpRequestId
             ? t(
-                `已打回验收并自动在研发节点创建阻塞修复请求 (${res.followUpRequestId})`,
+                `已退回修改，并在交付节点创建修复请求 (${res.followUpRequestId})`,
                 `Requested changes and opened blocking request (${res.followUpRequestId})`,
               )
-            : t("已打回验收清单给研发修复", "Changes requested from engineering"),
+            : t("已退回修改", "Changes requested"),
       );
       onRefresh();
     } catch (err) {
@@ -224,14 +239,14 @@ export function NodeAcceptanceSection({
   return (
     <section
       data-testid="node-acceptance-section"
-      className="max-w-[68ch] space-y-4 py-5"
+      className={briefId ? "min-w-0" : "max-w-[68ch] space-y-4 py-5"}
     >
       {/* Hairline Section Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={briefId ? "hidden" : "flex flex-wrap items-center justify-between gap-2"}>
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-4 w-4 text-accent" />
           <h3 className="text-section font-semibold tracking-tight text-ink">
-            {t("研发交付验收清单", "Delivery Acceptance Brief")}
+            {t("成果验收清单", "Delivery Acceptance Brief")}
           </h3>
           {briefs.length > 0 && (
             <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2 tabular-nums">
@@ -255,12 +270,24 @@ export function NodeAcceptanceSection({
       {/* Draft Composer */}
       {composerOpen && (
         <div className="space-y-2.5 border-y border-rule bg-paper/60 py-3.5 text-caption">
+          {!!businessItems.length && <label className="rd-field">{t("关联业务验收请求","Business request")}
+            <select className="rd-input" value={businessRequestId??""} onChange={e=>setBusinessId(e.target.value)}>
+              {businessItems.length>1 && <option value="">{t("选择要验收的请求","Choose request")}</option>}
+              {businessItems.map(i=><option key={i.id} value={i.request!.requestId}>{i.body.slice(0,90)}</option>)}
+            </select>
+          </label>}
+          <label className="rd-field">{t("验收人","Reviewer")}
+            <select className="rd-input" value={reviewer} onChange={e=>setReviewer(e.target.value)}>
+              <option value="">{t("根据协作关系选择","Use project routing")}</option>
+              {snapshot.members.filter(m=>!m.id.startsWith("m_sim_")).map(m=><option key={m.id} value={m.id}>{m.displayName}</option>)}
+            </select>
+          </label>
           <textarea
             value={draftSummary}
             onChange={(e) => setDraftSummary(e.target.value)}
             rows={2}
             placeholder={t(
-              "人话变更摘要（留空将自动从上游 PRD、验收标准和 PR 合成）",
+              "变更摘要（留空时根据需求文档、验收标准和 PR 自动生成）",
               "Plain product summary (leave blank to auto-synthesize from PRD & PR)",
             )}
             className="w-full rounded-btn border border-rule bg-surface px-2.5 py-2 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
@@ -312,23 +339,32 @@ export function NodeAcceptanceSection({
       {briefs.length === 0 ? (
         <p className="text-caption leading-relaxed text-ink-3">
           {t(
-            "PR 合并或点击上方按钮可自动生成面向产品/测试的人话验收清单，经研发确认后一键发往飞书/钉钉/企微卡片验收。",
+            "合并 PR 或点击上方按钮生成验收清单。交付方确认后，可通过飞书、钉钉或企业微信发送给验收人。",
             "Draft a plain-language checklist on PR merge or click above to send verifiable acceptance cards to non-dev reviewers.",
           )}
         </p>
       ) : (
         <div className="divide-y divide-rule">
           {briefs.map((brief) => {
-            const meta = statusMeta(brief.status, isZh);
+            const meta = brief.superseded
+              ? { label: t("已有新版 · 只读", "Replaced · read only"), cls: "bg-sunken text-ink-2" }
+              : statusMeta(brief.status, isZh);
+            const legacy = brief.status==="accepted" && !brief.decisionMode;
+            const pendingCount = brief.checklist.filter(i=>i.status==="pending").length;
+            const strict = !!brief.businessRequestId || brief.checklist.some(i=>i.previous);
+            const waiting = strict && pendingCount>0;
+            const source = snapshot.nodes.find(n=>n.id===brief.sourceNodeId);
+            const canRetest = (brief.status==="accepted"||brief.status==="changes_requested") &&
+              (source?.ownerMemberIds.includes(currentMemberId)||brief.authorMemberId===currentMemberId||isProjectAdmin);
             const totalCount = brief.checklist.length;
             const passedCount = brief.checklist.filter((i) => i.status === "passed").length;
             const failedCount = brief.checklist.filter((i) => i.status === "failed").length;
             const progressPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
-            const isReviewer =
+            const isReviewer = !brief.superseded && (
               brief.reviewerMemberIds.length === 0 ||
               brief.reviewerMemberIds.includes(currentMemberId) ||
-              isProjectAdmin;
-            const canSendBrief =
+              isProjectAdmin);
+            const canSendBrief = !brief.superseded &&
               brief.status === "draft_dev_review" &&
               (isDevOwner || brief.authorMemberId === currentMemberId || isProjectAdmin);
             const authorAgent = snapshot.agents.find(
@@ -349,14 +385,17 @@ export function NodeAcceptanceSection({
                   <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={`inline-flex items-center gap-1 rounded-tag px-2 py-0.5 font-medium ${meta.cls}`}>
-                        {brief.status === "awaiting_acceptance" || brief.status === "accepted" ? (
+                        {brief.status === "awaiting_acceptance" ? (
+                          <ClipboardCheck className="h-3 w-3" />
+                        ) : brief.status === "accepted" ? (
                           <Check className="h-3 w-3" />
                         ) : brief.status === "draft_dev_review" ? (
                           <Lock className="h-3 w-3" />
                         ) : (
                           <XCircle className="h-3 w-3" />
                         )}
-                        {meta.label}
+                        {legacy?t("历史整体验收记录","Legacy overall acceptance"):brief.decisionMode==="overall"?
+                          t("整体通过","Overall acceptance"):meta.label}
                       </span>
                       <span className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono font-medium text-ink tabular-nums">
                         v{brief.version}
@@ -372,6 +411,16 @@ export function NodeAcceptanceSection({
                     </span>
                   </div>
 
+                  {brief.businessRequestId && !brief.superseded && <div className="rd-muted">{brief.status === "accepted"
+                    ? t("业务验收已通过，关联请求已关闭", "Business approval recorded. Request closed.")
+                    : source?.derivedState.businessAcceptance === "merged"
+                      ? t("工程已合并，业务待验收", "Merged · business review pending")
+                      : t("业务验收 · 逐项确认后关闭关联请求","Business acceptance · verify every item to close request")}</div>}
+                  {legacy && <div className="rd-tip">{t("此版本仅记录了整体结论，无法确认每一项是否经过核验。","Only an overall decision was recorded. Individual checks are unconfirmed.")}</div>}
+                  {!brief.superseded && !legacy && pendingCount>0 && brief.status!=="draft_dev_review" && <p className="rd-muted">
+                    {pendingCount} {t("项未核验","unchecked")}{strict?"":t(" · 整体通过后仍保留原记录"," · Overall approval preserves unchecked items")}
+                  </p>}
+                  {canRetest && <Retest onCreated={onOpenBrief} snapshot={snapshot} brief={brief} onRefresh={onRefresh} onToast={onToast}/>}
                   {/* Plain-language editorial summary */}
                   <p className="text-body leading-relaxed text-ink">{brief.humanSummary}</p>
 
@@ -386,7 +435,7 @@ export function NodeAcceptanceSection({
                     />
                     {brief.reviewerMemberIds.length > 0 && (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-rule bg-paper px-2 py-0.5 text-ink-2">
-                        <span>{t("移交验收", "Reviewers")}:</span>
+                        <span>{t("验收人", "Reviewers")}</span>
                         <span className="font-medium text-ink">
                           {brief.reviewerMemberIds.map(memberName).join("、")}
                         </span>
@@ -401,10 +450,11 @@ export function NodeAcceptanceSection({
                         <button
                           type="button"
                           onClick={() => void nativeBridge.openExternalUrl(brief.testEntryUrl!)}
-                          className="inline-flex items-center gap-1.5 font-mono text-accent hover:underline"
+                          title={brief.testEntryUrl}
+                          className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-accent hover:underline"
                         >
                           <ExternalLink className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{brief.testEntryUrl}</span>
+                          <span className="truncate">{briefId ? t("打开验收环境", "Open test environment") : brief.testEntryUrl}</span>
                         </button>
                       )}
                       {brief.testCredentialsHint && (
@@ -417,8 +467,18 @@ export function NodeAcceptanceSection({
                   )}
                 </div>
 
-                {/* Progress Strip */}
+                {/* Legacy whole-brief approvals cannot establish per-item verification. */}
                 <div className="space-y-2">
+                  {legacy ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                      <span className="font-semibold text-ink">
+                        {t("交付核验清单", "Verification Checklist")}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-tag bg-sunken px-2 py-0.5 font-medium text-ink-2">
+                        {t("未记录逐项结果", "No per-item results")}
+                      </span>
+                    </div>
+                  ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                     <div className="flex items-center gap-2.5">
                       <span className="font-semibold text-ink">
@@ -431,21 +491,24 @@ export function NodeAcceptanceSection({
                         />
                       </div>
                       <span className="font-mono font-medium text-ink-2 tabular-nums">
-                        {passedCount} / {totalCount} {t("已核验", "verified")}
+                        {passedCount} / {totalCount} {t("已通过", "passed")}
+                        {totalCount - pendingCount - passedCount - failedCount > 0 && <span> · {totalCount - pendingCount - passedCount - failedCount} {t("不适用", "N/A")}</span>}
                         {failedCount > 0 ? ` · ${failedCount} ${t("待修", "failed")}` : ""}
                       </span>
                     </div>
                     {brief.status === "awaiting_acceptance" && isReviewer && (
                       <span className="text-ink-3">
-                        {t("退回修改将在研发节点建阻塞返工单", "Bouncing opens a blocking rework request")}
+                        {t("退回后将在交付节点创建修复请求", "Returning opens a blocking rework request")}
                       </span>
                     )}
                   </div>
-
+                  )}
                   {/* Tactile Editorial Checklist Rows */}
                   <div className="divide-y divide-rule border-y border-rule bg-surface">
-                    {brief.checklist.map((item) => {
+                    {brief.checklist.map((saved) => {
+                      const item: AcceptanceCheckItem = saved;
                       const interactive = brief.status === "awaiting_acceptance" && isReviewer;
+                      const legacyAcceptedItem = legacy && item.status !== "failed" && item.status !== "na";
                       return (
                         <div
                           key={item.id}
@@ -465,11 +528,13 @@ export function NodeAcceptanceSection({
                                   : undefined
                               }
                               className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-tag border transition-colors ${
-                                item.status === "passed"
-                                  ? "border-done bg-done text-ink-fg"
-                                  : item.status === "failed"
-                                    ? "border-collide bg-collide text-ink-fg"
-                                    : "border-rule-strong bg-surface text-transparent"
+                                legacyAcceptedItem
+                                  ? "border-rule bg-sunken text-transparent"
+                                  : item.status === "passed"
+                                    ? "border-done bg-done text-ink-fg"
+                                    : item.status === "failed"
+                                      ? "border-collide bg-collide text-ink-fg"
+                                      : "border-rule-strong bg-surface text-transparent"
                               } ${interactive ? "cursor-pointer hover:border-ink" : "cursor-default"}`}
                             >
                               {item.status === "failed" ? (
@@ -481,7 +546,7 @@ export function NodeAcceptanceSection({
                             <div className="min-w-0 flex-1">
                               <div
                                 className={`text-body font-medium leading-snug ${
-                                  item.status === "passed"
+                                  legacyAcceptedItem || item.status === "passed"
                                     ? "text-ink-2"
                                     : item.status === "failed"
                                       ? "text-collide"
@@ -500,12 +565,18 @@ export function NodeAcceptanceSection({
                                   {[item.sourceRef, item.evidence].filter(Boolean).join(" · ")}
                                 </div>
                               )}
+                              <CheckEvidence item={item} brief={brief} editable={interactive} snapshot={snapshot}
+                                onRefresh={onRefresh} onToast={onToast}/>
                             </div>
                           </div>
 
                           {/* Right Column: Verified Receipt or Per-Clause Rework Button */}
                           <div className="shrink-0 pt-0.5 text-caption">
-                            {item.status === "passed" ? (
+                            {legacyAcceptedItem ? (
+                              <span className="inline-flex items-center gap-1 text-ink-2">
+                                {t("无单项结论", "Unconfirmed")}
+                              </span>
+                            ) : item.status === "passed" ? (
                               <span className="inline-flex items-center gap-1 font-mono text-done tabular-nums">
                                 <Check className="h-3 w-3" />
                                 {t("已核验", "Verified")}
@@ -516,7 +587,8 @@ export function NodeAcceptanceSection({
                                 <XCircle className="h-3 w-3" />
                                 {t("待修复", "Rework")}
                               </span>
-                            ) : interactive ? (
+                            ) : item.status==="na" ? <span>{t("不适用","N/A")}</span>
+                              : interactive ? (
                               <button
                                 type="button"
                                 disabled={busyId === item.id}
@@ -564,13 +636,13 @@ export function NodeAcceptanceSection({
                 {/* Dev Pre-flight Private Staging Gate */}
                 {canSendBrief && (
                   <div className="darkroom-tray overflow-hidden">
-                    <div className="darkroom-tray-header flex items-center justify-between gap-2 px-3.5 py-2 text-caption">
-                      <span className="inline-flex items-center gap-1.5 font-semibold">
-                        <Lock className="h-3.5 w-3.5" />
-                        {t("研发发布前预检 · 确认后送达验收方", "L2 Dev Pre-flight · Private Until Sent")}
+                    <div className="darkroom-tray-header flex items-center justify-between gap-2 px-3 py-2 text-caption">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold">
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{t("发布前研发预检 · 确认后送达验收方", "Pre-release dev check · Private until sent")}</span>
                       </span>
-                      <span className="font-mono" style={{ color: "var(--vault-ink-2)" }}>
-                        draft_dev_review
+                      <span className="shrink-0 font-medium" style={{ color: "var(--vault-ink-2)" }}>
+                        {t("待研发确认", "Pending dev check")}
                       </span>
                     </div>
                     <div className="space-y-2.5 p-3.5">
@@ -604,7 +676,7 @@ export function NodeAcceptanceSection({
                           <Send className="h-3.5 w-3.5" />
                           {busyId === brief.id
                             ? t("发送中...", "Sending...")
-                            : t("确认测试环境就绪并发给验收方", "Confirm & Send to Reviewers")}
+                            : t("确认并发送验收清单", "Confirm & Send to Reviewers")}
                         </button>
                       </div>
                     </div>
@@ -626,7 +698,7 @@ export function NodeAcceptanceSection({
                           }
                           rows={2}
                           placeholder={t(
-                            "填写实测现象或复现步骤（提交后将自动在研发节点建阻塞修复请求）",
+                            "填写实测现象或复现步骤（提交后将自动在交付节点建阻塞修复请求）",
                             "Describe observed issue (opens a blocking request on the dev node)",
                           )}
                           className="w-full rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body text-ink outline-none placeholder:text-ink-3 focus:border-ink"
@@ -646,7 +718,7 @@ export function NodeAcceptanceSection({
                             className="inline-flex items-center gap-1 rounded-btn bg-collide px-3 py-1 text-caption font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
                           >
                             <XCircle className="h-3.5 w-3.5" />
-                            {t("确认打回研发修复", "Confirm Request Changes")}
+                            {t("确认退回修改", "Confirm Request Changes")}
                           </button>
                         </div>
                       </div>
@@ -658,7 +730,7 @@ export function NodeAcceptanceSection({
                           className="font-mono"
                           style={{ color: "var(--vault-ink-2)" }}
                         >
-                          {t("交付验收闸门", "Delivery Acceptance Gate")}
+                          {t("验收结论", "Acceptance decision")}
                         </div>
                         <div
                           className="mt-0.5 truncate font-medium"
@@ -666,10 +738,10 @@ export function NodeAcceptanceSection({
                         >
                           {downstreamNames.length > 0
                             ? t(
-                                `通过后自动解锁下游：${downstreamNames.join("、")}`,
-                                `Unblocks downstream: ${downstreamNames.join(", ")}`,
+                                `关联节点 · ${downstreamNames.join("、")}`,
+                                `Related nodes · ${downstreamNames.join(", ")}`,
                               )
-                            : t("通过后同步推进下游节点", "Advances downstream workflow on pass")}
+                            : t("结论将记录在交付节点", "The decision will be recorded on the source node.")}
                         </div>
                       </div>
 
@@ -684,11 +756,12 @@ export function NodeAcceptanceSection({
                             color: "var(--vault-ink)",
                           }}
                         >
-                          {t("退回上游修改", "Request Changes")}
+                          {t("退回修改", "Request Changes")}
                         </button>
                         <button
                           type="button"
-                          disabled={busyId === brief.id}
+                          disabled={busyId === brief.id || failedCount > 0 || waiting}
+                          title={failedCount ? t("请先处理未通过的验收项", "Resolve failed items before accepting") : undefined}
                           onClick={() => void handleDecide(brief, "accept")}
                           className="inline-flex items-center gap-1.5 rounded-btn bg-done px-3 py-1.5 text-caption font-semibold text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
                         >
@@ -696,7 +769,7 @@ export function NodeAcceptanceSection({
                             <CornerDownLeft className="h-2.5 w-2.5" />
                           </span>
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          {t("验收通过并放行下游", "Approve & Unblock")}
+                          {waiting?t("需逐项核验","Check all items"):pendingCount?t("确认整体通过","Approve overall"):t("确认验收通过", "Accept delivery")}
                         </button>
                       </div>
                     </div>

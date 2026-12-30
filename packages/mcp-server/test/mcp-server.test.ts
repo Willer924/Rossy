@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { handleJsonRpcRequest } from "../src/index.ts";
+import { handleJsonRpcRequest, ROSSY_PLUGIN_VERSION } from "../src/index.ts";
 import { buildInjectedContext, formatHookOutput, normalizeHookClient } from "../src/hook.ts";
 import {
   ROSSY_MCP_PROMPTS,
@@ -253,4 +255,413 @@ test("Rossy universal Hook runner formats Antigravity, Codex, WorkBuddy, and Cla
   };
   assert.equal(wbOut.hookSpecificOutput?.hookEventName, "SessionStart");
   assert.equal(wbOut.hookSpecificOutput?.additionalContext, built.text);
+});
+
+test("install-rossy-plugin.mjs writes global ~/.claude.json, merges existing ~/.workbuddy/mcp.json, and replaces manual codex [mcp_servers.rossy]", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const root = mkdtempSync(join(tmpdir(), "rossy-installer-test-"));
+  const installerPath = new URL("../../plugins/install-rossy-plugin.mjs", import.meta.url).pathname;
+
+  try {
+    const runInstall = (homeDir: string, client: string, token: string) =>
+      execFileSync(
+        process.execPath,
+        [
+          installerPath,
+          "--client", client,
+          "--server", "http://127.0.0.1:1",
+          "--agent-id", `ag_${client}_test`,
+          "--token", token,
+        ],
+        {
+          env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+          encoding: "utf8",
+        },
+      );
+
+    // 1. Claude Code must write global ~/.claude.json as well as plugin .mcp.json
+    const claudeHome = join(root, "claude");
+    mkdirSync(claudeHome, { recursive: true });
+    runInstall(claudeHome, "claude", "rossy_tok_claude_v6");
+    assert.equal(existsSync(join(claudeHome, ".claude.json")), true);
+    const claudeGlobal = JSON.parse(readFileSync(join(claudeHome, ".claude.json"), "utf8")) as {
+      mcpServers?: { rossy?: { env?: { ROSSY_AGENT_TOKEN?: string } } };
+    };
+    assert.equal(claudeGlobal.mcpServers?.rossy?.env?.ROSSY_AGENT_TOKEN, "rossy_tok_claude_v6");
+
+    // 2. WorkBuddy must merge into pre-existing ~/.workbuddy/mcp.json without wiping other servers
+    const wbHome = join(root, "workbuddy");
+    mkdirSync(join(wbHome, ".workbuddy"), { recursive: true });
+    writeFileSync(
+      join(wbHome, ".workbuddy", "mcp.json"),
+      JSON.stringify({ mcpServers: { existing_gh: { command: "npx", args: ["gh-mcp"] } } }, null, 2),
+      "utf8",
+    );
+    runInstall(wbHome, "workbuddy", "rossy_tok_wb_v6");
+    const wbGlobal = JSON.parse(readFileSync(join(wbHome, ".workbuddy", "mcp.json"), "utf8")) as {
+      mcpServers?: Record<string, { env?: { ROSSY_AGENT_TOKEN?: string } }>;
+    };
+    assert.ok(wbGlobal.mcpServers?.existing_gh, "Existing MCP servers must be preserved");
+    assert.equal(wbGlobal.mcpServers?.rossy?.env?.ROSSY_AGENT_TOKEN, "rossy_tok_wb_v6");
+
+    // 3. Codex must replace manual [mcp_servers.rossy] without Rossy Desktop markers
+    const codexHome = join(root, "codex");
+    mkdirSync(join(codexHome, ".codex"), { recursive: true });
+    writeFileSync(
+      join(codexHome, ".codex", "config.toml"),
+      [
+        'model = "gpt-5"',
+        "",
+        "[mcp_servers.rossy]",
+        'command = "node"',
+        'args = ["/old/rossy-mcp.mjs"]',
+        "",
+        "[mcp_servers.rossy.env]",
+        'ROSSY_SERVER_URL = "http://old.local"',
+        'ROSSY_AGENT_TOKEN = "rossy_tok_OLD_STALE"',
+        "",
+        "[mcp_servers.other]",
+        'command = "echo"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    runInstall(codexHome, "codex", "rossy_tok_codex_FRESH");
+    const tomlAfter = readFileSync(join(codexHome, ".codex", "config.toml"), "utf8");
+    assert.equal(tomlAfter.includes("rossy_tok_OLD_STALE"), false);
+    assert.equal(tomlAfter.includes("rossy_tok_codex_FRESH"), true);
+    assert.equal(tomlAfter.includes("[mcp_servers.other]"), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("MCP initialize heartbeat calls GET /api/v1/mcp/heartbeat and never touches /agent-dispatches/pending", async () => {
+  const seenRequests: Array<{
+    method: string;
+    url: string;
+    auth: string | undefined;
+    agentId: string | undefined;
+    pluginVersion: string | undefined;
+  }> = [];
+
+  let heartbeatStatus = 200;
+  let resolveHeartbeat!: () => void;
+  let heartbeatReceived = new Promise<void>((resolve) => {
+    resolveHeartbeat = resolve;
+  });
+
+  const server = createServer((req, res) => {
+    seenRequests.push({
+      method: req.method ?? "",
+      url: req.url ?? "",
+      auth: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+      agentId:
+        typeof req.headers["x-rossy-agent-id"] === "string"
+          ? req.headers["x-rossy-agent-id"]
+          : undefined,
+      pluginVersion:
+        typeof req.headers["x-rossy-plugin-version"] === "string"
+          ? req.headers["x-rossy-plugin-version"]
+          : undefined,
+    });
+    if (req.url === "/api/v1/mcp/heartbeat") {
+      resolveHeartbeat();
+      res.writeHead(heartbeatStatus, { "content-type": "application/json" });
+      res.end(
+        heartbeatStatus === 200
+          ? JSON.stringify({ ok: true, agentId: "ag_hb_test", serverVersion: ROSSY_PLUGIN_VERSION })
+          : JSON.stringify({ error: "Not Found" }),
+      );
+      return;
+    }
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: `Unexpected probe: ${req.url}` }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const serverUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Standard 200 heartbeat
+    const initRes = await handleJsonRpcRequest(
+      { jsonrpc: "2.0", id: 101, method: "initialize", params: {} },
+      {
+        serverUrl,
+        apiToken: "rossy_tok_heartbeat",
+        agentId: "ag_hb_test",
+        mockMode: false,
+      },
+    );
+    const serverInfo = (initRes?.result as { serverInfo?: { version?: string } } | undefined)
+      ?.serverInfo;
+    assert.equal(serverInfo?.version, ROSSY_PLUGIN_VERSION);
+
+    await Promise.race([
+      heartbeatReceived,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for /api/v1/mcp/heartbeat")), 2000),
+      ),
+    ]);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0]?.method, "GET");
+    assert.equal(seenRequests[0]?.url, "/api/v1/mcp/heartbeat");
+    assert.equal(seenRequests[0]?.auth, "Bearer rossy_tok_heartbeat");
+    assert.equal(seenRequests[0]?.agentId, "ag_hb_test");
+    assert.equal(seenRequests[0]?.pluginVersion, ROSSY_PLUGIN_VERSION);
+    assert.equal(
+      seenRequests.some((r) => r.url.includes("/agent-dispatches/pending")),
+      false,
+    );
+
+    // 2. Legacy 404 on /heartbeat must NEVER fall back to /agent-dispatches/pending
+    seenRequests.length = 0;
+    heartbeatStatus = 404;
+    heartbeatReceived = new Promise<void>((resolve) => {
+      resolveHeartbeat = resolve;
+    });
+
+    const initLegacyRes = await handleJsonRpcRequest(
+      { jsonrpc: "2.0", id: 102, method: "initialize", params: {} },
+      {
+        serverUrl,
+        apiToken: "rossy_tok_heartbeat",
+        agentId: "ag_hb_test",
+        mockMode: false,
+      },
+    );
+    assert.ok(initLegacyRes?.result);
+
+    await Promise.race([
+      heartbeatReceived,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for legacy /heartbeat probe")), 2000),
+      ),
+    ]);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0]?.url, "/api/v1/mcp/heartbeat");
+    assert.equal(
+      seenRequests.some((r) => r.url.includes("/agent-dispatches/pending")),
+      false,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("install-rossy-plugin.mjs connectivity probe hits /api/v1/mcp/heartbeat (or /health on 404) and never /agent-dispatches/pending", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+  const { mkdirSync, mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const seenUrls: string[] = [];
+  let heartbeatStatus = 200;
+
+  const server = createServer((req, res) => {
+    const url = req.url ?? "";
+    seenUrls.push(`${req.method ?? ""} ${url}`);
+    if (url === "/api/v1/mcp/heartbeat") {
+      res.writeHead(heartbeatStatus, { "content-type": "application/json" });
+      res.end(
+        heartbeatStatus === 200
+          ? JSON.stringify({ ok: true, agentId: "ag_install_hb", serverVersion: ROSSY_PLUGIN_VERSION })
+          : JSON.stringify({ error: "Not Found" }),
+      );
+      return;
+    }
+    if (url === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, service: "rossy-sync-server" }));
+      return;
+    }
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: `Unexpected URL: ${url}` }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const serverUrl = `http://127.0.0.1:${port}`;
+  const root = mkdtempSync(join(tmpdir(), "rossy-installer-hb-test-"));
+  const installerPath = new URL("../../plugins/install-rossy-plugin.mjs", import.meta.url).pathname;
+
+  try {
+    const home1 = join(root, "h1");
+    mkdirSync(home1, { recursive: true });
+    await execFileAsync(
+      process.execPath,
+      [
+        installerPath,
+        "--client", "claude",
+        "--server", serverUrl,
+        "--agent-id", "ag_install_hb",
+        "--token", "rossy_tok_install_hb",
+      ],
+      { env: { ...process.env, HOME: home1, USERPROFILE: home1 }, encoding: "utf8" },
+    );
+    assert.deepEqual(seenUrls, ["GET /api/v1/mcp/heartbeat"]);
+
+    // Legacy 404 server falls back to /health and never calls /agent-dispatches/pending
+    seenUrls.length = 0;
+    heartbeatStatus = 404;
+    const home2 = join(root, "h2");
+    mkdirSync(home2, { recursive: true });
+    await execFileAsync(
+      process.execPath,
+      [
+        installerPath,
+        "--client", "claude",
+        "--server", serverUrl,
+        "--agent-id", "ag_install_hb",
+        "--token", "rossy_tok_install_hb",
+      ],
+      { env: { ...process.env, HOME: home2, USERPROFILE: home2 }, encoding: "utf8" },
+    );
+    assert.deepEqual(seenUrls, ["GET /api/v1/mcp/heartbeat", "GET /health"]);
+    assert.equal(
+      seenUrls.some((u) => u.includes("/agent-dispatches/pending")),
+      false,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("install-rossy-plugin.mjs supports Antigravity tokenless upgrade (plugin mcp_config & hook auth fallback) and guards agentId mismatch", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+  const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const heartbeatAuths: Array<{ auth: string | undefined; agentId: string | undefined }> = [];
+  const server = createServer((req, res) => {
+    if (req.url === "/api/v1/mcp/heartbeat") {
+      heartbeatAuths.push({
+        auth: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+        agentId:
+          typeof req.headers["x-rossy-agent-id"] === "string"
+            ? req.headers["x-rossy-agent-id"]
+            : undefined,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, agentId: req.headers["x-rossy-agent-id"] ?? "", serverVersion: ROSSY_PLUGIN_VERSION }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "Not Found" }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const serverUrl = `http://127.0.0.1:${port}`;
+  const root = mkdtempSync(join(tmpdir(), "rossy-agy-upgrade-test-"));
+  const installerPath = new URL("../../plugins/install-rossy-plugin.mjs", import.meta.url).pathname;
+
+  try {
+    // 1. Fresh Web-style Antigravity install (writes plugin mcp_config.json + ~/.rossy/hooks/antigravity.json)
+    const agyHome = join(root, "agy-web");
+    mkdirSync(agyHome, { recursive: true });
+    await execFileAsync(
+      process.execPath,
+      [
+        installerPath,
+        "--client", "antigravity",
+        "--server", serverUrl,
+        "--agent-id", "ag_agy_primary",
+        "--token", "rossy_tok_agy_KEEP",
+      ],
+      { env: { ...process.env, HOME: agyHome, USERPROFILE: agyHome }, encoding: "utf8" },
+    );
+
+    // 2. Tokenless upgrade (omitting --token, just like Web UI safe upgrade command)
+    heartbeatAuths.length = 0;
+    await execFileAsync(
+      process.execPath,
+      [
+        installerPath,
+        "--client", "antigravity",
+        "--server", serverUrl,
+        "--agent-id", "ag_agy_primary",
+      ],
+      { env: { ...process.env, HOME: agyHome, USERPROFILE: agyHome }, encoding: "utf8" },
+    );
+    const pluginMcp = JSON.parse(
+      readFileSync(join(agyHome, ".gemini", "config", "plugins", "rossy", "mcp_config.json"), "utf8"),
+    ) as { mcpServers?: { rossy?: { env?: { ROSSY_AGENT_ID?: string; ROSSY_AGENT_TOKEN?: string } } } };
+    assert.equal(pluginMcp.mcpServers?.rossy?.env?.ROSSY_AGENT_ID, "ag_agy_primary");
+    assert.equal(pluginMcp.mcpServers?.rossy?.env?.ROSSY_AGENT_TOKEN, "rossy_tok_agy_KEEP");
+    assert.deepEqual(heartbeatAuths, [
+      { auth: "Bearer rossy_tok_agy_KEEP", agentId: "ag_agy_primary" },
+    ]);
+
+    // 3. Tokenless upgrade with a DIFFERENT --agent-id must fail cleanly and NOT overwrite local creds
+    let mismatchErr: { code?: number; stderr?: string } | null = null;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          installerPath,
+          "--client", "antigravity",
+          "--server", serverUrl,
+          "--agent-id", "ag_agy_second",
+        ],
+        { env: { ...process.env, HOME: agyHome, USERPROFILE: agyHome }, encoding: "utf8" },
+      );
+    } catch (err) {
+      mismatchErr = err as { code?: number; stderr?: string };
+    }
+    assert.ok(mismatchErr, "Expected mismatched --agent-id without --token to fail");
+    assert.equal(mismatchErr.code, 1);
+    assert.match(mismatchErr.stderr ?? "", /ag_agy_primary/);
+    assert.match(mismatchErr.stderr ?? "", /ag_agy_second/);
+    const pluginMcpAfterMismatch = JSON.parse(
+      readFileSync(join(agyHome, ".gemini", "config", "plugins", "rossy", "mcp_config.json"), "utf8"),
+    ) as { mcpServers?: { rossy?: { env?: { ROSSY_AGENT_ID?: string; ROSSY_AGENT_TOKEN?: string } } } };
+    assert.equal(pluginMcpAfterMismatch.mcpServers?.rossy?.env?.ROSSY_AGENT_ID, "ag_agy_primary");
+    assert.equal(pluginMcpAfterMismatch.mcpServers?.rossy?.env?.ROSSY_AGENT_TOKEN, "rossy_tok_agy_KEEP");
+
+    // 4. Fallback to ~/.rossy/hooks/antigravity.json when mcp_config.json does not exist yet
+    const hookOnlyHome = join(root, "agy-hook-only");
+    mkdirSync(join(hookOnlyHome, ".rossy", "hooks"), { recursive: true });
+    writeFileSync(
+      join(hookOnlyHome, ".rossy", "hooks", "antigravity.json"),
+      JSON.stringify({
+        serverUrl,
+        agentId: "ag_agy_hook_only",
+        agentToken: "rossy_tok_hook_fallback",
+      }),
+      "utf8",
+    );
+    heartbeatAuths.length = 0;
+    await execFileAsync(
+      process.execPath,
+      [
+        installerPath,
+        "--client", "antigravity",
+        "--server", serverUrl,
+        "--agent-id", "ag_agy_hook_only",
+      ],
+      { env: { ...process.env, HOME: hookOnlyHome, USERPROFILE: hookOnlyHome }, encoding: "utf8" },
+    );
+    assert.deepEqual(heartbeatAuths, [
+      { auth: "Bearer rossy_tok_hook_fallback", agentId: "ag_agy_hook_only" },
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

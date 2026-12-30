@@ -219,7 +219,7 @@ function buildConsensusProposalResult(input: {
     assessments,
     nodesById,
     () =>
-      `按多轮协商共识契约「${consensusContract.title}」(${consensusContract.contractHash}) 落地：${consensusContract.items.join("；")}${consensusContract.compatibilityNote ? `。兼容说明：${consensusContract.compatibilityNote}` : ""}`,
+      `按多轮协商共识契约“${consensusContract.title}”(${consensusContract.contractHash}) 落地：${consensusContract.items.join("；")}${consensusContract.compatibilityNote ? `。兼容说明：${consensusContract.compatibilityNote}` : ""}`,
   );
 
   const evidence: CoordinatorEvidenceItem[] = [];
@@ -327,7 +327,7 @@ function buildDecisionMatrixProposalResult(input: {
       nodesById,
       () =>
         contract
-          ? `人工已拍板采用 ${optionLabel}「${contract.title}」：${contract.items.join("；")}`
+          ? `人工已拍板采用 ${optionLabel}“${contract.title}”：${contract.items.join("；")}`
           : `人工已拍板采用 ${optionLabel}：${a.summary}`,
     );
     distinctOptions.push({

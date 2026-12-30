@@ -294,7 +294,7 @@ export function buildTaskChainDossier(input: TaskChainDossierInput): TaskChainDo
     const depTags = node.dependsOn
       .filter((d) => visitedHop.has(d))
       .map((d) => (input.allowedNodeIds.has(d) ? d : `redacted:${d.slice(0, 8)}`));
-    const head = `- [${hopLabel}] ${node.id}「${node.title}」(${node.track}/${node.priority ?? "P2"} · 状态:${statusInfo.status} · 负责人:${owners})${depTags.length > 0 ? ` dependsOn=[${depTags.join(",")}]` : ""}`;
+    const head = `- [${hopLabel}] ${node.id}“${node.title}”(${node.track}/${node.priority ?? "P2"} · 状态:${statusInfo.status} · 负责人:${owners})${depTags.length > 0 ? ` dependsOn=[${depTags.join(",")}]` : ""}`;
     lines.push(head);
 
     if (statusInfo.status === "blocked" && statusInfo.reasons.length > 0) {

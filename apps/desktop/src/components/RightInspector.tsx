@@ -1,3 +1,4 @@
+import { VersionWorkspace } from "./delivery/DeliveryVersions";
 import {
   AlertTriangle,
   Archive,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { resolveNodeAccountability } from "../../../../packages/protocol/src/permissions.ts";
 import { useI18n } from "../i18n";
 import { rossyApi } from "../api";
 import { getShortcutHints } from "../utils/platform";
@@ -145,7 +147,11 @@ export function RightInspector({
   const [selectedTargetsState, setSelectedTargets] = useState<string[]>([]);
   const selectedTargets = selectedTargetsState;
   const [priority, setPriority] = useState<PriorityLevel>("P2");
+  const [requestIntent, setRequestIntent] = useState<"ask" | "handoff" | "deliver">("ask");
+  const [handoffMode, setHandoffMode] = useState<"replace_primary" | "add_co_owner">("replace_primary");
+  const [retainPreviousOwner, setRetainPreviousOwner] = useState(false);
   const [blocking, setBlocking] = useState(false);
+  const [business, setBusiness] = useState(false);
   const [groundingEventIdState, setGroundingEventId] = useState<string | null>(null);
   const groundingEventId = groundingEventIdState;
   const [groupComposerText, setGroupComposerText] = useState("");
@@ -552,29 +558,43 @@ export function RightInspector({
             body: text.trim(),
             targetMemberIds: selectedTargets,
             blocking,
+            requiresBusinessAcceptance: business,
             acceptanceCriteria: [],
           },
         });
         onToast(`已在 ${targetNode.title} 下创建子项`);
       } else {
+        const effectiveIntent = business ? "accept" : requestIntent;
         await rossyApi.createRequest({
           nodeId: targetNode.id,
           authorMemberId: currentMemberId,
           body: text.trim(),
           targetMemberIds: selectedTargets,
+          intent: effectiveIntent,
+          ...(effectiveIntent === "handoff" ? { handoffMode } : {}),
+          ...(effectiveIntent === "handoff" && handoffMode === "replace_primary" && retainPreviousOwner
+            ? { retainPreviousOwner: true }
+            : {}),
           priority,
           blocking,
+          requiresBusinessAcceptance: business,
           acceptanceCriteria: [],
         });
         onToast(
-          selectedTargets.length === 0
-            ? "请求已发出，等待分配"
-            : "请求已发出",
+          effectiveIntent === "handoff"
+            ? "接手邀请已发出，对方确认前仍由原负责人负责"
+            : selectedTargets.length === 0
+              ? "请求已发出，等待分配"
+              : "请求已发出",
         );
       }
       setText("");
       setSelectedTargets([]);
+      setRequestIntent("ask");
+      setHandoffMode("replace_primary");
+      setRetainPreviousOwner(false);
       setBlocking(false);
+      setBusiness(false);
       setGroundingEventId(null);
       setComposerExpanded(false);
       onRefresh();
@@ -1687,85 +1707,168 @@ export function RightInspector({
           )}
         </div>
 
-        {/* Row 3: Dyad Owners + Priority + Track + Completion Telemetry */}
-        <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-ink-2">
-          <button
-            type="button"
-            data-assignee-trigger="true"
-            aria-haspopup="dialog"
-            aria-expanded={assigneeAnchor?.nodeId === node.id}
-            title={node.ownerMemberIds.length > 0 ? "点击修改或指派负责人" : "点击指派负责人"}
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              setAssigneeAnchor((prev) =>
-                prev?.nodeId === node.id ? null : { nodeId: node.id, rect },
-              );
-            }}
-            className={
-              node.ownerMemberIds.length > 0
-                ? "inline-flex flex-wrap items-center gap-1.5 rounded-full transition-opacity hover:opacity-85"
-                : `inline-flex h-[24px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
-                    assigneeAnchor?.nodeId === node.id
-                      ? "border-ink bg-hover text-ink"
-                      : "border-rule-strong bg-paper text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
-                  }`
-            }
-          >
-            {node.ownerMemberIds.length > 0 ? (
-              node.ownerMemberIds.map((id) => (
-                <DyadBadge
-                  key={id}
-                  memberId={id}
-                  memberName={memberName(id)}
-                  agent={primaryAgentOfMember(id)}
-                  isMe={id === currentMemberId}
-                  size="sm"
-                  showLabel
-                />
-              ))
-            ) : pendingOwnerNames.length > 0 ? (
-              <span className="text-wait">待 {pendingOwnerNames.join("、")} 认领</span>
-            ) : (
-              <>
-                <UserPlus className="h-3 w-3 shrink-0" />
-                <span>待指派</span>
-              </>
-            )}
-          </button>
-          <select
-            value={node.priority ?? "P2"}
-            onChange={(e) => void handleUpdatePriority(e.target.value as PriorityLevel)}
-            aria-label="优先级"
-            className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-caption font-medium text-ink outline-none focus:border-ink"
-          >
-            <option value="P0">P0</option>
-            <option value="P1">P1</option>
-            <option value="P2">P2</option>
-            <option value="P3">P3</option>
-          </select>
-          <TrackBadge track={node.track} />
-          <span className="font-mono text-ink-3 tabular-nums">{node.derivedState.completionPercent}%</span>
-          {(node.groupIds ?? []).map((gid) => {
-            const grp = snapshot.groups.find((g) => g.id === gid && !g.archivedAt);
-            if (!grp) return null;
-            const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
-            return (
-              <button
-                key={gid}
-                type="button"
-                onClick={() => {
-                  onSelectNode(null);
-                  onSelectGroup(grp.id);
-                }}
-                title={`筛选小组 ${grp.name}`}
-                className="inline-flex items-center gap-1 rounded-tag hover:text-ink"
-              >
-                <GroupSwatch color={gt.spine} />
-                {grp.name}
-              </button>
-            );
-          })}
-        </div>
+        {/* Row 3: Four-Role Accountability Bar (Primary Owner / Co-owners / Active Agent / Reviewers) */}
+        {(() => {
+          const accountability = resolveNodeAccountability(node);
+          const activeSessionsOnNode = (snapshot.agentSessions ?? []).filter(
+            (s) =>
+              s.nodeId === node.id &&
+              (s.state === "active" || s.state === "pending" || s.state === "awaiting_input"),
+          );
+          const latestBrief = (snapshot.acceptanceBriefs ?? []).find(
+            (b) => b.sourceNodeId === node.id && !b.superseded,
+          );
+          const reviewerIds = latestBrief?.reviewerMemberIds ?? [];
+          return (
+            <div className="mt-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-ink-2">
+                <button
+                  type="button"
+                  data-assignee-trigger="true"
+                  aria-haspopup="dialog"
+                  aria-expanded={assigneeAnchor?.nodeId === node.id}
+                  title={
+                    node.ownerMemberIds.length > 0
+                      ? "点击修改或指派交付负责人"
+                      : "点击指派交付负责人"
+                  }
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setAssigneeAnchor((prev) =>
+                      prev?.nodeId === node.id ? null : { nodeId: node.id, rect },
+                    );
+                  }}
+                  className={
+                    node.ownerMemberIds.length > 0
+                      ? "inline-flex flex-wrap items-center gap-1.5 rounded-full transition-opacity hover:opacity-85"
+                      : `inline-flex h-[24px] items-center gap-1 rounded-full border border-dashed px-2 text-caption transition-colors ${
+                          assigneeAnchor?.nodeId === node.id
+                            ? "border-ink bg-hover text-ink"
+                            : "border-rule-strong bg-paper text-ink-3 hover:border-ink hover:bg-hover hover:text-ink"
+                        }`
+                  }
+                >
+                  {accountability.deliveryOwnerIds.length > 0 ? (
+                    accountability.deliveryOwnerIds.map((id) => (
+                      <span key={id} className="inline-flex items-center gap-1">
+                        <DyadBadge
+                          memberId={id}
+                          memberName={memberName(id)}
+                          agent={primaryAgentOfMember(id)}
+                          isMe={id === currentMemberId}
+                          size="sm"
+                          showLabel
+                        />
+                        {accountability.primaryOwnerId === id && (
+                          <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-caption font-medium text-ink">
+                            主责
+                          </span>
+                        )}
+                      </span>
+                    ))
+                  ) : pendingOwnerNames.length > 0 ? (
+                    <span className="text-wait">待 {pendingOwnerNames.join("、")} 认领</span>
+                  ) : (
+                    <>
+                      <UserPlus className="h-3 w-3 shrink-0" />
+                      <span>待指派</span>
+                    </>
+                  )}
+                </button>
+                <select
+                  value={node.priority ?? "P2"}
+                  onChange={(e) => void handleUpdatePriority(e.target.value as PriorityLevel)}
+                  aria-label="优先级"
+                  className="rounded-tag border border-rule bg-paper px-1.5 py-0.5 font-mono text-caption font-medium text-ink outline-none focus:border-ink"
+                >
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                  <option value="P3">P3</option>
+                </select>
+                <TrackBadge track={node.track} />
+                <span className="font-mono text-ink-3 tabular-nums">
+                  {node.derivedState.completionPercent}%
+                </span>
+                {(node.groupIds ?? []).map((gid) => {
+                  const grp = snapshot.groups.find((g) => g.id === gid && !g.archivedAt);
+                  if (!grp) return null;
+                  const gt = GROUP_COLOR_TOKENS[grp.color] ?? GROUP_COLOR_TOKENS.terracotta;
+                  return (
+                    <button
+                      key={gid}
+                      type="button"
+                      onClick={() => {
+                        onSelectNode(null);
+                        onSelectGroup(grp.id);
+                      }}
+                      title={`筛选小组 ${grp.name}`}
+                      className="inline-flex items-center gap-1 rounded-tag hover:text-ink"
+                    >
+                      <GroupSwatch color={gt.spine} />
+                      {grp.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(accountability.needsPrimaryClarification ||
+                activeSessionsOnNode.length > 0 ||
+                reviewerIds.length > 0) && (
+                <div className="flex flex-wrap items-center gap-2 text-caption text-ink-2">
+                  {accountability.needsPrimaryClarification && (
+                    <span className="inline-flex flex-wrap items-center gap-1.5 rounded-tag border border-wait/40 bg-wait-soft px-2 py-1 text-wait">
+                      <span>多人共责，请指定当前主责：</span>
+                      {accountability.deliveryOwnerIds.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await rossyApi.updateNode(node.id, { primaryOwnerMemberId: id });
+                              onToast(`已指定 ${memberName(id)} 为当前主责人`);
+                              onRefresh();
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="rounded-tag border border-wait/40 bg-surface px-1.5 py-0.5 font-medium text-ink hover:bg-hover disabled:opacity-50"
+                        >
+                          设为 {memberName(id)}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                  {activeSessionsOnNode.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-tag border border-done/30 bg-done-soft px-2 py-0.5 text-done">
+                      <span>执行 Agent：</span>
+                      <span className="font-medium">
+                        {activeSessionsOnNode
+                          .map(
+                            (s) =>
+                              snapshot.agents.find((a) => a.id === s.agentId)?.name ?? s.agentId,
+                          )
+                          .join("、")}
+                      </span>
+                    </span>
+                  )}
+                  {reviewerIds.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-tag border border-rule bg-paper px-2 py-0.5 text-ink-2">
+                      <span>验收人：</span>
+                      <span className="font-medium text-ink">
+                        {reviewerIds.map(memberName).join("、")}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 3 Tonal Segmented Tabs (zero edge accent bars) */}
         <div role="tablist" className="mt-3 flex gap-1 pb-2 text-body">
@@ -2114,6 +2217,9 @@ export function RightInspector({
               onRefresh={onRefresh}
               onToast={onToast}
             />
+            <div className="py-3">
+              <VersionWorkspace key={node.id} ctx={{snapshot,currentMemberId,onRefresh,onToast}} node={node}/>
+            </div>
             <NodeArtifactsSection
               node={node}
               currentMemberId={currentMemberId}
@@ -2738,8 +2844,8 @@ export function RightInspector({
                       );
                       onToast(
                         t(
-                          `已同意并推给 ${myPrimaryAgent?.name ?? "个人 Agent"}（${first.artifact.title}）`,
-                          `Approved & pushed ${first.artifact.title} to ${myPrimaryAgent?.name ?? "your Agent"}`,
+                          `已授权，等待所选 Agent 领取 · ${first.artifact.title}`,
+                          `Authorized, awaiting retrieval · ${first.artifact.title}`,
                         ),
                       );
                       onRefresh();
@@ -2758,8 +2864,8 @@ export function RightInspector({
                     {quickPushingId === airlockPrimaryHandoff.artifact.id
                       ? t("推送中…", "Pushing…")
                       : t(
-                          `同意并推给 ${myPrimaryAgent?.name ?? "Agent"}`,
-                          `Approve & Push to ${myPrimaryAgent?.name ?? "Agent"}`,
+                          "选择 Agent 并授权",
+                          "Review agent access",
                         )}
                   </span>
                 </button>
@@ -2817,8 +2923,8 @@ export function RightInspector({
                       await rossyApi.approveAgentDispatch(airlockPrimaryDispatch.id);
                       onToast(
                         t(
-                          `已同意并推给 ${myPrimaryAgent?.name ?? "个人 Agent"}（${airlockPrimaryDispatch.title}）`,
-                          `Approved & pushed ${airlockPrimaryDispatch.title} to ${myPrimaryAgent?.name ?? "your Agent"}`,
+                          `已授权，等待所选 Agent 领取 · ${airlockPrimaryDispatch.title}`,
+                          `Authorized, awaiting retrieval · ${airlockPrimaryDispatch.title}`,
                         ),
                       );
                       onRefresh();
@@ -2837,8 +2943,8 @@ export function RightInspector({
                     {quickPushingId === airlockPrimaryDispatch.id
                       ? t("推送中…", "Pushing…")
                       : t(
-                          `同意并推给 ${myPrimaryAgent?.name ?? "Agent"}`,
-                          `Approve & Push to ${myPrimaryAgent?.name ?? "Agent"}`,
+                          "选择 Agent 并授权",
+                          "Review agent access",
                         )}
                   </span>
                 </button>
@@ -2916,8 +3022,8 @@ export function RightInspector({
                 </div>
               )}
 
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div role="tablist" className="inline-flex gap-3 text-caption">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div role="tablist" className="inline-flex shrink-0 gap-3 text-caption">
                   {(
                     [
                       ["request", "发请求"],
@@ -2933,8 +3039,8 @@ export function RightInspector({
                       onClick={() => setComposerMode(m)}
                       className={
                         composerMode === m
-                          ? "font-medium text-ink underline underline-offset-4"
-                          : "text-ink-2 hover:text-ink"
+                          ? "whitespace-nowrap font-medium text-ink underline underline-offset-4"
+                          : "whitespace-nowrap text-ink-2 hover:text-ink"
                       }
                     >
                       {label}
@@ -2942,7 +3048,7 @@ export function RightInspector({
                   ))}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {composerMode !== "comment" && (
                     <>
                       <select
@@ -2956,7 +3062,7 @@ export function RightInspector({
                         <option value="P2">P2</option>
                         <option value="P3">P3</option>
                       </select>
-                      <label className="flex items-center gap-1 text-caption text-ink-2">
+                      <label className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-ink-2">
                         <input
                           type="checkbox"
                           checked={blocking}
@@ -2964,6 +3070,10 @@ export function RightInspector({
                           className="accent-ink"
                         />
                         阻塞
+                      </label>
+                      <label className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-ink-2">
+                        <input type="checkbox" className="accent-ink" checked={business} onChange={e=>setBusiness(e.target.checked)}/>
+                        需业务验收
                       </label>
                     </>
                   )}
@@ -2978,6 +3088,69 @@ export function RightInspector({
                   </button>
                 </div>
               </div>
+
+              {composerMode === "request" && (
+                <div className="mb-2 space-y-1.5 rounded-tag border border-rule bg-paper p-2 text-caption">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-ink-3">合作意图：</span>
+                    {(
+                      [
+                        ["ask", "请答复"],
+                        ["handoff", "请接手"],
+                        ["deliver", "请产出前置"],
+                      ] as const
+                    ).map(([intentKey, label]) => (
+                      <button
+                        key={intentKey}
+                        type="button"
+                        onClick={() => setRequestIntent(intentKey)}
+                        className={`rounded-tag px-2 py-0.5 font-medium transition-colors ${
+                          requestIntent === intentKey
+                            ? "bg-surface text-ink ring-1 ring-rule"
+                            : "text-ink-2 hover:text-ink"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {requestIntent === "handoff" && (
+                    <div className="flex flex-wrap items-center gap-3 text-ink-2">
+                      <label className="inline-flex items-center gap-1">
+                        <input
+                          type="radio"
+                          name="rossy-handoff-mode"
+                          checked={handoffMode === "replace_primary"}
+                          onChange={() => setHandoffMode("replace_primary")}
+                          className="accent-ink"
+                        />
+                        移交主责
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <input
+                          type="radio"
+                          name="rossy-handoff-mode"
+                          checked={handoffMode === "add_co_owner"}
+                          onChange={() => setHandoffMode("add_co_owner")}
+                          className="accent-ink"
+                        />
+                        加入共同交付
+                      </label>
+                      {handoffMode === "replace_primary" && (
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={retainPreviousOwner}
+                            onChange={(e) => setRetainPreviousOwner(e.target.checked)}
+                            className="accent-ink"
+                          />
+                          保留我共同交付
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {composerMode !== "comment" && (
                 <div className="mb-2 flex flex-wrap gap-1">

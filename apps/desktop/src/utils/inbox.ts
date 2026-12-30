@@ -151,6 +151,7 @@ export function selectInboxSummary(
   );
 
   const pendingAcceptanceBriefs = (snapshot.acceptanceBriefs ?? []).filter((b) => {
+    if (b.superseded) return false;
     if (b.status === "draft_dev_review") {
       return b.authorMemberId === currentMemberId || ownedNodeIds.has(b.sourceNodeId);
     }

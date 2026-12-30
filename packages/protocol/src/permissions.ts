@@ -136,6 +136,10 @@ export function requiredScopeForRestRoute(
     path === "/api/v1/auth/change-password" ||
     path === "/api/v1/auth/profile" ||
     path.startsWith("/api/v1/auth/sessions") ||
+    /^\/api\/v1\/agent-sessions\/[^/]+\/continuation$/.test(path) ||
+    (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/(delivery-rules|delivery-reference|impact-preview)$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/projects\/[^/]+\/impact-reviews\/[^/]+$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/acceptance-briefs\/[^/]+\/retest$/.test(path)) ||
     (m === "DELETE" && /^\/api\/v1\/agent-sessions\/[^/]+$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/coordinator\/tickets\/[^/]+\/converge$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/coordinator\/tickets\/[^/]+\/(claim-local-eval|release-local-eval)$/.test(path)) ||
@@ -152,6 +156,7 @@ export function requiredScopeForRestRoute(
     (m === "POST" && /^\/api\/v1\/agent-dispatches\/[^/]+\/(approve|dismiss)$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/nodes\/[^/]+\/artifacts\/[^/]+\/dispatch-agent$/.test(path)) ||
     (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/dispatch-agent$/.test(path)) ||
+    (m === "POST" && /^\/api\/v1\/requests\/[^/]+\/handoff-response$/.test(path)) ||
     /^\/api\/v1\/projects\/[^/]+\/chat-bots(\/[^/]+(\/test)?)?$/.test(path) ||
     /^\/api\/v1\/projects\/[^/]+\/im-integrations(\/[^/]+(\/test)?)?$/.test(path) ||
     /^\/api\/v1\/workspace\/im-bindings(\/[^/]+)?$/.test(path) ||
@@ -355,4 +360,61 @@ export function canArchivePeerGroup(
   if (!sameWorkspaceIfKnown(project, actor)) return false;
   if (isProjectAdmin(project, actor)) return true;
   return group.createdByMemberId === actor.id;
+}
+
+export interface NodeAccountability {
+  /** Explicit primary owner (or the sole owner when ownerMemberIds has length 1); never guessed for multi-owner nodes. */
+  primaryOwnerId?: string;
+  /** Formal delivery owners with primary owner ordered first. */
+  deliveryOwnerIds: string[];
+  /** True when a node has multiple owners but no explicit primaryOwnerMemberId has been chosen yet. */
+  needsPrimaryClarification: boolean;
+}
+
+export function resolveNodeAccountability(
+  node: Pick<WorkNode, "primaryOwnerMemberId" | "ownerMemberIds">,
+): NodeAccountability {
+  const owners = Array.from(new Set(node.ownerMemberIds.filter(Boolean)));
+  const explicitPrimary =
+    node.primaryOwnerMemberId && owners.includes(node.primaryOwnerMemberId)
+      ? node.primaryOwnerMemberId
+      : undefined;
+  const primaryOwnerId = explicitPrimary ?? (owners.length === 1 ? owners[0] : undefined);
+  const deliveryOwnerIds = primaryOwnerId
+    ? [primaryOwnerId, ...owners.filter((id) => id !== primaryOwnerId)]
+    : owners;
+  return {
+    ...(primaryOwnerId ? { primaryOwnerId } : {}),
+    deliveryOwnerIds,
+    needsPrimaryClarification: owners.length > 1 && !explicitPrimary,
+  };
+}
+
+export function computeOwnerFingerprint(
+  node: Pick<WorkNode, "primaryOwnerMemberId" | "ownerMemberIds">,
+): string {
+  const owners = Array.from(new Set(node.ownerMemberIds.filter(Boolean))).sort();
+  return `${node.primaryOwnerMemberId ?? ""}::${owners.join(",")}`;
+}
+
+export function normalizeNodeOwnership(input: {
+  ownerMemberIds: string[];
+  primaryOwnerMemberId?: string | null;
+}): { ownerMemberIds: string[]; primaryOwnerMemberId?: string } {
+  const owners = Array.from(new Set(input.ownerMemberIds.filter(Boolean)));
+  const explicit =
+    typeof input.primaryOwnerMemberId === "string" && input.primaryOwnerMemberId.trim()
+      ? input.primaryOwnerMemberId.trim()
+      : undefined;
+  if (explicit) {
+    const merged = owners.includes(explicit) ? owners : [explicit, ...owners];
+    return { ownerMemberIds: merged, primaryOwnerMemberId: explicit };
+  }
+  if (input.primaryOwnerMemberId === null) {
+    return { ownerMemberIds: owners };
+  }
+  if (owners.length === 1) {
+    return { ownerMemberIds: owners, primaryOwnerMemberId: owners[0]! };
+  }
+  return { ownerMemberIds: owners };
 }

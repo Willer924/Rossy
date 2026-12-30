@@ -163,25 +163,27 @@ export function ElicitationCard({
               return (
                 <div
                   key={c.memberId}
-                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-caption"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-caption"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span className="font-mono text-ink-3 tabular-nums">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="shrink-0 font-mono text-ink-3 tabular-nums">
                       {String(idx + 1).padStart(2, "0")}
                     </span>
-                    <DyadBadge
-                      memberId={c.memberId}
-                      memberName={memberName(c.memberId)}
-                      agent={boundAgent}
-                      isMe={c.memberId === currentMemberId}
-                      size="xs"
-                      showLabel
-                    />
+                    <span className="min-w-0 max-w-full overflow-hidden">
+                      <DyadBadge
+                        memberId={c.memberId}
+                        memberName={memberName(c.memberId)}
+                        agent={boundAgent}
+                        isMe={c.memberId === currentMemberId}
+                        size="xs"
+                        showLabel
+                      />
+                    </span>
                     <span className="min-w-0 flex-1 truncate text-ink-2">
                       {c.suggestedScope || c.reason}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <div className="h-1 w-12 overflow-hidden rounded-full bg-sunken">
                       <div
                         className="h-full rounded-full bg-ink"
@@ -201,9 +203,11 @@ export function ElicitationCard({
         {elicitation.offlineHints.length > 0 && (
           <div className="mt-3 space-y-1 border-t border-rule pt-2.5 text-caption text-ink-3">
             {elicitation.offlineHints.map((h) => (
-              <div key={h.memberId} className="flex items-center gap-1.5">
-                <span className="font-medium text-ink-2">{memberName(h.memberId)}</span>
-                <span>{h.reason}</span>
+              <div key={h.memberId} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="shrink-0 whitespace-nowrap font-medium text-ink-2">
+                  {memberName(h.memberId)}
+                </span>
+                <span className="min-w-0">{h.reason}</span>
               </div>
             ))}
           </div>

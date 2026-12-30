@@ -3,6 +3,7 @@ import type {
   Project,
   ProjectSnapshot,
 } from "../types";
+import type { NavWorkflowViewMode } from "./navHistory.ts";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "../components/settings/types.ts";
 
 export type CommandPaletteCategory = "pending" | "command" | "node" | "project" | "settings";
@@ -11,7 +12,7 @@ export type CommandPaletteAction =
   | { type: "approve_dispatch"; dispatchId: string; title: string }
   | { type: "select_node"; nodeId: string; switchToMap?: boolean }
   | { type: "switch_tab"; tab: "workflow" | "inbox" | "worktrees" }
-  | { type: "switch_workflow_mode"; mode: "map" | "list" }
+  | { type: "switch_workflow_mode"; mode: NavWorkflowViewMode }
   | { type: "new_node" }
   | { type: "filter_mine" }
   | { type: "filter_blocked" }
@@ -49,7 +50,7 @@ export function buildCommandPaletteItems(input: {
   projects: Project[];
   activeProjectId: string;
   currentMemberId: string;
-  workflowViewMode: "map" | "list";
+  workflowViewMode: NavWorkflowViewMode;
   hasActiveFilter: boolean;
 }): CommandPaletteItem[] {
   const {
@@ -75,7 +76,7 @@ export function buildCommandPaletteItems(input: {
       items.push({
         id: `pending:dispatch:${d.id}`,
         category: "pending",
-        title: `同意并推给 Agent: ${d.title}`,
+        title: `选择 Agent 并授权 · ${d.title}`,
         subtitle: `来自 ${memberName(d.senderMemberId)}，授权后本地 Agent 自动零复制读取`,
         badge: "交接待同意",
         tone: "wait",
@@ -138,11 +139,11 @@ export function buildCommandPaletteItems(input: {
     }
 
     const pendingBriefs = (snapshot.acceptanceBriefs ?? []).filter(
-      (b) =>
+      (b) => !b.superseded && (
         (b.status === "draft_dev_review" &&
           (b.authorMemberId === currentMemberId ||
             nodeById.get(b.sourceNodeId)?.ownerMemberIds.includes(currentMemberId))) ||
-        (b.status === "awaiting_acceptance" && b.reviewerMemberIds.includes(currentMemberId)),
+        (b.status === "awaiting_acceptance" && b.reviewerMemberIds.includes(currentMemberId))),
     );
     for (const b of pendingBriefs.slice(0, 5)) {
       const node = nodeById.get(b.sourceNodeId);
@@ -162,7 +163,7 @@ export function buildCommandPaletteItems(input: {
     }
   }
 
-  // 2. Quick commands & dual-view navigation
+  // 2. Quick commands & workflow navigation
   items.push(
     {
       id: "cmd:toggle_view",
@@ -178,6 +179,15 @@ export function buildCommandPaletteItems(input: {
         type: "switch_workflow_mode",
         mode: workflowViewMode === "map" ? "list" : "map",
       },
+    },
+    {
+      id: "cmd:overview",
+      category: "command",
+      title: "打开项目总览",
+      subtitle: "在项目流程图中查看成果交接、版本追踪、成果验收和方案评审",
+      badge: "总览",
+      keywords: "总览 概览 流程图 overview handoff review acceptance",
+      action: { type: "switch_workflow_mode", mode: "overview" },
     },
     {
       id: "cmd:new_node",

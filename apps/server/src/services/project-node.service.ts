@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_AGENT_SCOPES, canArchivePeerGroup, canEditPeerGroup, canViewNode, canViewProject, getAllParentIds, inferPriorityFromText, isProjectAdmin, validateSubNodeCreation, wouldCreateDependencyCycle, wouldCreateParentCycle, type AgentExecutionMode, type AgentExecutionRun, type AgentExecutionStatus, type AgentKind, type AgentScope, type AutonomyLevel, type GroupColor, type InferredNodeStatus, type McpAuditStatus, type Member, type NodeGroupVisibility, type PriorityLevel, type Project, type ProjectGroup, type ProjectTrack, type SimilarItemMatch, type ThreadItem } from "../../../../packages/protocol/src/index.ts";
+import { DEFAULT_AGENT_SCOPES, canArchivePeerGroup, canEditPeerGroup, canViewNode, canViewProject, getAllParentIds, inferPriorityFromText, isProjectAdmin, normalizeNodeOwnership, resolveNodeAccountability, validateSubNodeCreation, wouldCreateDependencyCycle, wouldCreateParentCycle, type AgentExecutionMode, type AgentExecutionRun, type AgentExecutionStatus, type AgentKind, type AgentScope, type AutonomyLevel, type GroupColor, type HandoffTransferMode, type InferredNodeStatus, type McpAuditStatus, type Member, type NodeGroupVisibility, type PriorityLevel, type Project, type ProjectGroup, type ProjectTrack, type RequestIntent, type SimilarItemMatch, type ThreadItem } from "../../../../packages/protocol/src/index.ts";
 import { hashAgentToken } from "../auth.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredAgentIdentity, StoredWorkNode } from "../store.ts";
@@ -119,6 +119,7 @@ export class ProjectNodeService {
     authorAgentId?: string;
     forceCreate?: boolean;
     dependsOn?: string[];
+    primaryOwnerMemberId?: string;
     ownerMemberIds?: string[];
     groupIds?: string[];
     groupVisibility?: NodeGroupVisibility;
@@ -132,7 +133,10 @@ export class ProjectNodeService {
     if (this.host.maxNodesPerProject > 0 && this.store.countActiveNodesForProject(input.projectId) >= this.host.maxNodesPerProject) {
       throw this.host.access.httpError(`当前项目节点数已达上限（${this.host.maxNodesPerProject} 个）`, 429);
     }
-    this.host.access.assertMembersInWorkspace(wsId, input.ownerMemberIds ?? []);
+    this.host.access.assertMembersInWorkspace(wsId, [
+      ...(input.ownerMemberIds ?? []),
+      ...(input.primaryOwnerMemberId ? [input.primaryOwnerMemberId] : []),
+    ]);
     this.assertRefsInProject(input.projectId, {
       nodeIds: [
         ...(input.parentId ? [input.parentId] : []),
@@ -203,6 +207,13 @@ export class ProjectNodeService {
       new Set((input.linkedParentIds ?? []).filter((id) => id && id !== input.parentId)),
     );
 
+    const ownership = normalizeNodeOwnership({
+      ownerMemberIds: input.ownerMemberIds ?? [],
+      ...(input.primaryOwnerMemberId !== undefined
+        ? { primaryOwnerMemberId: input.primaryOwnerMemberId }
+        : {}),
+    });
+
     const node: StoredWorkNode = {
       id: `node_${randomUUID().slice(0, 8)}`,
       projectId: input.projectId,
@@ -217,7 +228,10 @@ export class ProjectNodeService {
       groundedInEventIds: input.groundedInEventIds ?? [],
       dependsOn: cleanDependsOn,
       relatedTo: [],
-      ownerMemberIds: input.ownerMemberIds ?? [],
+      ...(ownership.primaryOwnerMemberId
+        ? { primaryOwnerMemberId: ownership.primaryOwnerMemberId }
+        : {}),
+      ownerMemberIds: ownership.ownerMemberIds,
       pendingOwnerMemberIds: [],
       groupIds: Array.from(new Set(input.groupIds ?? [])),
       groupVisibility: input.groupVisibility ?? "project",
@@ -230,6 +244,7 @@ export class ProjectNodeService {
       updatedAt: now,
     };
     this.store.upsertNode(node);
+    const primaryActor = resolveNodeAccountability(node).primaryOwnerId ?? "system";
     for (const depId of cleanDependsOn) {
       this.store.insertEdgeOrigin({
         projectId: node.projectId,
@@ -237,7 +252,7 @@ export class ProjectNodeService {
         depNodeId: depId,
         kind: "blocks",
         originType: "manual",
-        createdByMemberId: input.ownerMemberIds?.[0] ?? "system",
+        createdByMemberId: primaryActor,
         createdAt: now,
       });
     }
@@ -261,7 +276,11 @@ export class ProjectNodeService {
       authorAgentId?: string;
       body: string;
       targetMemberIds?: string[];
+      intent?: RequestIntent;
+      handoffMode?: HandoffTransferMode;
+      retainPreviousOwner?: boolean;
       blocking?: boolean;
+      requiresBusinessAcceptance?: boolean;
       acceptanceCriteria?: string[];
     },
   ): { node: StoredWorkNode; initialRequest?: ThreadItem } {
@@ -276,7 +295,13 @@ export class ProjectNodeService {
         ...(initialRequest.authorAgentId ? { authorAgentId: initialRequest.authorAgentId } : {}),
         body: initialRequest.body.trim(),
         targetMemberIds: initialRequest.targetMemberIds ?? [],
+        ...(initialRequest.intent ? { intent: initialRequest.intent } : {}),
+        ...(initialRequest.handoffMode ? { handoffMode: initialRequest.handoffMode } : {}),
+        ...(initialRequest.retainPreviousOwner !== undefined
+          ? { retainPreviousOwner: initialRequest.retainPreviousOwner }
+          : {}),
         blocking: Boolean(initialRequest.blocking),
+        ...(initialRequest.requiresBusinessAcceptance ? { requiresBusinessAcceptance: true } : {}),
         ...(initialRequest.acceptanceCriteria
           ? { acceptanceCriteria: initialRequest.acceptanceCriteria }
           : {}),
@@ -293,6 +318,7 @@ export class ProjectNodeService {
       description?: string;
       priority?: PriorityLevel;
       track?: ProjectTrack;
+      primaryOwnerMemberId?: string | null;
       ownerMemberIds?: string[];
       groupIds?: string[];
       groupVisibility?: NodeGroupVisibility;
@@ -303,6 +329,13 @@ export class ProjectNodeService {
   ): StoredWorkNode {
     const node = this.store.getNode(nodeId);
     if (!node) throw new Error(`Node not found: ${nodeId}`);
+    const project = this.store.getProject(node.projectId);
+    if (patch.ownerMemberIds !== undefined || (patch.primaryOwnerMemberId && patch.primaryOwnerMemberId !== null)) {
+      this.host.access.assertMembersInWorkspace(project?.workspaceId ?? "ws_default", [
+        ...(patch.ownerMemberIds ?? []),
+        ...(patch.primaryOwnerMemberId ? [patch.primaryOwnerMemberId] : []),
+      ]);
+    }
     this.assertRefsInProject(node.projectId, {
       nodeIds: patch.dependsOn ?? [],
       groupIds: patch.groupIds ?? [],
@@ -319,14 +352,31 @@ export class ProjectNodeService {
       }
     }
     const now = new Date().toISOString();
+    const rawNextOwners =
+      patch.ownerMemberIds !== undefined
+        ? Array.from(new Set(patch.ownerMemberIds))
+        : node.ownerMemberIds;
+    const desiredPrimary =
+      patch.primaryOwnerMemberId !== undefined
+        ? patch.primaryOwnerMemberId
+        : node.primaryOwnerMemberId && rawNextOwners.includes(node.primaryOwnerMemberId)
+          ? node.primaryOwnerMemberId
+          : rawNextOwners.length === 1
+            ? rawNextOwners[0]!
+            : null;
+    const ownership = normalizeNodeOwnership({
+      ownerMemberIds: rawNextOwners,
+      primaryOwnerMemberId: desiredPrimary,
+    });
     const updated: StoredWorkNode = {
       ...node,
       ...(patch.title !== undefined ? { title: patch.title.trim() || node.title } : {}),
       ...(patch.description !== undefined ? { description: patch.description.trim() } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.track !== undefined ? { track: patch.track } : {}),
-      ...(patch.ownerMemberIds !== undefined
-        ? { ownerMemberIds: Array.from(new Set(patch.ownerMemberIds)) }
+      ownerMemberIds: ownership.ownerMemberIds,
+      ...(ownership.primaryOwnerMemberId
+        ? { primaryOwnerMemberId: ownership.primaryOwnerMemberId }
         : {}),
       ...(patch.groupIds !== undefined
         ? { groupIds: Array.from(new Set(patch.groupIds)) }
@@ -340,34 +390,41 @@ export class ProjectNodeService {
         : {}),
       updatedAt: now,
     };
+    if (!ownership.primaryOwnerMemberId) {
+      delete updated.primaryOwnerMemberId;
+    }
     if (patch.autonomyOverride === null) {
       delete updated.autonomyOverride;
     } else if (patch.autonomyOverride !== undefined) {
       updated.autonomyOverride = patch.autonomyOverride;
     }
-    this.store.upsertNode(updated);
-    if (validatedDependsOn !== undefined) {
-      const prevSet = new Set(node.dependsOn);
-      const nextSet = new Set(validatedDependsOn);
-      for (const depId of validatedDependsOn) {
-        if (!prevSet.has(depId)) {
-          this.store.insertEdgeOrigin({
-            projectId: node.projectId,
-            nodeId,
-            depNodeId: depId,
-            kind: "blocks",
-            originType: "manual",
-            createdByMemberId: updated.ownerMemberIds[0] ?? "system",
-            createdAt: now,
-          });
+    this.store.transaction(() => {
+      this.store.upsertNode(updated);
+      if (validatedDependsOn !== undefined) {
+        const prevSet = new Set(node.dependsOn);
+        const nextSet = new Set(validatedDependsOn);
+        const edgeActor = resolveNodeAccountability(updated).primaryOwnerId ?? "system";
+        for (const depId of validatedDependsOn) {
+          if (!prevSet.has(depId)) {
+            this.store.insertEdgeOrigin({
+              projectId: node.projectId,
+              nodeId,
+              depNodeId: depId,
+              kind: "blocks",
+              originType: "manual",
+              createdByMemberId: edgeActor,
+              createdAt: now,
+            });
+          }
+        }
+        for (const oldDepId of node.dependsOn) {
+          if (!nextSet.has(oldDepId)) {
+            this.store.deleteEdgeOrigins({ nodeId, depNodeId: oldDepId, kind: "blocks" });
+            this.store.detachDeliveryEdge(node.projectId, nodeId, oldDepId, now);
+          }
         }
       }
-      for (const oldDepId of node.dependsOn) {
-        if (!nextSet.has(oldDepId)) {
-          this.store.deleteEdgeOrigins({ nodeId, depNodeId: oldDepId, kind: "blocks" });
-        }
-      }
-    }
+    });
     this.realtime.broadcast({
       event: "snapshot.changed",
       projectId: node.projectId,
@@ -595,12 +652,15 @@ export class ProjectNodeService {
         ownerMemberIds: [],
         updatedAt: now,
       };
+      delete updated.primaryOwnerMemberId;
       this.store.upsertNode(updated);
       const reqItem = this.host.collab.createRequest({
         nodeId: node.id,
         authorMemberId: input.actorMemberId,
         body: `待分配：请各 Agent 判断 ${node.title} 应由谁负责（${node.description || node.title}）`,
         targetMemberIds: [],
+        intent: "handoff",
+        handoffMode: "replace_primary",
         priority: node.priority,
         blocking: false,
         acceptanceCriteria: [],
@@ -623,12 +683,37 @@ export class ProjectNodeService {
     const claimedFromPending = prevPending.filter((id) => finalOwners.includes(id));
     const nextPending = prevPending.filter((id) => !finalOwners.includes(id));
 
+    const nextPrimaryCandidate =
+      input.mode === "takeover"
+        ? input.actorMemberId
+        : input.mode === "claim"
+          ? node.primaryOwnerMemberId && finalOwners.includes(node.primaryOwnerMemberId)
+            ? node.primaryOwnerMemberId
+            : node.ownerMemberIds.length === 0
+              ? input.actorMemberId
+              : null
+          : node.primaryOwnerMemberId && finalOwners.includes(node.primaryOwnerMemberId)
+            ? node.primaryOwnerMemberId
+            : finalOwners.length === 1
+              ? finalOwners[0]!
+              : null;
+    const ownership = normalizeNodeOwnership({
+      ownerMemberIds: finalOwners,
+      primaryOwnerMemberId: nextPrimaryCandidate,
+    });
+
     const updated: StoredWorkNode = {
       ...node,
-      ownerMemberIds: finalOwners,
+      ownerMemberIds: ownership.ownerMemberIds,
+      ...(ownership.primaryOwnerMemberId
+        ? { primaryOwnerMemberId: ownership.primaryOwnerMemberId }
+        : {}),
       pendingOwnerMemberIds: nextPending,
       updatedAt: now,
     };
+    if (!ownership.primaryOwnerMemberId) {
+      delete updated.primaryOwnerMemberId;
+    }
     this.store.upsertNode(updated);
 
     for (const claimedId of claimedFromPending) {
@@ -996,6 +1081,12 @@ export class ProjectNodeService {
       throw this.host.access.httpError("关联节点不存在", 404);
     }
     const now = new Date().toISOString();
+    if (reqItem.request.intent === "handoff" && reqItem.request.status !== "resolved") {
+      throw this.host.access.httpError("该请求是接手邀请，请使用“接受接手 / 拒绝 / 撤回”操作处理", 409);
+    }
+    if (reqItem.request.requiresBusinessAcceptance && reqItem.request.status !== "resolved") {
+      throw this.host.access.httpError("该请求需要业务验收，请先在关联节点完成验收", 409);
+    }
     const trimmedReply = input.replyBody?.trim() ?? "";
 
     const replyItem = this.store.transaction(() => {
@@ -1081,6 +1172,14 @@ export class ProjectNodeService {
   ): StoredWorkNode {
     const node = this.store.getNode(nodeId);
     if (!node) throw new Error(`Node not found: ${nodeId}`);
+    if (status === "completed") {
+      const origin = node.originRequestId ? this.store.findRequestThreadItem(node.originRequestId) : undefined;
+      const requests = this.store.listThreadItemsForNode(nodeId);
+      if (origin) requests.push(origin);
+      if (requests.some(item => item.request?.requiresBusinessAcceptance && item.request.status !== "resolved")) {
+        throw this.host.access.httpError("此节点仍有待验收的业务请求，请先完成逐项验收", 409);
+      }
+    }
     const now = new Date().toISOString();
     const updated: StoredWorkNode = {
       ...node,
@@ -1183,6 +1282,7 @@ export class ProjectNodeService {
       tokenHash: freshToken ? hashAgentToken(freshToken) : (existing?.tokenHash ?? ""),
       ...(freshToken ? { token: freshToken } : {}),
       ...(existing?.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
+      ...(existing?.pluginVersion ? { pluginVersion: existing.pluginVersion } : {}),
     };
     this.store.upsertAgent(agent);
     this.realtime.broadcast({
@@ -1239,8 +1339,9 @@ export class ProjectNodeService {
       token: freshToken,
       tokenHash: hashAgentToken(freshToken),
       tokenIssuedAt: now,
-      presence: "online",
+      presence: existing.lastHeartbeatAt ? "online" : "offline",
       ...(existing.lastHeartbeatAt ? { lastHeartbeatAt: existing.lastHeartbeatAt } : {}),
+      ...(existing.pluginVersion ? { pluginVersion: existing.pluginVersion } : {}),
     };
     delete updated.revokedAt;
     this.store.upsertAgent(updated);
@@ -1284,17 +1385,19 @@ export class ProjectNodeService {
    * Throttles redundant SQLite writes within 15s and emits a single SSE update
    * when an agent transitions from unconfigured/standby into active.
    */
-  recordAgentHeartbeat(agent: StoredAgentIdentity): void {
+  recordAgentHeartbeat(agent: StoredAgentIdentity, pluginVersion?: string): void {
     if (agent.revokedAt) return;
     const nowMs = Date.now();
     const lastMemo = this.agentHeartbeatTouchMs.get(agent.id) ?? 0;
     const prevMs = agent.lastHeartbeatAt ? Date.parse(agent.lastHeartbeatAt) : NaN;
     const wasInactive = !Number.isFinite(prevMs) || nowMs - prevMs >= 15 * 60_000;
-    if (!wasInactive && nowMs - lastMemo < 15_000) return;
+    const cleanVer = pluginVersion?.trim() ? pluginVersion.trim().slice(0, 32) : undefined;
+    const versionChanged = Boolean(cleanVer && cleanVer !== agent.pluginVersion);
+    if (!wasInactive && !versionChanged && nowMs - lastMemo < 15_000) return;
 
     this.agentHeartbeatTouchMs.set(agent.id, nowMs);
-    this.store.touchAgentHeartbeat(agent.id, new Date(nowMs).toISOString());
-    if (wasInactive) {
+    this.store.touchAgentHeartbeat(agent.id, new Date(nowMs).toISOString(), cleanVer);
+    if (wasInactive || versionChanged) {
       this.realtime.broadcast({
         event: "snapshot.changed",
         workspaceId: this.host.access.resolveWorkspaceIdForMember(agent.ownerMemberId),

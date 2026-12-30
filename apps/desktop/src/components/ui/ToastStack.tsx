@@ -8,13 +8,13 @@ export interface ToastNotice {
 }
 
 /**
- * Bottom-right toast stack (max 3 notices) that never obscures composers and
- * supports one-click undo for reversible actions.
+ * Bottom-center toast stack (max 3 notices) positioned cleanly clear of the
+ * top onboarding bar, modal steppers, bottom-left canvas mission cards, and
+ * bottom-right inspector Consent Airlock buttons.
  */
 export function ToastStack({
   items,
   onDismiss,
-  liftForFooter = false,
 }: {
   items: ToastNotice[];
   onDismiss: (id: string) => void;
@@ -24,9 +24,7 @@ export function ToastStack({
   return (
     <div
       aria-live="polite"
-      className={`pointer-events-none fixed right-4 z-[60] flex max-w-md flex-col items-end gap-2 ${
-        liftForFooter ? "bottom-16" : "bottom-4"
-      }`}
+      className="pointer-events-none fixed bottom-4 left-1/2 z-[60] flex w-max max-w-[92vw] -translate-x-1/2 flex-col items-center gap-2 sm:max-w-md"
     >
       {items.slice(-3).map((item) => (
         <div

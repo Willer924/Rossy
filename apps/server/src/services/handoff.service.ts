@@ -1,5 +1,7 @@
+import { normalizeArtifactLogicalKey, type Publication } from "./delivery.service.ts";
+import { canReceiveGrant, type DispatchGrant } from "../../../../packages/protocol/src/delivery.ts";
 import { randomUUID } from "node:crypto";
-import { canViewNode, canViewProject, evaluateAgentAccess, type AgentDispatchItem, type ArtifactProvider, type ArtifactRef, type ArtifactRole, type Member, type SimulateHandoffResult, type ThreadItem } from "../../../../packages/protocol/src/index.ts";
+import { CURRENT_ROSSY_PLUGIN_VERSION, agentHasScope, canViewNode, canViewProject, evaluateAgentAccess, isRossyPluginOutdated, resolveNodeAccountability, type AgentDispatchItem, type ArtifactProvider, type ArtifactRef, type ArtifactRole, type Member, type SimulateHandoffResult, type ThreadItem } from "../../../../packages/protocol/src/index.ts";
 import { normalizeLocale, type RossyLocale } from "../email.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredWorkNode } from "../store.ts";
@@ -56,11 +58,7 @@ export class HandoffService {
    * whitelist) to a node. File bytes live on disk outside SQLite; access is guarded per-node.
    */
   private normalizeArtifactLogicalKey(raw?: string, fallback?: string): string {
-    const base = (raw?.trim() || fallback?.trim() || "deliverable")
-      .toLowerCase()
-      .replace(/\s+/g, "-")
-      .slice(0, 80);
-    return base || "deliverable";
+    return normalizeArtifactLogicalKey(raw, fallback);
   }
 
 
@@ -142,7 +140,7 @@ export class HandoffService {
       const byKey = new Map<string, ArtifactRef[]>();
       for (const art of upstream.artifactRefs) {
         if (art.role === "working_draft" || art.status === "draft") continue;
-        const key = art.logicalKey ?? art.title;
+        const key = this.normalizeArtifactLogicalKey(art.logicalKey, art.title);
         const list = byKey.get(key) ?? [];
         list.push(art);
         byKey.set(key, list);
@@ -188,6 +186,7 @@ export class HandoffService {
     externalDocToken?: string;
     externalRevision?: string;
     lastSyncedAt?: string;
+    publication?: Publication;
   }): { node: StoredWorkNode; artifact: ArtifactRef } {
     const node = this.store.getNode(input.nodeId);
     if (!node) throw this.host.access.httpError(`Node not found: ${input.nodeId}`, 404);
@@ -207,7 +206,26 @@ export class HandoffService {
     const projectForWs = this.store.getProject(node.projectId);
     const wsId = projectForWs?.workspaceId ?? "ws_default";
     const wsMemberIds = new Set(this.store.listMembersForWorkspace(wsId).map((m) => m.id));
-    const validTargets = Array.isArray(input.handoffToMemberIds)
+    const plan = input.publication;
+    const base = plan ? node.artifactRefs.find(a => a.id === plan.baseId) : undefined;
+    const baseKey = base ? this.normalizeArtifactLogicalKey(base.logicalKey, base.title) : undefined;
+    if (plan && (!base || base.status === "superseded" || plan.actor !== input.uploadedByMemberId ||
+        input.uploadedByAgentId || role === "working_draft" ||
+        (input.logicalKey !== undefined && input.logicalKey.trim() !== "" &&
+          this.normalizeArtifactLogicalKey(input.logicalKey) !== baseKey))) {
+      throw this.host.access.httpError("发布对象与预览不一致，请重新预览", 409);
+    }
+    if (plan && base && !plan.changedRuleIds.length) {
+      // An explicit formatting-only change may alter Markdown presentation, never digits, links or text.
+      const plain = (value: string) => value.normalize("NFC").replace(/^#{1,6}[ \t]+/gm, "")
+        .replace(/\*\*|__|[\s]/g, "");
+      const previous = this.store.getArtifactBlob(base.id)?.buffer.toString("utf8") ?? base.previewText;
+      if (input.mode === "link" ? input.uri?.trim() !== base.uri :
+          (input.mode !== "text" && input.mode !== "markdown") || !previous || plain(previous) !== plain(input.content ?? "")) {
+        throw this.host.access.httpError("内容或链接有变化，不能仅按排版发布。请标明受影响的规则",409);
+      }
+    }
+    const validTargets = plan ? [] : Array.isArray(input.handoffToMemberIds)
       ? Array.from(new Set(input.handoffToMemberIds.filter((id) => wsMemberIds.has(id))))
       : [];
 
@@ -215,6 +233,7 @@ export class HandoffService {
       existingRefs: ArtifactRef[],
       logicalKey: string,
     ): { nextRefs: ArtifactRef[]; nextVersion: number } => {
+      if (plan && logicalKey !== baseKey) throw this.host.access.httpError("来源版本已变更", 409);
       let maxVersion = 0;
       const nextRefs = existingRefs.map((a) => {
         const existingKey = this.normalizeArtifactLogicalKey(a.logicalKey, a.title);
@@ -243,7 +262,16 @@ export class HandoffService {
       }
       const provider = this.detectArtifactProvider(rawUri);
       const title = input.title.trim() || parsedUrl.hostname;
-      const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, title);
+      const linkFallbackKey =
+        plan &&
+        base &&
+        baseKey &&
+        !input.logicalKey?.trim() &&
+        (this.normalizeArtifactLogicalKey(title) === baseKey ||
+          this.normalizeArtifactLogicalKey(title) === this.normalizeArtifactLogicalKey(base.title))
+          ? baseKey
+          : title;
+      const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, linkFallbackKey);
       const { nextRefs, nextVersion } = resolveVersionAndSupersede(node.artifactRefs, logicalKey);
       const artifact: ArtifactRef = {
         id: artifactId,
@@ -255,6 +283,13 @@ export class HandoffService {
         status: "delivered",
         logicalKey,
         version: nextVersion,
+        ...(plan ? { impactScoped: true } : {}),
+        rules:
+          node.artifactRefs.find(
+            (a) =>
+              this.normalizeArtifactLogicalKey(a.logicalKey, a.title) === logicalKey &&
+              a.status !== "superseded",
+          )?.rules ?? [],
         ...(summaryClean ? { summary: summaryClean } : {}),
         ...(contractHighlightsClean.length > 0 ? { contractHighlights: contractHighlightsClean } : {}),
         ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
@@ -267,14 +302,29 @@ export class HandoffService {
         artifactRefs: [...nextRefs, artifact],
         updatedAt: now,
       };
-      this.store.upsertNode(updated);
-      this.enqueueArtifactHandoffDispatches(updated, artifact);
+      let finalNode = updated;
+      let finalArtifact = artifact;
+      let autoScopedUnknown = false;
+      this.store.transaction(() => {
+        this.store.upsertNode(updated);
+        const pubRes = this.host.delivery.published(updated, artifact, plan);
+        if (pubRes.autoScopedUnknown && !plan) {
+          autoScopedUnknown = true;
+          finalArtifact = { ...artifact, impactScoped: true };
+          finalNode = {
+            ...updated,
+            artifactRefs: [...nextRefs, finalArtifact],
+          };
+          this.store.upsertNode(finalNode);
+        }
+      });
+      this.enqueueArtifactHandoffDispatches(finalNode, finalArtifact, plan ?? (autoScopedUnknown ? { rows: [] } : undefined));
       this.realtime.broadcast({
         event: "snapshot.changed",
         projectId: node.projectId,
         data: { reason: "artifact.added", nodeId: node.id, artifactId },
       });
-      return { node: updated, artifact };
+      return { node: finalNode, artifact: finalArtifact };
     }
 
     // Uploaded binary / text / markdown deliverable (strict whitelist; HTML/SVG/JS forbidden against XSS)
@@ -344,7 +394,16 @@ export class HandoffService {
     }
 
     const title = input.title.trim() || safeFileName;
-    const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, safeFileName);
+    const fileFallbackKey =
+      plan &&
+      base &&
+      baseKey &&
+      !input.logicalKey?.trim() &&
+      (this.normalizeArtifactLogicalKey(title) === baseKey ||
+        this.normalizeArtifactLogicalKey(title) === this.normalizeArtifactLogicalKey(base.title))
+        ? baseKey
+        : safeFileName;
+    const logicalKey = this.normalizeArtifactLogicalKey(input.logicalKey, fileFallbackKey);
     const { nextRefs, nextVersion } = resolveVersionAndSupersede(node.artifactRefs, logicalKey);
 
     const effectiveProvider: ArtifactProvider = input.providerOverride ?? "local";
@@ -360,6 +419,13 @@ export class HandoffService {
       status: "delivered",
       logicalKey,
       version: nextVersion,
+      ...(plan ? { impactScoped: true } : {}),
+      rules:
+        node.artifactRefs.find(
+          (a) =>
+            this.normalizeArtifactLogicalKey(a.logicalKey, a.title) === logicalKey &&
+            a.status !== "superseded",
+        )?.rules ?? [],
       ...(derivedSummary ? { summary: derivedSummary } : {}),
       ...(contractHighlightsClean.length > 0 ? { contractHighlights: contractHighlightsClean } : {}),
       ...(validTargets.length > 0 ? { handoffToMemberIds: validTargets } : {}),
@@ -375,6 +441,8 @@ export class HandoffService {
 
     this.host.access.enforceUploadQuota(wsId, buffer.length);
 
+    let finalArtifact = artifact;
+    let autoScopedUnknown = false;
     const updated = this.store.transaction(() => {
       this.store.saveArtifactBlob(
         {
@@ -390,26 +458,54 @@ export class HandoffService {
         ext,
         buffer,
       );
-      const nextNode: StoredWorkNode = {
+      let nextNode: StoredWorkNode = {
         ...node,
         artifactRefs: [...nextRefs, artifact],
         updatedAt: now,
       };
       this.store.upsertNode(nextNode);
+      const pubRes = this.host.delivery.published(nextNode, artifact, plan);
+      if (pubRes.autoScopedUnknown && !plan) {
+        autoScopedUnknown = true;
+        finalArtifact = { ...artifact, impactScoped: true };
+        nextNode = {
+          ...nextNode,
+          artifactRefs: [...nextRefs, finalArtifact],
+        };
+        this.store.upsertNode(nextNode);
+      }
       return nextNode;
     });
 
-    this.enqueueArtifactHandoffDispatches(updated, artifact);
+    this.enqueueArtifactHandoffDispatches(updated, finalArtifact, plan ?? (autoScopedUnknown ? { rows: [] } : undefined));
     this.realtime.broadcast({
       event: "snapshot.changed",
       projectId: node.projectId,
       data: { reason: "artifact.added", nodeId: node.id, artifactId },
     });
-    return { node: updated, artifact };
+    return { node: updated, artifact: finalArtifact };
   }
 
 
-  private enqueueArtifactHandoffDispatches(sourceNode: StoredWorkNode, artifact: ArtifactRef): void {
+  // Scope corrections use the same visibility checks and in-app dispatch path as initial publication.
+  requestReview(source: StoredWorkNode, target: StoredWorkNode, artifact: ArtifactRef) {
+    const project = this.store.getProject(source.projectId)!;
+    const groups = this.store.listGroupsForProject(source.projectId);
+    const memberIds = resolveNodeAccountability(target).deliveryOwnerIds.filter(id => {
+      const viewer = this.store.getMember(id);
+      return viewer && canViewProject(project, viewer) && canViewNode({node:source,project,groups,viewer}) &&
+        canViewNode({node:target,project,groups,viewer});
+    });
+    if (!memberIds.length) throw this.host.access.httpError("下游负责人需要有权查看此次交付", 409);
+    const existing = new Set(this.store.listAgentDispatches({projectId:project.id,artifactId:artifact.id,limit:10000})
+      .map(d => d.recipientMemberId));
+    const receivers = memberIds.filter(id => !existing.has(id));
+    if (receivers.length) this.enqueueArtifactHandoffDispatches(source,artifact,{rows:[{
+      nodeId:target.id,title:target.title,memberIds:receivers,ruleIds:[],reason:"confirmed",decision:"review",
+    }]});
+  }
+
+  private enqueueArtifactHandoffDispatches(sourceNode: StoredWorkNode, artifact: ArtifactRef, plan?: Pick<Publication,"rows">): void {
     if (artifact.role === "working_draft" || artifact.status === "draft") return;
     const senderId = artifact.uploadedByMemberId ?? "";
     const project = this.store.getProject(sourceNode.projectId);
@@ -420,7 +516,8 @@ export class HandoffService {
     // Map recipientMemberId -> preferred targetNodeId
     const recipientTargets = new Map<string, string>();
     for (const dn of downstreamNodes) {
-      const owners = [...dn.ownerMemberIds, ...(dn.pendingOwnerMemberIds ?? [])];
+      const owners = plan ? plan.rows.filter(r => r.nodeId === dn.id && r.decision === "review").flatMap(r => r.memberIds)
+        : [...resolveNodeAccountability(dn).deliveryOwnerIds, ...(dn.pendingOwnerMemberIds ?? [])];
       for (const memberId of owners) {
         if (!memberId || memberId === senderId) continue;
         if (!recipientTargets.has(memberId)) {
@@ -428,7 +525,7 @@ export class HandoffService {
         }
       }
     }
-    for (const explicitMemberId of artifact.handoffToMemberIds ?? []) {
+    for (const explicitMemberId of plan ? [] : artifact.handoffToMemberIds ?? []) {
       if (!explicitMemberId || explicitMemberId === senderId) continue;
       if (!recipientTargets.has(explicitMemberId)) {
         const ownedDownstream = downstreamNodes.find((dn) =>
@@ -445,7 +542,7 @@ export class HandoffService {
 
     for (const [recipientId, targetNodeId] of recipientTargets) {
       const recipientMember = this.store.getMember(recipientId);
-      if (!recipientMember) continue;
+      if (!recipientMember || (project && !canViewProject(project,recipientMember))) continue;
       // Enforce group_only visibility so private group artifacts never leak dispatches to non-members.
       if (project && !canViewNode({ node: sourceNode, project, groups, viewer: recipientMember })) continue;
       const targetNode = allNodes.find((n) => n.id === targetNodeId);
@@ -500,6 +597,7 @@ export class HandoffService {
     this.realtime.broadcast({
       event: "artifact.handoff_delivered",
       projectId: sourceNode.projectId,
+      ...(plan ? { onlyMemberIds: created.map(d => d.recipientMemberId) } : {}),
       data: {
         nodeId: sourceNode.id,
         sourceNodeTitle: sourceNode.title,
@@ -513,6 +611,8 @@ export class HandoffService {
       },
     });
 
+    // Scoped changes are in-app only. Project-wide webhooks and chat would bypass the audience preview.
+    if (plan) return;
     void dispatchAgentWebhooks(
       this.store,
       this.host.access.webhookRecipients(sourceNode.projectId, sourceNode.id),
@@ -551,7 +651,7 @@ export class HandoffService {
           headline: `${artifact.title} (v${artifact.version ?? 1}) → 交接给 ${recipientNames}`,
           summary:
             artifact.summary ||
-            `来自上游节点 ${sourceNode.title}，前往 Rossy 点击「同意并推给 Agent」即可让个人 Agent 零复制直读。`,
+            `来自上游节点 ${sourceNode.title}，前往 Rossy 点击“同意并推给 Agent”即可让个人 Agent 零复制直读。`,
           actorName: senderName,
           nodeTitle: sourceNode.title,
           ...(linkUrl ? { linkUrl } : {}),
@@ -621,18 +721,14 @@ export class HandoffService {
               [memberId]: { version: a.version ?? 1, acknowledgedAt: now },
             }
           : a.acknowledgedBy;
+      const receipt = { version:a.version ?? 1, agentId, agentName, readAt:now };
+      const previous = a.agentReadBy?.[memberId];
+      const history = a.agentReads?.[memberId] ?? (previous ? [previous] : []);
       return {
         ...a,
         ...(nextAck ? { acknowledgedBy: nextAck } : {}),
-        agentReadBy: {
-          ...(a.agentReadBy ?? {}),
-          [memberId]: {
-            version: a.version ?? 1,
-            agentId,
-            agentName,
-            readAt: now,
-          },
-        },
+        agentReadBy: { ...a.agentReadBy, [memberId]: receipt },
+        agentReads: { ...a.agentReads, [memberId]: [...history.filter(r => r.agentId !== agentId), receipt] },
       };
     });
     if (changed) {
@@ -645,6 +741,7 @@ export class HandoffService {
       statuses: ["awaiting_consent", "approved_for_agent"],
     });
     for (const d of matchingDispatches) {
+      if (d.status !== "approved_for_agent" || !this.canDeliver(d, agentId)) continue;
       this.store.upsertAgentDispatch({
         ...d,
         status: "consumed_by_agent",
@@ -678,30 +775,103 @@ export class HandoffService {
   }
 
 
+  private grantFor(auth: AgentAuthContext, projectId: string, input?: unknown): DispatchGrant {
+    if (auth.principalKind === "agent_token" || auth.agentId) {
+      throw this.host.access.httpError("仅本人可以授权个人 Agent", 403);
+    }
+    const project = this.host.access.assertCanAccessProject(auth, projectId);
+    const raw = (input ?? {}) as Partial<DispatchGrant>;
+    const purpose = raw.purpose ?? "collaboration";
+    if (typeof raw !== "object" || Array.isArray(raw) ||
+      !["collaboration", "analysis", "private_draft"].includes(purpose)) {
+      throw this.host.access.httpError("请选择有效的授权用途", 400);
+    }
+    const choices = this.store.listAgentsForWorkspace(project.workspaceId ?? "ws_default")
+      .filter(agent => canReceiveGrant(agent, auth.memberId, project.id, purpose));
+    if (raw.agentId !== undefined) {
+      if (!choices.some(agent => agent.id === raw.agentId)) {
+        throw this.host.access.httpError("所选 Agent 无法在此项目满足授权范围，请更换或人工处理", 403);
+      }
+      return { agentId: raw.agentId, purpose };
+    }
+    if (purpose !== "collaboration" || choices.length > 1) {
+      throw this.host.access.httpError("请在 Rossy 中选择接收此次交接的个人 Agent", 409);
+    }
+    // Older IM clients omit the grant. Never silently select among multiple personal Agents.
+    if (!choices.length) throw this.host.access.httpError("暂无可接收此次交接的个人 Agent，请由本人处理", 409);
+    return { agentId: choices[0]!.id, purpose };
+  }
+
+  private canDeliver(d: AgentDispatchItem, agentId?: string): boolean {
+    if (d.grant?.agentId && d.grant.agentId !== agentId) return false;
+    if (!agentId) return !d.grant?.agentId && (!d.grant || d.grant.purpose === "collaboration");
+    const agent = this.store.getAgent(agentId);
+    return !!agent && canReceiveGrant(agent, d.recipientMemberId, d.projectId, d.grant?.purpose ?? "collaboration");
+  }
+
+  // Content is delivered only through the consent-checked read endpoint or the selected Hook.
+  // Never let an embedded preview bypass that check via a node resource, snapshot, or search.
+  projectNodesForAgent(nodes: EnrichedWorkNode[]): EnrichedWorkNode[] {
+    return nodes.map(node => ({
+      ...node,
+      artifactRefs: node.artifactRefs.map(({ previewText: _preview, ...meta }) => meta),
+    }));
+  }
+
+  snapshotForCaller(projectId: string, auth: AgentAuthContext): ProjectSnapshot {
+    const snapshot = this.host.snapshot.getProjectSnapshot(projectId, auth.memberId);
+    if (!(auth.agentId || auth.principalKind === "agent_token")) return snapshot;
+    const agent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
+    return {
+      ...snapshot,
+      nodes: this.projectNodesForAgent(snapshot.nodes),
+      ownerDrafts: agent && agentHasScope(agent, "owner_private") ? snapshot.ownerDrafts : [],
+      agentDispatches: (snapshot.agentDispatches ?? []).filter(d => this.canDeliver(d, auth.agentId)),
+    };
+  }
+
+  private currentSource(auth: AgentAuthContext, d: AgentDispatchItem) {
+    const source = this.host.access.assertCanAccessNode(auth, d.sourceNodeId);
+    const target = this.host.access.assertCanAccessNode(auth, d.nodeId);
+    const art = source.artifactRefs.find(a => a.id === d.artifactId);
+    if (d.targetKind === "request") {
+      const item = d.requestId && this.store.getThreadItemByRequestId(d.requestId);
+      if (!item || !item.request || item.nodeId !== source.id || item.request.status === "resolved") {
+        throw this.host.access.httpError("请求已结束或不可用，请刷新后查看", 409);
+      }
+    }
+    if (target.projectId !== source.projectId || d.projectId !== source.projectId ||
+      (d.targetKind === "artifact" && (!art || art.status === "superseded" ||
+        (d.artifactVersion !== undefined && (art.version ?? 1) !== d.artifactVersion)))) {
+      throw this.host.access.httpError("交接已变更，请刷新后查看当前版本", 409);
+    }
+    return art;
+  }
+
   approveAgentDispatch(
     auth: AgentAuthContext,
     dispatchId: string,
+    input?: unknown,
   ): { dispatch: AgentDispatchItem; artifact?: ArtifactRef } {
     const dispatch = this.store.getAgentDispatch(dispatchId);
-    if (!dispatch) throw this.host.access.httpError(`Dispatch not found: ${dispatchId}`, 404);
-    if (dispatch.recipientMemberId !== auth.memberId) {
-      throw this.host.access.httpError("权限不足：仅收件成员本人可同意推送给个人 Agent", 403);
+    if (!dispatch) throw this.host.access.httpError("交接记录不存在", 404);
+    if (dispatch.recipientMemberId !== auth.memberId || auth.agentId || auth.principalKind === "agent_token") {
+      throw this.host.access.httpError("仅接收人本人可以授权", 403);
     }
-    this.host.access.assertCanAccessNode(auth, dispatch.sourceNodeId);
+    const artifact = this.currentSource(auth, dispatch);
+    if (dispatch.status === "dismissed") throw this.host.access.httpError("这次授权已关闭，请重新发起", 409);
+    if (dispatch.status !== "awaiting_consent") {
+      if (input && JSON.stringify(this.grantFor(auth, dispatch.projectId, input)) !== JSON.stringify(dispatch.grant)) {
+        throw this.host.access.httpError("已有授权，请先核实或撤销原授权", 409);
+      }
+      return { dispatch, ...(artifact ? { artifact } : {}) };
+    }
+    const grant = this.grantFor(auth, dispatch.projectId, input);
     const now = new Date().toISOString();
     const updated: AgentDispatchItem = {
-      ...dispatch,
-      status: dispatch.status === "consumed_by_agent" ? "consumed_by_agent" : "approved_for_agent",
-      approvedAt: dispatch.approvedAt ?? now,
-      updatedAt: now,
+      ...dispatch, grant, status: "approved_for_agent", approvedAt: now, updatedAt: now,
     };
     this.store.upsertAgentDispatch(updated);
-
-    let ackedArtifact: ArtifactRef | undefined;
-    if (updated.targetKind === "artifact" && updated.artifactId) {
-      const ackRes = this.acknowledgeNodeArtifact(auth, updated.sourceNodeId, updated.artifactId);
-      ackedArtifact = ackRes.artifact;
-    }
 
     this.realtime.broadcast({
       event: "agent_dispatch.updated",
@@ -722,7 +892,7 @@ export class HandoffService {
       data: { reason: "agent_dispatch.approved", dispatchId: updated.id },
     });
 
-    return { dispatch: updated, ...(ackedArtifact ? { artifact: ackedArtifact } : {}) };
+    return { dispatch: updated, ...(artifact ? { artifact } : {}) };
   }
 
 
@@ -731,6 +901,11 @@ export class HandoffService {
     if (!dispatch) throw this.host.access.httpError(`Dispatch not found: ${dispatchId}`, 404);
     if (dispatch.recipientMemberId !== auth.memberId) {
       throw this.host.access.httpError("权限不足：仅收件成员本人可忽略该交接提醒", 403);
+    }
+    if (auth.agentId || auth.principalKind === "agent_token") throw this.host.access.httpError("仅接收人可撤销授权", 403);
+    if (dispatch.status === "dismissed") return { dispatch };
+    if (dispatch.releasedAt || dispatch.status === "consumed_by_agent") {
+      throw this.host.access.httpError("已向客户端提供内容，无法撤回已发出的副本", 409);
     }
     const now = new Date().toISOString();
     const updated: AgentDispatchItem = {
@@ -758,23 +933,34 @@ export class HandoffService {
     sourceNodeId: string,
     artifactId: string,
     targetNodeId?: string,
+    grantInput?: unknown,
   ): { dispatch: AgentDispatchItem; artifact: ArtifactRef } {
     this.host.access.assertCanAccessNode(auth, sourceNodeId);
     if (targetNodeId && targetNodeId !== sourceNodeId) {
-      this.host.access.assertCanAccessNode(auth, targetNodeId);
+      const target = this.host.access.assertCanAccessNode(auth, targetNodeId);
+      if (target.projectId !== this.store.getNode(sourceNodeId)?.projectId) throw this.host.access.httpError("节点不属于同一项目", 400);
     }
     const sourceNode = this.store.getNode(sourceNodeId);
     if (!sourceNode) throw this.host.access.httpError(`Node not found: ${sourceNodeId}`, 404);
     const artifact = sourceNode.artifactRefs.find((a) => a.id === artifactId);
     if (!artifact) throw this.host.access.httpError(`Artifact not found: ${artifactId}`, 404);
 
+    if (artifact.status === "superseded") throw this.host.access.httpError("请授权当前有效版本", 409);
+    if (artifact.role === "working_draft" || artifact.status === "draft") {
+      const isDraftAuthor = artifact.uploadedByMemberId
+        ? artifact.uploadedByMemberId === auth.memberId
+        : sourceNode.ownerMemberIds.includes(auth.memberId);
+      if (!isDraftAuthor) {
+        throw this.host.access.httpError("该文档仍为他人工作草稿，仅作者本人可访问", 403, "draft_access_denied");
+      }
+    }
     const existing = this.store.listAgentDispatches({
       recipientMemberId: auth.memberId,
       artifactId,
       statuses: ["awaiting_consent", "approved_for_agent"],
     })[0];
     if (existing) {
-      const res = this.approveAgentDispatch(auth, existing.id);
+      const res = this.approveAgentDispatch(auth, existing.id, grantInput);
       return { dispatch: res.dispatch, artifact: res.artifact ?? artifact };
     }
 
@@ -792,13 +978,13 @@ export class HandoffService {
       ...(artifact.uploadedByAgentId ? { senderAgentId: artifact.uploadedByAgentId } : {}),
       title: artifact.title,
       summary: artifact.summary ?? `来自前置节点 ${sourceNode.title} 的交接文档（v${artifact.version ?? 1}）`,
+      grant: this.grantFor(auth, sourceNode.projectId, grantInput),
       status: "approved_for_agent",
       approvedAt: now,
       createdAt: now,
       updatedAt: now,
     };
     this.store.upsertAgentDispatch(dispatch);
-    const ackRes = this.acknowledgeNodeArtifact(auth, sourceNode.id, artifact.id);
     this.realtime.broadcast({
       event: "agent_dispatch.updated",
       projectId: sourceNode.projectId,
@@ -816,19 +1002,23 @@ export class HandoffService {
       projectId: sourceNode.projectId,
       data: { reason: "agent_dispatch.approved", dispatchId: dispatch.id },
     });
-    return { dispatch, artifact: ackRes.artifact };
+    return { dispatch, artifact };
   }
 
 
   approveRequestForAgent(
     auth: AgentAuthContext,
     requestId: string,
+    grantInput?: unknown,
   ): { dispatch: AgentDispatchItem } {
     const reqItem = this.store.getThreadItemByRequestId(requestId);
     if (!reqItem || reqItem.kind !== "request" || !reqItem.request) {
       throw this.host.access.httpError(`Request not found: ${requestId}`, 404);
     }
     this.host.access.assertCanAccessNode(auth, reqItem.nodeId);
+    if (reqItem.request.status === "resolved") {
+      throw this.host.access.httpError("请求已解决，无需授权", 409);
+    }
     const node = this.store.getNode(reqItem.nodeId);
     if (!node) throw this.host.access.httpError(`Node not found: ${reqItem.nodeId}`, 404);
 
@@ -838,7 +1028,7 @@ export class HandoffService {
       statuses: ["awaiting_consent", "approved_for_agent"],
     })[0];
     if (existing) {
-      return this.approveAgentDispatch(auth, existing.id);
+      return this.approveAgentDispatch(auth, existing.id, grantInput);
     }
 
     const now = new Date().toISOString();
@@ -849,6 +1039,7 @@ export class HandoffService {
       nodeId: node.id,
       sourceNodeId: node.id,
       requestId,
+      grant: this.grantFor(auth, node.projectId, grantInput),
       recipientMemberId: auth.memberId,
       senderMemberId: reqItem.authorMemberId,
       ...(reqItem.authorAgentId ? { senderAgentId: reqItem.authorAgentId } : {}),
@@ -883,8 +1074,9 @@ export class HandoffService {
 
   getPendingAgentDispatchesForMcp(
     auth: AgentAuthContext,
-    opts: { projectId?: string; maxContentChars?: number } = {},
+    opts: { projectId?: string; maxContentChars?: number; peek?: boolean } = {},
   ) {
+    const peek = opts.peek === true;
     const agent = auth.agentId ? this.store.getAgent(auth.agentId) : undefined;
     if (agent) {
       const verdict = evaluateAgentAccess({
@@ -917,6 +1109,7 @@ export class HandoffService {
     const awaitingConsentItems: Array<Record<string, unknown>> = [];
 
     for (const d of rawDispatches) {
+      if (!this.canDeliver(d, auth.agentId)) continue;
       if (allowedProjects && !allowedProjects.has(d.projectId)) continue;
       let proj = projectCache.get(d.projectId);
       if (proj === undefined) {
@@ -935,11 +1128,15 @@ export class HandoffService {
       const sourceNode = this.store.getNode(d.sourceNodeId);
       const targetNode = this.store.getNode(d.nodeId);
       if (!sourceNode || !targetNode) continue;
+      const requestItem = d.requestId ? this.store.getThreadItemByRequestId(d.requestId) : undefined;
+      if (d.targetKind === "request" && (!requestItem?.request || requestItem.nodeId !== sourceNode.id ||
+          requestItem.request.status === "resolved")) continue;
       if (viewerMember) {
         if (!canViewNode({ node: sourceNode, project: proj, groups, viewer: viewerMember })) continue;
         if (!canViewNode({ node: targetNode, project: proj, groups, viewer: viewerMember })) continue;
       }
 
+      const targetAccountability = resolveNodeAccountability(targetNode);
       const base = {
         dispatchId: d.id,
         projectId: d.projectId,
@@ -948,6 +1145,9 @@ export class HandoffService {
         status: d.status,
         nodeId: targetNode.id,
         nodeTitle: targetNode.title,
+        ...(targetAccountability.primaryOwnerId
+          ? { nodePrimaryOwnerName: memberName(targetAccountability.primaryOwnerId) }
+          : {}),
         sourceNodeId: sourceNode.id,
         sourceNodeTitle: sourceNode.title,
         senderMemberId: d.senderMemberId,
@@ -957,8 +1157,16 @@ export class HandoffService {
         ...(d.artifactId ? { artifactId: d.artifactId } : {}),
         ...(d.artifactVersion ? { artifactVersion: d.artifactVersion } : {}),
         ...(d.requestId ? { requestId: d.requestId } : {}),
+        ...(requestItem?.request?.intent ? { requestIntent: requestItem.request.intent } : {}),
+        ...(requestItem?.request?.handoffMode
+          ? { handoffMode: requestItem.request.handoffMode }
+          : {}),
+        ...(requestItem?.request?.handoffDecision
+          ? { handoffDecision: requestItem.request.handoffDecision }
+          : {}),
         createdAt: d.createdAt,
         approvedAt: d.approvedAt ?? null,
+        purpose: d.grant?.purpose ?? "collaboration",
       };
 
       if (d.status === "awaiting_consent") {
@@ -968,9 +1176,26 @@ export class HandoffService {
       }
 
       // status === "approved_for_agent": inline full content directly for zero-copy Hook/MCP delivery!
+      // When peek === true, return metadata only without setting releasedAt or consuming one-shot payloads.
       if (d.targetKind === "artifact" && d.artifactId) {
         const artRef = sourceNode.artifactRefs.find((a) => a.id === d.artifactId);
-        if (!artRef) continue;
+        if (
+          !artRef ||
+          artRef.status === "superseded" ||
+          (d.artifactVersion !== undefined && (artRef.version ?? 1) !== d.artifactVersion)
+        ) {
+          continue;
+        }
+        if (peek) {
+          approvedItems.push({
+            ...base,
+            provider: artRef.provider ?? "local",
+            uri: artRef.uri,
+            mimeType: artRef.mimeType ?? null,
+            readable: this.isTextReadableArtifact(artRef),
+          });
+          continue;
+        }
         const blob = this.store.getArtifactBlob(artRef.id);
         let content: string | null = null;
         let readable = false;
@@ -999,8 +1224,18 @@ export class HandoffService {
           content,
         });
       } else if (d.targetKind === "request" && d.requestId) {
-        const reqItem = this.store.getThreadItemByRequestId(d.requestId);
+        const reqItem = requestItem;
         if (!reqItem || !reqItem.request) continue;
+        if (peek) {
+          approvedItems.push({
+            ...base,
+            blocking: reqItem.request.blocking,
+            priority: reqItem.request.priority ?? "P2",
+            acceptanceCriteria: reqItem.request.acceptanceCriteria,
+            requestStatus: reqItem.request.status,
+          });
+          continue;
+        }
         approvedItems.push({
           ...base,
           requestBody: reqItem.body,
@@ -1010,12 +1245,22 @@ export class HandoffService {
           requestStatus: reqItem.request.status,
         });
       }
+      if (!peek && !d.releasedAt && approvedItems.at(-1)?.dispatchId === d.id) {
+        this.store.upsertAgentDispatch({ ...d, releasedAt: new Date().toISOString() });
+        this.realtime.broadcast({event:"snapshot.changed",projectId:d.projectId,onlyMemberIds:[auth.memberId],
+          data:{reason:"handoff.released",nodeId:d.nodeId}});
+      }
     }
 
+    if (!peek) {
+      for (const entry of this.host.delivery.takeContinuations(auth, opts.projectId)) {
+        approvedItems.push(entry);
+      }
+    }
     const steeringDirectives = this.host.intel
       .popPendingSteeringForAgent(auth, {
         ...(opts.projectId ? { projectId: opts.projectId } : {}),
-        markDelivered: true,
+        markDelivered: !peek,
       })
       .map((d) => ({
         directiveId: d.id,
@@ -1069,10 +1314,18 @@ export class HandoffService {
       opts.projectId,
     );
 
+    const pluginOutdated = Boolean(agent?.pluginVersion && isRossyPluginOutdated(agent.pluginVersion));
+
     return {
       memberId: auth.memberId,
       agentId: agent?.id ?? auth.agentId ?? null,
       agentName: agent?.name ?? null,
+      serverPluginVersion: CURRENT_ROSSY_PLUGIN_VERSION,
+      ...(pluginOutdated
+        ? {
+            pluginUpgradeNotice: `当前 Rossy 插件版本（${agent!.pluginVersion}）低于服务端 v${CURRENT_ROSSY_PLUGIN_VERSION}，建议升级插件以支持“请答复/请接手/请产出前置”协作意图与改版统一收口（运行 --upgrade 即可无损保留原凭据更新）。`,
+          }
+        : {}),
       approvedItems,
       awaitingConsentItems,
       steeringDirectives,
@@ -1108,11 +1361,20 @@ export class HandoffService {
     const touchedProjects = new Set<string>();
 
     for (const id of ids) {
+      if (id.startsWith("resume_")) {
+        try {
+          if (this.host.delivery.confirmContinuation(auth, id)) consumedIds.push(id);
+        } catch {
+          // Ignore inaccessible or obsolete continuation so remaining dispatches in batch still confirm.
+        }
+        continue;
+      }
       const d = this.store.getAgentDispatch(id);
       if (!d) continue;
       if (d.recipientMemberId !== auth.memberId) continue;
       // Strict consent boundary: hooks may ONLY consume items already approved by the user!
-      if (d.status !== "approved_for_agent") continue;
+      if (d.status !== "approved_for_agent" || !this.canDeliver(d, auth.agentId)) continue;
+      try { this.currentSource(auth, d); } catch { continue; }
 
       this.store.upsertAgentDispatch({
         ...d,
@@ -1132,7 +1394,7 @@ export class HandoffService {
           auth.memberId,
           resolvedAgentId,
           resolvedAgentName,
-          true,
+          false,
         );
       }
     }
@@ -1165,6 +1427,9 @@ export class HandoffService {
     nodeId: string,
     artifactId: string,
   ): { node: StoredWorkNode; artifact: ArtifactRef } {
+    if (auth.agentId || auth.principalKind === "agent_token") {
+      throw this.host.access.httpError("仅本人可签收交付文档", 403);
+    }
     this.host.access.assertCanAccessNode(auth, nodeId);
     const node = this.store.getNode(nodeId);
     if (!node) throw this.host.access.httpError(`Node not found: ${nodeId}`, 404);
@@ -1201,6 +1466,59 @@ export class HandoffService {
   }
 
 
+  private assertAgentHasArtifactConsent(
+    auth: AgentAuthContext,
+    node: StoredWorkNode,
+    artifact: ArtifactRef,
+  ): void {
+    const isArtifactAuthor = artifact.uploadedByMemberId
+      ? artifact.uploadedByMemberId === auth.memberId
+      : node.ownerMemberIds.includes(auth.memberId);
+
+    if (artifact.role === "working_draft" || artifact.status === "draft") {
+      if (!isArtifactAuthor) {
+        throw this.host.access.httpError(
+          "该文档仍为他人工作草稿，仅作者本人可访问",
+          403,
+          "draft_access_denied",
+        );
+      }
+    }
+
+    const isAgentCaller = auth.principalKind === "agent_token" || Boolean(auth.agentId);
+    if (!isAgentCaller) return;
+
+    const dispatches = this.store.listAgentDispatches({
+      recipientMemberId: auth.memberId,
+      artifactId: artifact.id,
+      limit: 100,
+    });
+    if (dispatches.length === 0) {
+      if (artifact.impactScoped && !isArtifactAuthor) {
+        throw this.host.access.httpError(
+          "本人尚未同意将该交接文档授权给当前 Agent，请先在 Rossy 确认接收方与允许用途",
+          403,
+          "consent_required",
+        );
+      }
+      return;
+    }
+
+    const hasApproval = dispatches.some(
+      (d) =>
+        (d.status === "approved_for_agent" || d.status === "consumed_by_agent") &&
+        this.canDeliver(d, auth.agentId),
+    );
+    if (!hasApproval) {
+      throw this.host.access.httpError(
+        "本人尚未同意将该交接文档授权给当前 Agent，请先在 Rossy 确认接收方与允许用途",
+        403,
+        "consent_required",
+      );
+    }
+  }
+
+
   readArtifactForMcp(
     auth: AgentAuthContext,
     input: { artifactId: string; offsetChars?: number; maxChars?: number },
@@ -1228,6 +1546,7 @@ export class HandoffService {
       throw this.host.access.httpError(`Artifact not found: ${artifactId}`, 404);
     }
     this.host.access.assertCanAccessNode(auth, foundNode.id);
+    this.assertAgentHasArtifactConsent(auth, foundNode, foundRef);
 
     // Record live Agent read receipt & mark matching handoff dispatches consumed!
     if (auth.agentId || auth.principalKind === "agent_token") {
@@ -1238,7 +1557,7 @@ export class HandoffService {
         auth.memberId,
         callingAgent?.id ?? auth.agentId ?? `ag_mcp_${auth.memberId}`,
         callingAgent?.name ?? "个人 Agent",
-        true,
+        false,
       );
     }
 
@@ -1322,6 +1641,7 @@ export class HandoffService {
     const now = new Date().toISOString();
     const updated = this.store.transaction(() => {
       this.store.deleteArtifactBlob(artifactId);
+      this.store.removeArtifactDeliveryState(node.projectId, artifactId, now);
       const nextNode: StoredWorkNode = {
         ...node,
         artifactRefs: node.artifactRefs.filter((a) => a.id !== artifactId),
@@ -1345,7 +1665,23 @@ export class HandoffService {
   ): { buffer: Buffer; mimeType: string; fileName: string } {
     const found = this.store.getArtifactBlob(artifactId);
     if (!found) throw this.host.access.httpError(`Artifact not found: ${artifactId}`, 404);
-    this.host.access.assertCanAccessNode(auth, found.meta.nodeId);
+    const node = this.host.access.assertCanAccessNode(auth, found.meta.nodeId);
+    const artRef = node.artifactRefs.find((a) => a.id === artifactId);
+    if (artRef) {
+      this.assertAgentHasArtifactConsent(auth, node, artRef);
+      if (auth.agentId || auth.principalKind === "agent_token") {
+        const matches = this.store.listAgentDispatches({
+          recipientMemberId:auth.memberId, artifactId, statuses:["approved_for_agent"],
+        });
+        for (const d of matches) if (!d.releasedAt && this.canDeliver(d,auth.agentId)) {
+          this.store.upsertAgentDispatch({...d, releasedAt:new Date().toISOString()});
+          this.realtime.broadcast({event:"snapshot.changed", projectId:node.projectId,
+            onlyMemberIds:[auth.memberId],data:{reason:"handoff.released",nodeId:d.nodeId}});
+        }
+      }
+    } else if (auth.agentId || auth.principalKind === "agent_token") {
+      throw this.host.access.httpError("交接文件已不在当前节点", 404);
+    }
     return {
       buffer: found.buffer,
       mimeType: found.meta.mimeType,
@@ -1413,8 +1749,8 @@ export class HandoffService {
     }
 
     const existingNodes = this.store.listNodes(projectId);
-    const maxY = existingNodes.reduce((acc, n) => Math.max(acc, n.posY ?? 0), 40);
-    const baseY = existingNodes.length > 0 ? maxY + 190 : 120;
+    const minY = existingNodes.reduce((acc, n) => Math.min(acc, n.posY ?? 120), 120);
+    const baseY = existingNodes.length > 0 ? minY - 240 : 120;
     const short = randomUUID().slice(0, 6);
     const upstreamNodeId = `node_sim_up_${short}`;
     const downstreamNodeId = `node_sim_down_${short}`;
@@ -1441,7 +1777,7 @@ export class HandoffService {
       groupVisibility: "project",
       artifactRefs: [],
       threadVersion: 1,
-      posX: 120,
+      posX: 80,
       posY: baseY,
       createdAt: now,
       updatedAt: now,
@@ -1455,7 +1791,7 @@ export class HandoffService {
         : "演示任务：接入登录错误码与限流提示",
       description: isEn
         ? "Your drill task: click Approve & Push to Agent above, then send any prompt in Antigravity / Codex / WorkBuddy / Claude Code to experience zero-copy reading and live read receipts."
-        : "你的演练任务：点击上方「同意并推给 Agent」后，回到你的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息（例如「看看刚交接的规范文档」），即可体验零复制自动直读与绿色已读回执。",
+        : "你的演练任务：点击上方 同意并推给 Agent 后，回到你的 Antigravity / Codex / WorkBuddy / Claude Code 发任意一句消息（例如 看看刚交接的规范文档），即可体验零复制自动直读与绿色已读回执。",
       track: "engineering",
       priority: "P1",
       linkedParentIds: [],
@@ -1508,12 +1844,12 @@ export class HandoffService {
     const { artifact } = this.addNodeArtifact({
       nodeId: upstreamNodeId,
       mode: "markdown",
-      title: isEn ? "Checkout API Handoff Spec (Demo)" : "登录错误码与限流规范.md",
+      title: isEn ? "Checkout API Handoff Spec (Demo)" : "演示 · 登录错误码与限流规范.md",
       role: "handoff",
       logicalKey: isEn ? "sim-checkout-api-handoff-spec" : "sim-login-error-codes",
       summary: isEn
         ? "Standardized checkout webhook HMAC verification, idempotency keys & Retry-After contract (click Approve & Push to Agent for zero-copy read)."
-        : "统一返回 INVALID_CREDENTIALS / RATE_LIMITED / SESSION_EXPIRED，含前端文案与 Retry-After 约定（点「同意并推给 Agent」体验零复制直读）。",
+        : "统一返回 INVALID_CREDENTIALS / RATE_LIMITED / SESSION_EXPIRED，含前端文案与 Retry-After 约定（点“同意并推给 Agent”体验零复制直读）。",
       content: markdownBody,
       handoffToMemberIds: [auth.memberId],
       uploadedByMemberId: demoMemberId,

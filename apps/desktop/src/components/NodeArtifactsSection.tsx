@@ -122,7 +122,7 @@ function isServerContentUri(art: ArtifactRef): boolean {
   return art.uri.startsWith("/api/v1/artifacts/");
 }
 
-function canPreviewInline(art: ArtifactRef): boolean {
+export function canPreviewInline(art: ArtifactRef): boolean {
   return (
     art.previewText !== undefined ||
     (isServerContentUri(art) && (isTextArtifact(art) || isImageArtifact(art) || isPdfArtifact(art)))
@@ -452,7 +452,7 @@ function useArtifactPreviewLoader(activePreview: ArtifactRef | null) {
   return { previewLoading, previewError, previewText, previewBlobUrl };
 }
 
-function InlineArtifactPreviewCard({
+export function InlineArtifactPreviewCard({
   artifact,
   allSiblingArtifacts = [],
   targetNodeId,
@@ -896,7 +896,7 @@ export function UpstreamHandoffsSection({
       await rossyApi.dispatchArtifactToAgent(entry.sourceNode.id, entry.artifact.id, node.id);
       onToast(
         t(
-          `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 插件将在下次对话自动直读 ${entry.artifact.title}）`,
+          `已授权，等待所选 Agent 领取 · ${entry.artifact.title}`,
           `Approved & pushed to your agent (${entry.artifact.title} will load automatically on your next prompt)`,
         ),
       );
@@ -1128,7 +1128,7 @@ export function UpstreamHandoffsSection({
                       <span>
                         {dispatchingId === artifact.id
                           ? t("推送中…", "Pushing…")
-                          : t("同意并推给 Agent", "Approve & Push to Agent")}
+                          : t("选择 Agent 并授权", "Review agent access")}
                       </span>
                     </button>
                   )}

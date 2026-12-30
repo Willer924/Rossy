@@ -155,6 +155,78 @@ fi
 
 mkdir -p "$DATA_DIR"
 
+# 确保 MCP / Hook 本地插件产物与源码保持最新，避免源码直跑或升级后插件下载 404 / 落后
+MCP_NEEDS_BUILD="$("$NODE_BIN" -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const root = process.argv[1];
+  const distFiles = [
+    path.join(root, "packages", "mcp-server", "dist", "rossy-mcp.mjs"),
+    path.join(root, "packages", "mcp-server", "dist", "rossy-hook.mjs"),
+  ];
+  if (distFiles.some((f) => !fs.existsSync(f))) { console.log("1"); process.exit(0); }
+  const minDist = Math.min(...distFiles.map((f) => fs.statSync(f).mtimeMs));
+  let maxSrc = 0;
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.name.endsWith(".ts") || e.name.endsWith(".mjs")) {
+        maxSrc = Math.max(maxSrc, fs.statSync(full).mtimeMs);
+      }
+    }
+  }
+  walk(path.join(root, "packages", "mcp-server", "src"));
+  console.log(maxSrc > minDist ? "1" : "0");
+' "$ROOT_DIR")"
+
+if [[ "$MCP_NEEDS_BUILD" == "1" ]] && command -v npm >/dev/null 2>&1; then
+  echo "[Rossy] 检测到 MCP / Hook 插件产物缺失或源码已更新，自动构建中..."
+  (cd "$ROOT_DIR" && npm run mcp:build)
+fi
+
+if [[ "$MODE" == "web" || ( "$MODE" == "app" && ! -d "$APP_BUNDLE" ) ]]; then
+  WEB_NEEDS_BUILD="$("$NODE_BIN" -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = process.argv[1];
+    const distIndex = path.join(root, "apps", "desktop", "dist", "index.html");
+    if (!fs.existsSync(distIndex)) { console.log("1"); process.exit(0); }
+    const distMtime = fs.statSync(distIndex).mtimeMs;
+    let maxSrc = 0;
+    function touch(filePath) {
+      if (fs.existsSync(filePath)) {
+        maxSrc = Math.max(maxSrc, fs.statSync(filePath).mtimeMs);
+      }
+    }
+    function walk(dir, filter) {
+      if (!fs.existsSync(dir)) return;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full, filter);
+        else if (!filter || filter(e.name)) {
+          maxSrc = Math.max(maxSrc, fs.statSync(full).mtimeMs);
+        }
+      }
+    }
+    touch(path.join(root, "apps", "desktop", "index.html"));
+    touch(path.join(root, "apps", "desktop", "package.json"));
+    touch(path.join(root, "apps", "desktop", "vite.config.ts"));
+    walk(path.join(root, "apps", "desktop", "src"));
+    walk(
+      path.join(root, "packages", "protocol", "src"),
+      (name) => name.endsWith(".ts") || name.endsWith(".mjs"),
+    );
+    console.log(maxSrc > distMtime ? "1" : "0");
+  ' "$ROOT_DIR")"
+
+  if [[ "$WEB_NEEDS_BUILD" == "1" ]] && command -v npm >/dev/null 2>&1; then
+    echo "[Rossy] 检测到 Web 前端产物缺失或源码已更新（apps/desktop/dist），自动构建中..."
+    (cd "$ROOT_DIR" && npm run desktop:build)
+  fi
+fi
+
 # 计算服务端与协议层源码最新修改时间，避免旧版本后台进程残留导致路由不匹配
 CODE_STAMP="$("$NODE_BIN" -e '
   const fs = require("node:fs");

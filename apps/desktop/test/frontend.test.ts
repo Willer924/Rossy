@@ -10,7 +10,11 @@ import type {
   ProjectSnapshot,
   WorkflowFilterState,
 } from "../src/types.ts";
-import { selectPersonalAgentStatus } from "../src/utils/agentStatus.ts";
+import {
+  isAgentPluginOutdated,
+  selectOutdatedPersonalAgents,
+  selectPersonalAgentStatus,
+} from "../src/utils/agentStatus.ts";
 import {
   isStarterProjectName,
   normalizeLocale,
@@ -1698,4 +1702,75 @@ test("Phases 1-3 desktop utils: parseReadonlyEvalJson, buildReadonlyTicketEvalPr
     rangeDays: 7,
   });
   assert.equal(report.summary.acceptedDeliveriesInPeriod, 1);
+});
+
+test("Plugin version detection flags legacy and semver < 0.7.0 while ignoring unconnected or revoked agents", () => {
+  const agents: AgentInfo[] = [
+    {
+      id: "ag_unconnected",
+      kind: "codex",
+      name: "Unconnected Codex",
+      ownerMemberId: "m_me",
+      transport: "mcp_stdio",
+      presence: "offline",
+    },
+    {
+      id: "ag_legacy",
+      kind: "claude_code",
+      name: "Legacy Claude",
+      ownerMemberId: "m_me",
+      transport: "mcp_stdio",
+      presence: "online",
+      pluginVersion: "legacy",
+    },
+    {
+      id: "ag_old_semver",
+      kind: "codex",
+      name: "Old Codex",
+      ownerMemberId: "m_me",
+      transport: "mcp_stdio",
+      presence: "online",
+      pluginVersion: "0.6.0",
+    },
+    {
+      id: "ag_current",
+      kind: "antigravity",
+      name: "Current Antigravity",
+      ownerMemberId: "m_me",
+      transport: "mcp_stdio",
+      presence: "online",
+      pluginVersion: "0.7.0",
+    },
+    {
+      id: "ag_revoked",
+      kind: "codex",
+      name: "Revoked Old",
+      ownerMemberId: "m_me",
+      transport: "mcp_stdio",
+      presence: "offline",
+      pluginVersion: "0.6.0",
+      revokedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "ag_other_member",
+      kind: "codex",
+      name: "Teammate Old",
+      ownerMemberId: "m_other",
+      transport: "mcp_stdio",
+      presence: "online",
+      pluginVersion: "legacy",
+    },
+  ];
+
+  assert.equal(isAgentPluginOutdated(agents[0]!), false);
+  assert.equal(isAgentPluginOutdated(agents[1]!), true);
+  assert.equal(isAgentPluginOutdated(agents[2]!), true);
+  assert.equal(isAgentPluginOutdated(agents[3]!), false);
+  assert.equal(isAgentPluginOutdated(agents[4]!), false);
+
+  const outdated = selectOutdatedPersonalAgents(agents, "m_me", "0.7.0");
+  assert.deepEqual(
+    outdated.map((a) => a.id),
+    ["ag_legacy", "ag_old_semver"],
+  );
 });

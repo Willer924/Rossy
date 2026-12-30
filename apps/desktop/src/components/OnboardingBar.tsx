@@ -1,3 +1,4 @@
+import { firstCollaboration } from "../utils/firstCollaboration";
 import { Check, Compass, FolderPlus, Plug, Trash2, UserPlus, X } from "lucide-react";
 import { isStarterProjectName, useI18n } from "../i18n";
 import type { Project, ProjectSnapshot } from "../types";
@@ -28,13 +29,12 @@ export function OnboardingBar({
   const myAgents = snapshot.agents.filter(
     (a) => a.ownerMemberId === currentMemberId && !a.revokedAt,
   );
-  const agentActive = myAgents.some((a) => Boolean(a.lastHeartbeatAt));
+  const journey = firstCollaboration(snapshot, currentMemberId);
+  const agentActive = journey.connected;
   const agentRegistered = myAgents.length > 0;
   const hasSimulatedDrill = snapshot.nodes.some((n) => n.id.startsWith("node_sim_"));
   const realNodesCount = snapshot.nodes.filter((n) => !n.id.startsWith("node_sim_")).length;
-  const hasConsumedDispatch = (snapshot.agentDispatches ?? []).some(
-    (d) => d.status === "consumed_by_agent",
-  );
+  const hasConsumedDispatch = journey.demoRead;
   const realMemberCount = snapshot.members.filter((m) => !m.id.startsWith("m_sim_")).length;
   const teamJoined = realMemberCount >= 2;
   const hasFormalProject = projects.some((p) => !isStarterProjectName(p.name));
@@ -123,10 +123,10 @@ export function OnboardingBar({
         {agentActive ? <Check className="h-3 w-3" /> : <Plug className="h-3 w-3" />}
         <span>
           {agentActive
-            ? t("个人 AI 已连通", "Personal AI Ready")
+            ? t("已连接 · 首次协作", "Connected · First task")
             : agentRegistered
               ? t("1. 激活个人 AI", "1. Activate AI")
-              : t("1. 接入个人 AI", "1. Connect AI")}
+              : t("1. 接入与首次协作", "1. Connect & collaborate")}
         </span>
       </button>
 
@@ -148,7 +148,7 @@ export function OnboardingBar({
               {simBusy
                 ? t("生成演练中…", "Starting…")
                 : hasConsumedDispatch
-                  ? t("已验直读交接", "Handoff Verified")
+                  ? t("演示已读取", "Demo read")
                   : hasSimulatedDrill
                     ? t("2. 继续交接演练", "2. Continue Drill")
                     : t("2. 模拟跨人交接", "2. Try Handoff")}

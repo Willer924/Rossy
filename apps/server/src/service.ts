@@ -11,6 +11,7 @@ import type { RealtimeMessage } from "./realtime.ts";
 import { AccessControlService } from "./services/access.service.ts";
 import { SnapshotService } from "./services/snapshot.service.ts";
 import { ProjectNodeService } from "./services/project-node.service.ts";
+import { DeliveryService } from "./services/delivery.service.ts";
 import { HandoffService } from "./services/handoff.service.ts";
 import { CollaborationService } from "./services/collaboration.service.ts";
 import { GitHubService } from "./services/github.service.ts";
@@ -90,6 +91,7 @@ export class RossyService {
   readonly snapshot: SnapshotService;
   readonly projects: ProjectNodeService;
   readonly handoff: HandoffService;
+  readonly delivery: DeliveryService;
   readonly collab: CollaborationService;
   readonly github: GitHubService;
   readonly mcp: McpService;
@@ -193,6 +195,7 @@ export class RossyService {
     this.snapshot = new SnapshotService(this);
     this.projects = new ProjectNodeService(this);
     this.handoff = new HandoffService(this);
+    this.delivery = new DeliveryService(this);
     this.collab = new CollaborationService(this);
     this.github = new GitHubService(this);
     this.mcp = new McpService(this);
@@ -362,26 +365,7 @@ export class RossyService {
     return this.projects.createProject(input);
   }
 
-  createNode(input: {
-    projectId: string;
-    title: string;
-    description?: string;
-    track: ProjectTrack;
-    priority?: PriorityLevel;
-    parentId?: string;
-    linkedParentIds?: string[];
-    promotedToCanvas?: boolean;
-    groundedInEventIds?: string[];
-    authorAgentId?: string;
-    forceCreate?: boolean;
-    dependsOn?: string[];
-    ownerMemberIds?: string[];
-    groupIds?: string[];
-    groupVisibility?: NodeGroupVisibility;
-    autonomyOverride?: AutonomyLevel;
-    posX?: number;
-    posY?: number;
-  }): StoredWorkNode {
+  createNode(input: Parameters<ProjectNodeService["createNode"]>[0]): StoredWorkNode {
     return this.projects.createNode(input);
   }
 
@@ -391,23 +375,13 @@ export class RossyService {
       body: string;
       targetMemberIds?: string[];
       blocking?: boolean;
+      requiresBusinessAcceptance?: boolean;
       acceptanceCriteria?: string[];
     }): { node: StoredWorkNode; initialRequest?: ThreadItem } {
     return this.projects.createNodeWithInitialRequest(nodeInput, initialRequest);
   }
 
-  updateNode(nodeId: string, patch: {
-      title?: string;
-      description?: string;
-      priority?: PriorityLevel;
-      track?: ProjectTrack;
-      ownerMemberIds?: string[];
-      groupIds?: string[];
-      groupVisibility?: NodeGroupVisibility;
-      autonomyOverride?: AutonomyLevel | null;
-      dependsOn?: string[];
-      promotedToCanvas?: boolean;
-    }): StoredWorkNode {
+  updateNode(nodeId: string, patch: Parameters<ProjectNodeService["updateNode"]>[1]): StoredWorkNode {
     return this.projects.updateNode(nodeId, patch);
   }
 
@@ -529,8 +503,8 @@ export class RossyService {
     return this.projects.restoreAgentToken(agentId);
   }
 
-  recordAgentHeartbeat(agent: StoredAgentIdentity): void {
-    return this.projects.recordAgentHeartbeat(agent);
+  recordAgentHeartbeat(agent: StoredAgentIdentity, pluginVersion?: string): void {
+    return this.projects.recordAgentHeartbeat(agent, pluginVersion);
   }
 
   listAuditLogs(options: {
@@ -698,24 +672,14 @@ export class RossyService {
     return this.collab.addComment(input);
   }
 
-  createRequest(input: {
-    nodeId: string;
-    authorMemberId: string;
-    authorAgentId?: string;
-    approvedByOwner?: boolean;
-    body: string;
-    targetMemberIds?: string[];
-    priority?: PriorityLevel;
-    blocking?: boolean;
-    acceptanceCriteria?: string[];
-    primaryParentRequestId?: string;
-    linkedParentRequestIds?: string[];
-    groundedInEventIds?: string[];
-    chainDepth?: number;
-    idempotencyKey?: string;
-    autoScheduleTriage?: boolean;
-  }): ThreadItem {
+  createRequest(input: Parameters<CollaborationService["createRequest"]>[0]): ThreadItem {
     return this.collab.createRequest(input);
+  }
+
+  respondHandoffRequest(
+    input: Parameters<CollaborationService["respondHandoffRequest"]>[0],
+  ): ReturnType<CollaborationService["respondHandoffRequest"]> {
+    return this.collab.respondHandoffRequest(input);
   }
 
   submitOwnershipVote(input: {

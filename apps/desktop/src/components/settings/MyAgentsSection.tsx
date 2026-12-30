@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowUpCircle,
   Bot,
   Check,
   ChevronDown,
@@ -22,11 +23,21 @@ import type {
   AgentScope,
   DetectedLocalAgent,
 } from "../../types";
+import {
+  CURRENT_PLUGIN_VERSION,
+  isAgentPluginOutdated,
+} from "../../utils/agentStatus";
+import { classifyAgentConnection } from "../../utils/firstCollaboration";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { buildRemoteMcpGuide, getAgentDisplayName } from "../../utils/mcpSnippet";
 import { downloadRossySkillFile, ROSSY_COLLAB_SKILL_MD } from "../../utils/rossySkill";
 import { formatRelativeTime } from "../../utils/workflow";
-import { AgentConnectFlow } from "../AgentConnectWizard";
+import {
+  AgentConnectFlow,
+  agentKindToConnectClientId,
+  buildInstallerCommand,
+  detectDefaultOs,
+} from "../AgentConnectWizard";
 import { IdentityDot } from "../Identity";
 import { SETTINGS_INPUT_CLS, type SettingsSharedContext } from "./types";
 
@@ -52,6 +63,13 @@ const PERMISSION_PRESETS: Array<{
     en: "Read-Only",
     hintZh: "仅读取节点与文档，零写入",
     scopes: ["read"],
+  },
+  {
+    id: "private_draft",
+    zh: "私有草稿",
+    en: "Private Drafts",
+    hintZh: "仅读取节点文档与生成本人私密草稿，不对外写入",
+    scopes: ["read", "owner_private"],
   },
   {
     id: "reviewer",
@@ -144,6 +162,90 @@ export function MyAgentsSection({
     [snapshot?.agents, currentMemberId],
   );
   const myActiveAgents = useMemo(() => myAgents.filter((a) => !a.revokedAt), [myAgents]);
+  const targetPluginVersion = snapshot?.serverPluginVersion ?? CURRENT_PLUGIN_VERSION;
+  const outdatedAgents = useMemo(
+    () => myActiveAgents.filter((a) => isAgentPluginOutdated(a, targetPluginVersion)),
+    [myActiveAgents, targetPluginVersion],
+  );
+  const [upgradingAgentId, setUpgradingAgentId] = useState<string | null>(null);
+  const [upgradeCommandBanner, setUpgradeCommandBanner] = useState<{
+    agentId: string;
+    agentName: string;
+    command: string;
+  } | null>(null);
+
+  async function handleOneClickUpgradeAgent(ag: AgentInfo) {
+    setUpgradingAgentId(ag.id);
+    const activeServerUrl = (activeProfile.serverUrl || getServerUrl()).replace(/\/+$/, "");
+    const clientId = agentKindToConnectClientId(ag.kind);
+    try {
+      if (isTauriRuntime()) {
+        const rotated = await rossyApi.rotateAgentToken(ag.id);
+        try {
+          const msg = await nativeBridge.installAgentBridge({
+            kind: ag.kind,
+            serverUrl: activeServerUrl,
+            agentId: ag.id,
+            agentToken: rotated.token,
+          });
+          onToast(
+            msg ||
+              t(
+                `已覆盖升级 ${ag.name} 本地插件至 v${targetPluginVersion}，重启一次客户端即可生效`,
+                `Upgraded ${ag.name} plugin to v${targetPluginVersion}. Restart the client once to apply.`,
+              ),
+          );
+          await onReloadLocalEnv();
+        } catch (installErr) {
+          setFreshTokenBanner({
+            agentName: ag.name,
+            agentId: ag.id,
+            kind: ag.kind,
+            token: rotated.token,
+            serverUrl: activeServerUrl,
+          });
+          setShowAdvancedAgentSetup(true);
+          throw installErr;
+        }
+        onRefresh();
+      } else if (clientId) {
+        // Web upgrade: do NOT rotate the live token; install-rossy-plugin.mjs reuses local credentials.
+        const os = detectDefaultOs();
+        const cmd = buildInstallerCommand({
+          os,
+          client: clientId,
+          serverUrl: activeServerUrl,
+          agentId: ag.id,
+        });
+        setUpgradeCommandBanner({ agentId: ag.id, agentName: ag.name, command: cmd });
+        const ok = await copyTextToClipboard(cmd);
+        onToast(
+          ok
+            ? t(
+                `已复制 ${ag.name} 的 v${targetPluginVersion} 安全升级命令（复用本机令牌，不影响现役连接），粘贴到终端运行并重启客户端即可`,
+                `Copied safe v${targetPluginVersion} upgrade command for ${ag.name} (reuses existing local token). Run in terminal and restart client.`,
+              )
+            : t(
+                `自动复制受限，请直接复制下方 ${ag.name} 升级命令在终端运行（未重置现役令牌）`,
+                `Clipboard blocked — copy the upgrade command below for ${ag.name} (existing token unchanged).`,
+              ),
+        );
+      } else {
+        setShowAdvancedAgentSetup(true);
+        onToast(
+          t(
+            `${ag.name} 使用手动配置，未重置现役令牌；请在下方高级区更新 SKILL.md 或配置（如需更换密钥请手动点击“换令牌”）`,
+            `${ag.name} uses manual setup (existing token kept). Update SKILL.md or config below, or click Rotate manually.`,
+          ),
+        );
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpgradingAgentId(null);
+    }
+  }
+
   const mySessions = useMemo(
     () => (snapshot?.agentSessions ?? []).filter((s) => s.memberId === currentMemberId),
     [snapshot?.agentSessions, currentMemberId],
@@ -199,7 +301,7 @@ export function MyAgentsSection({
               ? "mcp_http"
               : "mcp_stdio",
           autonomyCap: "L3_AUTONOMOUS",
-          presence: "online",
+          presence: "offline",
         });
         agentId = reg.agent.id;
         freshToken = reg.agent.token;
@@ -218,6 +320,16 @@ export function MyAgentsSection({
         } catch (writeErr) {
           if (createdNew) {
             await rossyApi.revokeAgentToken(agentId).catch(() => {});
+          } else {
+            // Preserve the rotated token in the UI so it is never lost on write failure.
+            setFreshTokenBanner({
+              agentName: existingOwn?.name ?? getAgentDisplayName(kind),
+              agentId,
+              kind,
+              token: freshToken,
+              serverUrl: activeServerUrl,
+            });
+            setShowAdvancedAgentSetup(true);
           }
           throw writeErr;
         }
@@ -344,11 +456,16 @@ export function MyAgentsSection({
     setCheckingHealth(true);
     try {
       const configuredCount = detected.filter((d) => d.rossyConfigured).length;
-      const liveCount = myActiveAgents.filter((a) => Boolean(a.lastHeartbeatAt)).length;
+      const now = Date.now();
+      const onlineCount = myActiveAgents.filter((a) => classifyAgentConnection(a, now) === "online").length;
+      const registeredCount = myActiveAgents.filter((a) => classifyAgentConnection(a, now) === "registered").length;
       const federatedCount = myActiveAgents.filter((a) => a.federatedReviewEnabled !== false).length;
       const bundleInfo = isTauriRuntime() ? await nativeBridge.getMcpBundleInfo() : null;
       const parts = [
-        t(`已连通 Agent：${liveCount}/${myActiveAgents.length}`, `Connected Agents: ${liveCount}/${myActiveAgents.length}`),
+        t(
+          `在线 Agent：${onlineCount}/${myActiveAgents.length}${registeredCount > 0 ? `（${registeredCount} 个已登记待命）` : ""}`,
+          `Online Agents: ${onlineCount}/${myActiveAgents.length}${registeredCount > 0 ? ` (${registeredCount} standby)` : ""}`,
+        ),
         t(`联邦复核就绪：${federatedCount} 个`, `Federated review enabled: ${federatedCount}`),
       ];
       if (isTauriRuntime()) {
@@ -374,6 +491,99 @@ export function MyAgentsSection({
 
   return (
     <div className="space-y-5">
+      {outdatedAgents.length > 0 && (
+        <section
+          data-testid="my-agents-upgrade-alert"
+          className="space-y-3 rounded-card border border-wait/40 bg-wait-soft/60 p-4 text-caption"
+        >
+          <div className="flex items-start gap-2.5">
+            <ArrowUpCircle className="mt-0.5 h-4 w-4 shrink-0 text-wait" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="text-body font-semibold text-ink">
+                {t(
+                  `检测到 ${outdatedAgents.length} 个旧版本地插件，建议升级至 v${targetPluginVersion}`,
+                  `${outdatedAgents.length} local plugin(s) are outdated — upgrade to v${targetPluginVersion}`,
+                )}
+              </div>
+              <p className="leading-relaxed text-ink-2">
+                {t(
+                  `旧版插件未包含新版 27 Tools（交付验收清单、协商式文件租约、团队记忆、多轮协商等），且缺少安装后即时验通。直接覆盖升级无需删除旧配置，完成后重启一次 AI 客户端即可生效。`,
+                  `Older local bundles miss the latest 27 MCP tools (acceptance briefs, file leases, team lore, bounded negotiation). Overwrite-upgrade preserves your setup — restart your AI client once done.`,
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {outdatedAgents.map((ag) => (
+              <button
+                key={ag.id}
+                type="button"
+                data-testid={`upgrade-agent-btn-${ag.id}`}
+                disabled={upgradingAgentId === ag.id}
+                onClick={() => void handleOneClickUpgradeAgent(ag)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-ink px-3 text-caption font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+              >
+                {upgradingAgentId === ag.id ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isTauriRuntime()
+                    ? t(`一键升级 ${ag.name}`, `Upgrade ${ag.name}`)
+                    : t(`复制 ${ag.name} 升级命令`, `Copy ${ag.name} upgrade command`)}
+                </span>
+              </button>
+            ))}
+          </div>
+          {upgradeCommandBanner && (
+            <div
+              data-testid="upgrade-command-banner"
+              className="space-y-2 rounded-btn border border-rule bg-surface p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-ink">
+                  {t(
+                    `${upgradeCommandBanner.agentName} 安全升级命令（复用本机现有令牌，不中断当前连接）`,
+                    `Safe upgrade command for ${upgradeCommandBanner.agentName} (reuses local token)`,
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyValue(
+                        `upgrade-cmd-${upgradeCommandBanner.agentId}`,
+                        upgradeCommandBanner.command,
+                        t("已复制安全升级命令", "Safe upgrade command copied"),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-1 text-caption font-medium text-ink hover:bg-sunken"
+                  >
+                    {copiedKey === `upgrade-cmd-${upgradeCommandBanner.agentId}` ? (
+                      <Check className="h-3 w-3 text-done" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {t("复制命令", "Copy")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeCommandBanner(null)}
+                    className="rounded-btn border border-rule bg-surface px-2 py-1 text-caption text-ink-2 hover:bg-sunken hover:text-ink"
+                  >
+                    {t("收起", "Hide")}
+                  </button>
+                </div>
+              </div>
+              <pre className="select-all overflow-x-auto whitespace-pre-wrap break-all rounded-tag border border-rule bg-paper px-3 py-2 font-mono text-caption text-ink">
+                {upgradeCommandBanner.command}
+              </pre>
+            </div>
+          )}
+        </section>
+      )}
+
       <AgentConnectFlow
         snapshot={snapshot}
         activeProfile={activeProfile}
@@ -469,7 +679,7 @@ export function MyAgentsSection({
           <div className="divide-y divide-rule rounded-card border border-rule bg-surface">
             {myAgents.map((ag) => {
               const isRevoked = Boolean(ag.revokedAt);
-              const isLive = !isRevoked && Boolean(ag.lastHeartbeatAt);
+              const connState = isRevoked ? "pending" : classifyAgentConnection(ag);
               const isBusy = busyAgentId === ag.id;
               const federatedOn = ag.federatedReviewEnabled !== false;
               const restrictedToCurrent =
@@ -492,14 +702,47 @@ export function MyAgentsSection({
                       {!isRevoked && (
                         <span
                           className={`inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-caption ${
-                            isLive ? "bg-done-soft font-medium text-done" : "bg-sunken text-ink-3"
+                            connState === "online"
+                              ? "bg-done-soft font-medium text-done"
+                              : connState === "registered"
+                                ? "bg-wait-soft font-medium text-wait"
+                                : "bg-sunken text-ink-3"
                           }`}
                         >
                           <span
-                            className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-done" : "bg-ink-3"}`}
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              connState === "online"
+                                ? "bg-done"
+                                : connState === "registered"
+                                  ? "bg-wait"
+                                  : "bg-ink-3"
+                            }`}
                           />
-                          {isLive ? t("已连通", "Connected") : t("待首次连入", "Pending")}
+                          {connState === "online"
+                            ? t("已连通（在线）", "Connected (online)")
+                            : connState === "registered"
+                              ? t("已登记（等待活跃心跳）", "Registered (awaiting heartbeat)")
+                              : t("待首次连入", "Pending")}
                         </span>
+                      )}
+                      {!isRevoked && ag.pluginVersion && (
+                        isAgentPluginOutdated(ag, targetPluginVersion) ? (
+                          <span
+                            data-testid={`agent-version-badge-${ag.id}`}
+                            className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-1.5 py-0.5 font-mono text-caption font-medium text-wait"
+                          >
+                            {ag.pluginVersion === "legacy"
+                              ? t(`旧版插件 · 待升 v${targetPluginVersion}`, `Legacy · Update v${targetPluginVersion}`)
+                              : t(`v${ag.pluginVersion} · 待升 v${targetPluginVersion}`, `v${ag.pluginVersion} · Update v${targetPluginVersion}`)}
+                          </span>
+                        ) : (
+                          <span
+                            data-testid={`agent-version-badge-${ag.id}`}
+                            className="rounded-tag bg-sunken px-1.5 py-0.5 font-mono text-caption text-ink-2"
+                          >
+                            v{ag.pluginVersion}
+                          </span>
+                        )
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-caption">

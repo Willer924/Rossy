@@ -16,8 +16,8 @@ Rossy Sync Server 采用 **Node 24+ 原生 `node:sqlite`（WAL 模式）**，同
    ```bash
    docker compose up -d --build
    ```
-4. 浏览器打开 `https://rossy.yourteam.com`（或用 `Rossy.app` 填入该地址），在 **「初始化新空间」** 页输入 `ROSSY_BOOTSTRAP_TOKEN` 创建首个工作空间与首位管理员账号。
-5. 进入工作空间后，点左侧顶栏 **「成员、邀请码与治理」** 生成邀请码 / `rossy://join?...` 链接发给同事加入。
+4. 浏览器打开 `https://rossy.yourteam.com`（或用 `Rossy.app` 填入该地址），在 **“初始化新空间”** 页输入 `ROSSY_BOOTSTRAP_TOKEN` 创建首个工作空间与首位管理员账号。
+5. 进入工作空间后，点左侧顶栏 **“成员、邀请码与治理”** 生成邀请码 / `rossy://join?...` 链接发给同事加入。
 
 ---
 
@@ -131,7 +131,7 @@ ghcr.io/<你的GitHub小写用户名>/rossy:latest
      - Secret: 与 `.env` 中 `ROSSY_GITHUB_WEBHOOK_SECRET` 保持一致
      - 勾选 4 类高信号事件：`Pull requests`、`Check runs`、`Pull request reviews`、`Issue comments`
 2. **远端 Streamable HTTP MCP**：
-   - 云端或跨设备 Agent（OpenClaw / LangGraph / Codex 等）可直接连接 `https://rossy.yourteam.com/mcp`，携带成员在「Agent 桥接中心」签发的个人 `Bearer` Token。
+   - 云端或跨设备 Agent（OpenClaw / LangGraph / Codex 等）可直接连接 `https://rossy.yourteam.com/mcp`，携带成员在“Agent 桥接中心”签发的个人 `Bearer` Token。
 
 ---
 

@@ -1,9 +1,9 @@
 {
   "name": "@rossy/mcp-server",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
-  "description": "Standalone zero-dependency Rossy MCP v0.5 CLI & Universal Plugin Hook Runner",
+  "description": "Standalone zero-dependency Rossy MCP v0.7 CLI & Universal Plugin Hook Runner",
   "bin": {
     "rossy-mcp": "./dist/rossy-mcp.mjs",
     "rossy-hook": "./dist/rossy-hook.mjs"
