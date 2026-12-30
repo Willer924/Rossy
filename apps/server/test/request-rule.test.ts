@@ -70,12 +70,13 @@ test("Scheme B: human blocking request matches existing node >= 0.65, blocks dow
       ownerMemberIds: ["m_wang"],
     });
 
-    // Human Li sends blocking request to Wang matching nDevBig (>= 0.65)
+    // Human Li sends blocking deliverable request to Wang matching nDevBig (>= 0.65)
     const req = env.service.createRequest({
       nodeId: nOps.id,
       authorMemberId: "m_li",
       body: "活动报名接口手机号去重升级",
       targetMemberIds: ["m_wang"],
+      intent: "deliver",
       blocking: true,
       acceptanceCriteria: ["去重接口上线"],
     });
@@ -121,6 +122,7 @@ test("Scheme B: unmatched blocking request materializes pendingOwner node, rever
       authorMemberId: "m_li",
       body: "优惠券核销幂等接口",
       targetMemberIds: ["m_wang"],
+      intent: "deliver",
       blocking: true,
     });
 
@@ -177,6 +179,7 @@ test("Scheme B P0-1: Agent L3 autonomous blocking request creates pending Change
           title: "风控黑名单校验接口",
           body: "请提供实时风控黑名单校验",
           targetMemberIds: ["m_wang"],
+          intent: "deliver",
           blocking: true,
           acceptanceCriteria: [],
         },
@@ -218,12 +221,13 @@ test("Scheme B: triage/elicitation resolution triggers graph rule; splitPlan > 1
       ownerMemberIds: ["m_wang"],
     });
 
-    // Unassigned blocking request -> resolved via finalizeTriage -> triggers Scheme B!
+    // Unassigned blocking deliverable request -> resolved via finalizeTriage -> triggers Scheme B!
     const reqTriage = env.service.createRequest({
       nodeId: nOps.id,
       authorMemberId: "m_li",
       body: "埋点上报接口",
       targetMemberIds: [],
+      intent: "deliver",
       blocking: true,
       autoScheduleTriage: false,
     });
@@ -250,6 +254,7 @@ test("Scheme B: triage/elicitation resolution triggers graph rule; splitPlan > 1
       authorMemberId: "m_li",
       body: "参考埋点上报接口数据",
       targetMemberIds: ["m_wang"],
+      intent: "deliver",
       blocking: false,
     });
     assert.deepEqual(env.store.getNode(nOps2.id)!.dependsOn, []);

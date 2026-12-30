@@ -1,3 +1,4 @@
+import type { DeliveryRule, DispatchGrant, ItemEvidence, PriorCheck } from "../../../packages/protocol/src/delivery.ts";
 export type ProjectTrack = "engineering" | "general";
 
 export type PriorityLevel = "P0" | "P1" | "P2" | "P3";
@@ -220,6 +221,8 @@ export type AgentDispatchStatus =
   | "dismissed";
 
 export interface AgentDispatchItem {
+  grant?: DispatchGrant;
+  releasedAt?: string;
   id: string;
   projectId: string;
   targetKind: AgentDispatchTargetKind;
@@ -243,6 +246,8 @@ export interface AgentDispatchItem {
 }
 
 export interface ArtifactRef {
+  rules?: DeliveryRule[];
+  impactScoped?: boolean;
   id: string;
   kind: string;
   title: string;
@@ -258,6 +263,8 @@ export interface ArtifactRef {
   handoffToMemberIds?: string[];
   acknowledgedBy?: Record<string, ArtifactAckRecord>;
   agentReadBy?: Record<string, ArtifactAgentReadRecord>;
+  /** Latest receipt per agent and member for this exact revision. */
+  agentReads?: Record<string, ArtifactAgentReadRecord[]>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   sourceUrl?: string;
@@ -317,6 +324,7 @@ export interface AgentInfo {
   webhookUrl?: string;
   federatedReviewEnabled?: boolean;
   lastHeartbeatAt?: string;
+  pluginVersion?: string;
 }
 
 export interface McpAuditLogEntry {
@@ -335,6 +343,7 @@ export interface McpAuditLogEntry {
 }
 
 export interface DerivedNodeState {
+  businessAcceptance?: "merged" | "pending";
   status: InferredNodeStatus;
   isManualOverride: boolean;
   reasons: string[];
@@ -348,6 +357,7 @@ export interface DerivedNodeState {
 }
 
 export interface EnrichedWorkNode {
+  demo?: boolean;
   id: string;
   projectId: string;
   title: string;
@@ -360,6 +370,7 @@ export interface EnrichedWorkNode {
   groundedInEventIds: string[];
   dependsOn: string[];
   relatedTo?: string[];
+  primaryOwnerMemberId?: string;
   ownerMemberIds: string[];
   pendingOwnerMemberIds?: string[];
   originRequestId?: string;
@@ -396,9 +407,17 @@ export interface ThreadItem {
   chainDepth: number;
   request?: {
     requestId: string;
+    intent?: "ask" | "handoff" | "accept" | "deliver";
+    handoffMode?: "replace_primary" | "add_co_owner";
+    retainPreviousOwner?: boolean;
+    handoffDecision?: "pending" | "accepted" | "declined" | "cancelled";
+    handoffDecidedBy?: string;
+    handoffDecidedAt?: string;
+    handoffDeclineReason?: string;
     targetMemberIds: string[];
     priority?: PriorityLevel;
     blocking: boolean;
+    requiresBusinessAcceptance?: boolean;
     acceptanceCriteria: string[];
     status: "open" | "triaging" | "assigned" | "resolved";
     primaryParentRequestId?: string;
@@ -450,6 +469,9 @@ export interface ProposedDownstreamRequest {
   body: string;
   targetMemberIds: string[];
   track?: ProjectTrack;
+  intent?: "ask" | "handoff" | "accept" | "deliver";
+  handoffMode?: "replace_primary" | "add_co_owner";
+  retainPreviousOwner?: boolean;
   blocking: boolean;
   acceptanceCriteria: string[];
 }
@@ -859,6 +881,8 @@ export type AcceptanceBriefStatus =
   | "changes_requested";
 
 export interface AcceptanceCheckItem {
+  verification?: ItemEvidence;
+  previous?: PriorCheck;
   id: string;
   title: string;
   expectedBehavior: string;
@@ -879,6 +903,10 @@ export interface AcceptanceBriefPrRef {
 }
 
 export interface AcceptanceBrief {
+  /** A newer checklist for this request has already been sent. */
+  superseded?: boolean;
+  decisionMode?: "overall" | "verified";
+  businessRequestId?: string;
   id: string;
   workspaceId: string;
   projectId: string;
@@ -908,7 +936,10 @@ export interface AcceptanceBrief {
 }
 
 export interface ProjectSnapshot {
+  deliveryReferences?: import("../../../packages/protocol/src/delivery.ts").DeliveryReference[];
+  impactReviews?: import("../../../packages/protocol/src/delivery.ts").ImpactReview[];
   workspace?: Workspace;
+  serverPluginVersion?: string;
   project: Project;
   members: Member[];
   groups: ProjectGroup[];
@@ -1262,6 +1293,8 @@ export type AgentSessionState =
 export type AgentPlanReviewStatus = "none" | "proposed" | "approved" | "changes_requested";
 
 export interface AgentSession {
+  continuation?: { status: "saved" | "manual" | "delegated"; savedAt: string; releasedAt?: string; receivedAt?: string; obsolete?: boolean };
+  blockerReason?: string;
   id: string;
   workspaceId: string;
   projectId: string;
@@ -1515,6 +1548,17 @@ export interface CoordinatorProposalActionPayload {
   artifactId?: string;
   artifactVersion?: number;
   logicalKey?: string;
+  driftRole?: "session_steering" | "unknown_scope_assist";
+  linkedImpactReviewIds?: string[];
+  scopeSuggestions?: Array<{
+    impactReviewId: string;
+    nodeId: string;
+    outputId?: string;
+    suggestedDecision: "review" | "keep";
+    suggestedRuleIds?: string[];
+    rationale: string;
+    quote: string;
+  }>;
   steeringTargets?: CoordinatorSteeringTarget[];
   suggestedCommentNodeId?: string;
   suggestedCommentBody?: string;

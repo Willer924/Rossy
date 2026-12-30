@@ -32,11 +32,15 @@ import type { CoordinatorServiceOptions } from "./coordinator.service.ts";
 import type { StoredAgentIdentity, StoredWorkNode, WebhookDeliveryLog } from "../store.ts";
 
 export interface EnrichedWorkNode extends StoredWorkNode {
+  demo?: boolean;
   derivedState: DerivedNodeState;
 }
 
 export interface ProjectSnapshot {
+  deliveryReferences?: import("../../../../packages/protocol/src/delivery.ts").DeliveryReference[];
+  impactReviews?: import("../../../../packages/protocol/src/delivery.ts").ImpactReview[];
   workspace?: Workspace;
+  serverPluginVersion?: string;
   project: Project;
   members: Member[];
   groups: ProjectGroup[];

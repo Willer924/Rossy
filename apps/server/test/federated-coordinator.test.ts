@@ -628,6 +628,15 @@ test("1-click manual Agent deep review, permission guards, group_only ticket iso
       dependsOn: [up.id],
       ownerMemberIds: [fx.bobAuth.memberId],
     });
+    // Bob has an active coding session on downstream node (triggers session_steering rules card without spamming idle nodes)
+    fx.service.upsertAgentSession({
+      auth: fx.bobAgentAuth,
+      nodeId: down.id,
+      state: "active",
+      currentStep: "对接 api.md v1",
+      planSummary: "实现上游契约 v1 调用",
+      plannedFiles: ["apps/web/src/client.ts"],
+    });
     fx.service.addNodeArtifact({
       nodeId: up.id,
       mode: "markdown",

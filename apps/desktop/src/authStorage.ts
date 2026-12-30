@@ -457,7 +457,9 @@ export function saveDeviceSettings(next: DeviceSettingsV2): void {
 
 export function updateProfileMemberMetadata(
   profileId: string,
-  patch: Partial<Pick<SavedAccountProfile, "displayName" | "workspaceRole" | "githubLogin">>,
+  patch: Partial<
+    Pick<SavedAccountProfile, "displayName" | "workspaceName" | "workspaceRole" | "githubLogin">
+  >,
 ): void {
   const profiles = listSavedProfiles().map((p) =>
     p.id === profileId ? { ...p, ...patch } : p,

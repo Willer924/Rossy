@@ -7,3 +7,4 @@ export * from "./subrequest-guard.ts";
 export * from "./permissions.ts";
 export * from "./graph-changeset.ts";
 export * from "./coordinator.ts";
+export * from "./delivery.ts";

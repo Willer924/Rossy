@@ -1,3 +1,6 @@
+import { demoDispatch } from "../utils/firstCollaboration";
+import { NodeAcceptanceSection } from "./NodeAcceptanceSection";
+import { Continuation, GrantStatus } from "./delivery/Continuation";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -17,18 +20,15 @@ import { useEffect, useMemo, useState } from "react";
 import { rossyApi } from "../api";
 import { useI18n } from "../i18n";
 import type {
-  AcceptanceBrief,
   AgentDispatchItem,
   AgentInfo,
-  CoordinatorProposal,
   EnrichedWorkNode,
-  GraphChangeSet,
-  PrivateDraft,
   ProjectSnapshot,
   ThreadItem,
-  UnifiedElicitation,
 } from "../types";
-import { selectInboxSummary } from "../utils/inbox";
+import type { ActionQueue } from "../hooks/useActionQueue";
+import { relatedBranches, type FlatInboxItem, type InboxQueueTab } from "../utils/actionQueue";
+import { ReviewItem } from "./delivery/DeliveryVersions";
 import { getShortcutHints } from "../utils/platform";
 import { formatRelativeTime } from "../utils/workflow";
 import { AgentBrandIcon } from "./BrandIcons";
@@ -37,85 +37,8 @@ import { CoordinatorProposalCard } from "./shared/CoordinatorProposalCard";
 import { DraftCard } from "./shared/DraftCard";
 import { ElicitationCard } from "./shared/ElicitationCard";
 
-type InboxQueueTab = "all" | "gate" | "decisions" | "requests";
-
-type FlatInboxItem =
-  | {
-      kind: "steward";
-      queue: "decisions";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      proposal: CoordinatorProposal;
-    }
-  | {
-      kind: "acceptance";
-      queue: "gate";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      brief: AcceptanceBrief;
-    }
-  | {
-      kind: "handoff";
-      queue: "gate";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      dispatch: AgentDispatchItem;
-    }
-  | {
-      kind: "draft";
-      queue: "gate";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      draft: PrivateDraft;
-    }
-  | {
-      kind: "changeset";
-      queue: "gate";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      changeSetId: string;
-      cs: GraphChangeSet;
-    }
-  | {
-      kind: "elicitation";
-      queue: "decisions";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      elicitation: UnifiedElicitation;
-    }
-  | {
-      kind: "claim";
-      queue: "decisions";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      node: EnrichedWorkNode;
-    }
-  | {
-      kind: "request";
-      queue: "requests";
-      key: string;
-      timestamp: string;
-      nodeId: string;
-      req: ThreadItem;
-    };
-
-/**
- * Consolidated 3-Queue Split-Triage Inbox (Atelier Instrument):
- * - Left column (~352px): 4 human-intent tabs (`全部 / 待我把关 / 待我拍板 / 协作请求`)
- *   with Loomwright-style numbered hairline rows (`01`, `02`, `03`), 2px active accent cursor,
- *   dark-carbon `owner_private` tags, and real Human x Personal Agent DyadBadges.
- * - Right editorial stage (`max-w-[760px]`): full-breathing Steward Diplomacy Stage,
- *   Consent Airlock, Delivery Acceptance Checklist, Ghost Proposal preview, and Request reply.
- * - Full J / K / R / E / Enter keyboard triage preserved.
- */
 export function InboxView({
+  actionQueue,
   snapshot,
   currentMemberId,
   selectedNodeId,
@@ -129,6 +52,7 @@ export function InboxView({
   onRefresh,
   onToast,
 }: {
+  actionQueue: ActionQueue;
   snapshot: ProjectSnapshot;
   currentMemberId: string;
   selectedNodeId?: string | null;
@@ -147,10 +71,11 @@ export function InboxView({
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [replyingReqId, setReplyingReqId] = useState<string | null>(null);
   const [quickReplyText, setQuickReplyText] = useState("");
+  const [decliningHandoffId, setDecliningHandoffId] = useState<string | null>(null);
+  const [handoffDeclineReason, setHandoffDeclineReason] = useState("");
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
-  const [focusedIndex, setFocusedIndex] = useState(0);
-  const [acceptanceRejectNote, setAcceptanceRejectNote] = useState("");
-  const [showRejectBox, setShowRejectBox] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState(() => Math.max(0, actionQueue.active.findIndex(group =>
+    group.items.some(a => a.nodeId === selectedNodeId && a.kind === "request"))));
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -164,26 +89,6 @@ export function InboxView({
   };
   const myPrimaryAgent = primaryAgentOf(currentMemberId);
 
-  const summary = useMemo(
-    () => selectInboxSummary(snapshot, currentMemberId),
-    [snapshot, currentMemberId],
-  );
-
-  const incomingRequests = useMemo(
-    () =>
-      [...summary.incomingRequests].sort((a, b) => {
-        if (a.request?.blocking && !b.request?.blocking) return -1;
-        if (!a.request?.blocking && b.request?.blocking) return 1;
-        return b.createdAt.localeCompare(a.createdAt);
-      }),
-    [summary.incomingRequests],
-  );
-
-  const artifactHandoffDispatches = useMemo(
-    () => summary.pendingHandoffDispatches.filter((d) => d.targetKind === "artifact"),
-    [summary.pendingHandoffDispatches],
-  );
-
   const requestDispatchByReqId = useMemo(() => {
     const map = new Map<string, AgentDispatchItem>();
     for (const d of snapshot.agentDispatches ?? []) {
@@ -194,159 +99,32 @@ export function InboxView({
     return map;
   }, [snapshot.agentDispatches, currentMemberId]);
 
-  // Build canonical ordered list across all 3 human-intent queues
-  const allFlatItems = useMemo<FlatInboxItem[]>(() => {
-    const out: FlatInboxItem[] = [];
-
-    // 1. High-signal Steward Diplomacy Proposals (Decisions)
-    for (const proposal of summary.pendingCoordinatorProposals) {
-      const primaryNodeId =
-        proposal.actionPayload.steeringTargets?.[0]?.targetNodeId ??
-        proposal.relatedNodeIds[0] ??
-        "";
-      out.push({
-        kind: "steward",
-        queue: "decisions",
-        key: `cprop:${proposal.id}`,
-        timestamp: proposal.updatedAt,
-        nodeId: primaryNodeId,
-        proposal,
-      });
-    }
-
-    // 2. Delivery Acceptance Briefs (Gate)
-    for (const brief of summary.pendingAcceptanceBriefs) {
-      out.push({
-        kind: "acceptance",
-        queue: "gate",
-        key: `acc:${brief.id}`,
-        timestamp: brief.updatedAt,
-        nodeId: brief.sourceNodeId,
-        brief,
-      });
-    }
-
-    // 3. Consent-First Document Handoffs (Gate)
-    for (const dispatch of artifactHandoffDispatches) {
-      out.push({
-        kind: "handoff",
-        queue: "gate",
-        key: `dsp:${dispatch.id}`,
-        timestamp: dispatch.updatedAt,
-        nodeId: dispatch.nodeId,
-        dispatch,
-      });
-    }
-
-    // 4. owner_private Pre-Flight Drafts (Gate)
-    for (const draft of summary.pendingDrafts) {
-      out.push({
-        kind: "draft",
-        queue: "gate",
-        key: `draft:${draft.id}`,
-        timestamp: draft.createdAt,
-        nodeId: draft.nodeId,
-        draft,
-      });
-    }
-
-    // 5. Ghost Graph Proposals (Gate)
-    for (const cs of summary.pendingGraphChangeSets) {
-      out.push({
-        kind: "changeset",
-        queue: "gate",
-        key: `cs:${cs.id}`,
-        timestamp: cs.updatedAt,
-        nodeId: "",
-        changeSetId: cs.id,
-        cs,
-      });
-    }
-
-    // 6. Ownership Elicitations (Decisions)
-    for (const elicitation of summary.relevantElicitations) {
-      out.push({
-        kind: "elicitation",
-        queue: "decisions",
-        key: `el:${elicitation.id}`,
-        timestamp: elicitation.createdAt,
-        nodeId: elicitation.nodeId,
-        elicitation,
-      });
-    }
-
-    // 7. Pending Ownership Claim Invites (Decisions)
-    for (const node of summary.pendingClaimNodes) {
-      out.push({
-        kind: "claim",
-        queue: "decisions",
-        key: `claim:${node.id}`,
-        timestamp: node.updatedAt,
-        nodeId: node.id,
-        node,
-      });
-    }
-
-    // 8. Incoming Teammate Requests (Requests)
-    for (const req of incomingRequests) {
-      out.push({
-        kind: "request",
-        queue: "requests",
-        key: `req:${req.id}`,
-        timestamp: req.createdAt,
-        nodeId: req.nodeId,
-        req,
-      });
-    }
-
-    return out;
-  }, [
-    summary.pendingCoordinatorProposals,
-    summary.pendingAcceptanceBriefs,
-    artifactHandoffDispatches,
-    summary.pendingDrafts,
-    summary.pendingGraphChangeSets,
-    summary.relevantElicitations,
-    summary.pendingClaimNodes,
-    incomingRequests,
-  ]);
-
-  const queueCounts = useMemo(() => {
-    let gate = 0;
-    let decisions = 0;
-    let requests = 0;
-    let unread = 0;
-    for (const item of allFlatItems) {
-      if (item.queue === "gate") gate++;
-      else if (item.queue === "decisions") decisions++;
-      else requests++;
-      if (!isItemRead(item.key, item.timestamp)) unread++;
-    }
-    return { all: allFlatItems.length, gate, decisions, requests, unread };
-  }, [allFlatItems, isItemRead]);
-
-  const visibleItems = useMemo(() => {
-    return allFlatItems.filter((item) => {
-      if (filterTab !== "all" && item.queue !== filterTab) return false;
-      if (onlyUnread && isItemRead(item.key, item.timestamp)) return false;
-      return true;
-    });
-  }, [allFlatItems, filterTab, onlyUnread, isItemRead]);
-
+  const [detailKey, setDetailKey] = useState("");
+  const { groups, active, postpone } = actionQueue;
+  const queues = useMemo(() => ({
+    all: active,
+    gate: active.filter(g => g.primary.queue === "gate"),
+    decisions: active.filter(g => g.primary.queue === "decisions"),
+    requests: active.filter(g => g.primary.queue === "requests"),
+    later: groups.filter(g => g.until),
+    waiting: groups.filter(g => g.primary.queue === "waiting"),
+  }), [groups, active]);
+  const unreadGroups = queues[filterTab].filter(g => g.items.some(a => !isItemRead(a.key, a.timestamp)));
+  const shown = onlyUnread ? unreadGroups : queues[filterTab];
+  const visibleItems = shown.map(group => group.primary);
+  const current = shown[focusedIndex];
+  const activeItem = current?.items.find(i => i.key === detailKey) ?? current?.primary;
+  const branches = useMemo(() => current ? relatedBranches(snapshot, current) : [], [snapshot, current]);
   useEffect(() => {
-    if (visibleItems.length === 0) {
-      setFocusedIndex(0);
-    } else if (focusedIndex >= visibleItems.length) {
-      setFocusedIndex(visibleItems.length - 1);
-    }
-  }, [visibleItems.length, focusedIndex]);
-
-  const activeItem = visibleItems[focusedIndex] ?? null;
-
-  useEffect(() => {
-    setShowRejectBox(false);
-    setAcceptanceRejectNote("");
-  }, [activeItem?.key]);
+    if (focusedIndex >= shown.length) setFocusedIndex(Math.max(0, shown.length - 1));
+  }, [shown.length, focusedIndex]);
+  function moveLater(minutes: number) {
+    if (!current) return;
+    const saved = postpone(current, minutes);
+    onToast(!saved ? t("仅本次打开有效，浏览器未允许本地保存","Saved for this session only") :
+      minutes ? t("已在此设备稍后提醒，关键变化会提前恢复","Deferred on this device. Key changes bring it back.") :
+        t("已恢复到待处理","Restored to inbox"));
+  }
 
   // --- Action Handlers (100% existing protocol callbacks preserved) ---
 
@@ -368,9 +146,50 @@ export function InboxView({
     }
   }
 
+  async function handleRespondHandoff(
+    req: ThreadItem,
+    decision: "accept" | "decline" | "cancel",
+    reason?: string,
+  ) {
+    const requestId = req.request?.requestId;
+    if (!requestId) return;
+    if (decision === "decline" && !(reason ?? "").trim()) {
+      onToast(t("请填写简短拒绝原因", "Please enter a brief decline reason"));
+      return;
+    }
+    setBusyMap((prev) => ({ ...prev, [req.id]: true }));
+    try {
+      await rossyApi.respondHandoffRequest({
+        requestId,
+        decision,
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      });
+      onMarkItemRead(`req:${req.id}`, req.createdAt);
+      setDecliningHandoffId(null);
+      setHandoffDeclineReason("");
+      onToast(
+        decision === "accept"
+          ? t("已确认接手（不会自动授权你的个人 Agent）", "Handoff accepted (personal Agent remains unauthorized until you approve)")
+          : decision === "decline"
+            ? t("已婉拒接手，原负责人保持不变", "Handoff declined; original owner remains accountable")
+            : t("已撤回接手邀请", "Handoff invitation cancelled"),
+      );
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [req.id]: false }));
+    }
+  }
+
   async function handleResolveRequest(req: ThreadItem, replyBody?: string) {
     const requestId = req.request?.requestId;
     if (!requestId) return;
+    if (req.request?.requiresBusinessAcceptance) {
+      if (replyBody) await handleCommentOnly(req);
+      else onToast(t("此请求须由业务验收通过后关闭","This request needs business acceptance"));
+      return;
+    }
     setBusyMap((prev) => ({ ...prev, [req.id]: true }));
     try {
       await rossyApi.resolveRequest({
@@ -436,8 +255,8 @@ export function InboxView({
       onMarkItemRead(`dsp:${dispatch.id}`, dispatch.updatedAt);
       onToast(
         t(
-          `已同意并推给个人 Agent（Antigravity / Codex / WorkBuddy 将在下次对话自动直读 ${dispatch.title}）`,
-          `Approved and pushed to personal Agent (${dispatch.title})`,
+          `已授权，等待所选 Agent 领取 · ${dispatch.title}`,
+          `Authorized, awaiting retrieval (${dispatch.title})`,
         ),
       );
       onRefresh();
@@ -470,8 +289,8 @@ export function InboxView({
       await rossyApi.dispatchRequestToAgent(requestId);
       onToast(
         t(
-          "已同意并将该请求推给个人 Agent（插件将在下次对话自动直读）",
-          "Approved & pushed request to personal Agent",
+          "请求已授权，等待所选 Agent 领取",
+          "Request authorized, awaiting retrieval",
         ),
       );
       onRefresh();
@@ -482,76 +301,15 @@ export function InboxView({
     }
   }
 
-  async function handleToggleAcceptanceItem(
-    brief: AcceptanceBrief,
-    itemId: string,
-    currentStatus: string,
-  ) {
-    setBusyMap((prev) => ({ ...prev, [`acc_item:${itemId}`]: true }));
-    try {
-      const nextStatus = currentStatus === "passed" ? "pending" : "passed";
-      await rossyApi.updateAcceptanceCheckItem(brief.id, itemId, { status: nextStatus });
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyMap((prev) => ({ ...prev, [`acc_item:${itemId}`]: false }));
-    }
-  }
-
-  async function handleSendAcceptanceBrief(brief: AcceptanceBrief) {
-    setBusyMap((prev) => ({ ...prev, [`acc:${brief.id}`]: true }));
-    try {
-      await rossyApi.sendAcceptanceBrief(brief.id);
-      onMarkItemRead(`acc:${brief.id}`, brief.updatedAt);
-      onToast(t("已放行交付验收清单给下游验收人", "Released acceptance checklist to reviewers"));
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyMap((prev) => ({ ...prev, [`acc:${brief.id}`]: false }));
-    }
-  }
-
-  async function handleDecideAcceptance(
-    brief: AcceptanceBrief,
-    decision: "accept" | "request_changes",
-  ) {
-    setBusyMap((prev) => ({ ...prev, [`acc:${brief.id}`]: true }));
-    try {
-      const failedIds = brief.checklist
-        .filter((item) => item.status === "failed")
-        .map((item) => item.id);
-      await rossyApi.decideAcceptanceBrief(brief.id, {
-        decision,
-        ...(acceptanceRejectNote.trim() ? { note: acceptanceRejectNote.trim() } : {}),
-        ...(decision === "request_changes" && failedIds.length > 0
-          ? { failedItemIds: failedIds }
-          : {}),
-      });
-      onMarkItemRead(`acc:${brief.id}`, brief.updatedAt);
-      setShowRejectBox(false);
-      setAcceptanceRejectNote("");
-      onToast(
-        decision === "accept"
-          ? t("验收已通过，下游节点已解锁", "Delivery accepted; downstream unblocked")
-          : t("已退回修改，并在上游研发节点创建阻塞返工单", "Requested changes; rework request created"),
-      );
-      onRefresh();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyMap((prev) => ({ ...prev, [`acc:${brief.id}`]: false }));
-    }
-  }
-
   // Keyboard-first triage: J / K navigate, Enter opens detail/preview, R replies, E resolves request
   useEffect(() => {
     if (!isVisible || hasOpenModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented ||
+          document.querySelector('[role="dialog"]') || (e.target as HTMLElement)?.isContentEditable ||
+          (e.key === "Enter" && (tag === "BUTTON" || tag === "A"))) return;
       if (visibleItems.length === 0) return;
 
       const key = e.key.toLowerCase();
@@ -562,7 +320,7 @@ export function InboxView({
         e.preventDefault();
         setFocusedIndex((i) => Math.max(0, i - 1));
       } else if (key === "enter") {
-        const curr = visibleItems[focusedIndex];
+        const curr = activeItem;
         if (curr) {
           e.preventDefault();
           if (curr.kind === "changeset") {
@@ -572,14 +330,14 @@ export function InboxView({
           }
         }
       } else if (key === "r") {
-        const curr = visibleItems[focusedIndex];
+        const curr = activeItem;
         if (curr?.kind === "request") {
           e.preventDefault();
           setReplyingReqId(curr.req.id);
           setQuickReplyText("");
         }
       } else if (key === "e") {
-        const curr = visibleItems[focusedIndex];
+        const curr = activeItem;
         if (curr?.kind === "request") {
           e.preventDefault();
           void handleResolveRequest(curr.req);
@@ -588,18 +346,34 @@ export function InboxView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isVisible, hasOpenModal, visibleItems, focusedIndex, onSelectNode, onOpenChangeSetReview]);
+  }, [isVisible, hasOpenModal, activeItem, visibleItems, focusedIndex, onSelectNode, onOpenChangeSetReview]);
 
   const tabs: Array<{ id: InboxQueueTab; label: string; count: number }> = [
-    { id: "all", label: t("全部", "All"), count: queueCounts.all },
-    { id: "gate", label: t("待我把关", "My Gate"), count: queueCounts.gate },
-    { id: "decisions", label: t("待我拍板", "Decisions"), count: queueCounts.decisions },
-    { id: "requests", label: t("协作请求", "Requests"), count: queueCounts.requests },
+    { id: "all", label: t("待处理", "To do"), count: queues.all.length },
+    { id: "gate", label: t("确认", "Review"), count: queues.gate.length },
+    { id: "decisions", label: t("决策", "Decide"), count: queues.decisions.length },
+    { id: "requests", label: t("请求", "Requests"), count: queues.requests.length },
+    { id: "waiting", label: t("等待", "Waiting"), count: queues.waiting.length },
+    { id: "later", label: t("稍后", "Later"), count: queues.later.length },
   ];
 
   // Row descriptor for the numbered hairline left list
   function describeRow(item: FlatInboxItem) {
     switch (item.kind) {
+      case "impact":
+        return {
+          kicker: item.review.decision === "unknown" ? t("确认影响范围", "Confirm scope") : t("复核引用版本", "Review reference"),
+          kickerTone: "text-accent", isPrivate: false,
+          title: nodeTitle(item.review.sourceNodeId) + " → " + nodeTitle(item.nodeId),
+          memberIds: [item.review.createdBy], statusTag: t("版本", "Version"), statusTone: "text-ink-3",
+        };
+      case "recovery":
+        return {
+          kicker: t("会话接续", "Resume session"), kickerTone: "text-wait", isPrivate: true,
+          title: nodeTitle(item.nodeId) + " · " + (item.session.agentName ?? "Agent"),
+          memberIds: [item.session.memberId], statusTag: item.session.state === "stale" ? t("连接中断","Offline") :
+            item.session.state === "error" ? t("执行异常","Error") : t("等待输入", "Needs input"), statusTone: "text-wait",
+        };
       case "steward": {
         const rounds = item.proposal.actionPayload.negotiationRoundsCompleted;
         const hash = item.proposal.actionPayload.consensusContract?.contractHash;
@@ -613,10 +387,10 @@ export function InboxView({
         return {
           kicker:
             item.proposal.kind === "negotiation_decision_matrix"
-              ? t("待我拍板 · 方案矩阵", "Decision · Matrix")
+              ? t("待决策 · 方案矩阵", "Decision · Matrix")
               : item.proposal.kind === "negotiation_consensus"
-                ? t("待我拍板 · 共识契约", "Decision · Consensus")
-                : t("待我拍板 · 协作提醒", "Decision · Steward"),
+                ? t("待决策 · 共识契约", "Decision · Consensus")
+                : t("待决策 · 协作提醒", "Decision · Steward"),
           kickerTone:
             item.proposal.severity === "urgent" ? "text-collide" : "text-accent",
           isPrivate: false,
@@ -636,8 +410,8 @@ export function InboxView({
         return {
           kicker:
             item.brief.status === "draft_dev_review"
-              ? t("待我把关 · 研发预检", "Gate · L2 Pre-Flight")
-              : t("待我把关 · 交付验收", "Gate · Acceptance"),
+              ? t("待确认 · 交付预检", "Gate · L2 Pre-Flight")
+              : t("待确认 · 交付验收", "Gate · Acceptance"),
           kickerTone: "text-done",
           isPrivate: false,
           title: nodeTitle(item.brief.sourceNodeId),
@@ -652,12 +426,12 @@ export function InboxView({
       case "handoff": {
         const approved = item.dispatch.status === "approved_for_agent";
         return {
-          kicker: t("待我把关 · 直读授权", "Gate · Handoff"),
+          kicker: (demoDispatch(item.dispatch, snapshot) ? t("演示 · ","Demo · ") : "") + t("交接授权", "Handoff"),
           kickerTone: approved ? "text-wait" : "text-accent",
           isPrivate: false,
           title: `${item.dispatch.title}${item.dispatch.artifactVersion ? ` v${item.dispatch.artifactVersion}` : ""}`,
           memberIds: [item.dispatch.senderMemberId],
-          statusTag: approved ? "QUEUED" : "HOOK GATE",
+          statusTag: approved ? t("已授权","Approved") : t("待授权","Review"),
           statusTone: approved ? "text-wait" : "text-accent",
         };
       }
@@ -677,7 +451,7 @@ export function InboxView({
       case "changeset": {
         const nodeCount = item.cs.ops.filter((o) => o.op === "add_node").length;
         return {
-          kicker: t("待我把关 · 幽灵建图", "Gate · Ghost Graph"),
+          kicker: t("待确认 · 流程变更", "Gate · Ghost Graph"),
           kickerTone: "text-ghost",
           isPrivate: false,
           title: item.cs.summary,
@@ -689,7 +463,7 @@ export function InboxView({
       }
       case "elicitation": {
         return {
-          kicker: t("待我拍板 · 分工确认", "Decision · Ownership"),
+          kicker: t("待决策 · 分工确认", "Decision · Ownership"),
           kickerTone: "text-wait",
           isPrivate: false,
           title: item.elicitation.question,
@@ -700,7 +474,7 @@ export function InboxView({
       }
       case "claim": {
         return {
-          kicker: t("待我拍板 · 认领邀请", "Decision · Claim"),
+          kicker: t("待决策 · 认领邀请", "Decision · Claim"),
           kickerTone: "text-wait",
           isPrivate: false,
           title: item.node.title,
@@ -727,24 +501,7 @@ export function InboxView({
   }
 
   function stageKindLabel(item: FlatInboxItem): string {
-    switch (item.kind) {
-      case "steward":
-        return "STEWARD DIPLOMACY SHEET";
-      case "acceptance":
-        return "DELIVERY ACCEPTANCE SHEET";
-      case "handoff":
-        return "CONSENT AIRLOCK SHEET";
-      case "draft":
-        return "OWNER PRIVATE PRE-FLIGHT";
-      case "changeset":
-        return "GHOST GRAPH PROPOSAL";
-      case "elicitation":
-        return "OWNERSHIP TRIAGE SHEET";
-      case "claim":
-        return "OWNERSHIP CLAIM INVITE";
-      case "request":
-        return "COLLABORATION REQUEST";
-    }
+    return describeRow(item).kicker;
   }
 
   return (
@@ -755,7 +512,7 @@ export function InboxView({
         <div
           role="tablist"
           aria-label={t("待处理队列切换", "Inbox queue filter")}
-          className="flex items-center justify-between gap-1 border-b border-rule px-3 py-2"
+          className="flex flex-wrap items-center justify-between gap-1 border-b border-rule px-2 py-2"
         >
           {tabs.map((tab) => {
             const active = filterTab === tab.id;
@@ -790,7 +547,7 @@ export function InboxView({
 
         {/* Sub-strip: sort cue + unread filter */}
         <div className="flex items-center justify-between gap-2 border-b border-rule bg-paper/60 px-4 py-1.5 text-caption text-ink-3">
-          <span>{t("按优先级与阻塞顺序排列", "Ordered by gate & urgency")}</span>
+          <span>{t("按阻塞及紧急程度排序", "Ordered by gate & urgency")}</span>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
             <input
               type="checkbox"
@@ -803,7 +560,7 @@ export function InboxView({
             />
             <span>
               {t("仅未读", "Unread")}{" "}
-              <span className="font-mono tabular-nums">({queueCounts.unread})</span>
+              <span className="font-mono tabular-nums">({unreadGroups.length})</span>
             </span>
           </label>
         </div>
@@ -827,7 +584,7 @@ export function InboxView({
           ) : (
             visibleItems.map((item, idx) => {
               const row = describeRow(item);
-              const unread = !isItemRead(item.key, item.timestamp);
+              const unread = shown[idx].items.some(i => !isItemRead(i.key, i.timestamp));
               const active = idx === focusedIndex;
               const isSelectedNode = Boolean(item.nodeId && selectedNodeId === item.nodeId);
               const numLabel = String(idx + 1).padStart(2, "0");
@@ -843,6 +600,7 @@ export function InboxView({
                   }
                   onClick={() => {
                     setFocusedIndex(idx);
+                    setDetailKey("");
                     onMarkItemRead(item.key, item.timestamp);
                   }}
                   className={`relative block w-full border-b border-rule px-4 py-3 text-left transition-colors ${
@@ -861,7 +619,7 @@ export function InboxView({
                           active ? "text-accent" : "text-ink-3"
                         }`}
                       >
-                        {numLabel}
+                        {numLabel}{shown[idx].items.length > 1 ? " ×" + shown[idx].items.length : ""}
                       </span>
                       {row.isPrivate ? (
                         <span
@@ -967,7 +725,7 @@ export function InboxView({
             <div className="mt-3 text-title font-semibold text-ink">
               {onlyUnread
                 ? t("没有未读事项", "No unread items")
-                : t("所有待处理已清零", "You're all caught up")}
+                : filterTab === "all" ? t("暂无待处理事项", "You're all caught up") : t("当前分类暂无事项","This queue is empty")}
             </div>
             <p className="mt-1.5 text-body text-ink-2">
               {t(
@@ -981,7 +739,7 @@ export function InboxView({
             {/* Folio Top Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-ink-3">
               <div className="font-mono tabular-nums">
-                FOLIO {String(focusedIndex + 1).padStart(2, "0")} /{" "}
+                {String(focusedIndex + 1).padStart(2, "0")} /{" "}
                 {String(visibleItems.length).padStart(2, "0")} · {stageKindLabel(activeItem)}
               </div>
               <div className="flex items-center gap-2">
@@ -1003,12 +761,64 @@ export function InboxView({
                     }}
                     className="inline-flex items-center gap-1 rounded-tag border border-rule bg-surface px-2 py-0.5 font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
                   >
-                    <span>{t("在画布检查器中打开", "Open in Inspector")}</span>
+                    <span>{t("在项目总览中定位", "Show in overview")}</span>
                     <ArrowUpRight className="h-3 w-3" />
                   </button>
                 )}
               </div>
             </div>
+
+            {current && <div className="rd-panel rd-stack">
+              <div className="rd-row">
+                <span className="rd-fill text-caption text-ink-2">
+                  {current.until ? t("下次提醒", "Reminder") + " · " + new Date(current.until).toLocaleString() :
+                    current.primary.queue === "waiting" ? t("已授权，等待领取或回执", "Authorized, awaiting receipt") :
+                    current.blocking ? t("有协作请求阻塞后续工作", "A request is blocking work") :
+                    t("本人的待处理事项", "Your action")}
+                </span>
+                {current.until ? <button type="button" className="rd-button" onClick={() => moveLater(0)}>
+                  {t("恢复处理","Restore")}</button> :
+                  current.primary.queue !== "waiting" && <select className="rd-input" style={{width:"auto"}}
+                    aria-label={t("稍后处理", "Remind me later")} value="" onChange={e => moveLater(Number(e.target.value))}>
+                    <option disabled value="">{t("稍后处理", "Remind me later")}</option>
+                    <option value={30}>{t("30 分钟后", "30 min")}</option>
+                    <option value={120}>{t("2 小时后","2 hours")}</option>
+                    <option value={1440}>{t("24 小时后","24 hours")}</option>
+                  </select>}
+              </div>
+              {current.items.length > 1 && <div className="rd-row">
+                <span className="rd-muted">{t("同一事项","Related")} · {current.items.length}</span>
+                {current.items.map(a => <button key={a.key} className="rd-button" type="button"
+                  data-primary={a.key === activeItem.key} aria-pressed={a.key === activeItem.key}
+                  onClick={() => { setDetailKey(a.key); onMarkItemRead(a.key, a.timestamp); }}>
+                  {stageKindLabel(a)} · {nodeTitle(a.nodeId)}
+                </button>)}
+              </div>}
+              {branches.length > 0 && <details key={current.id} open={current.blocking || current.items.length > 1}>
+                <summary className="cursor-pointer text-caption font-medium text-ink">
+                  {t("相关分支","Related work")} · {branches.length}
+                  {current.blocking && (" · " + t("处理后可继续","Can proceed after resolution") + " " + branches.filter(b=>b.clear).length)}
+                </summary>
+                {branches.map(({node, dependencies, remaining, blocked, complete, clear}) => <div key={node.id} className="rd-row mt-2">
+                  <button className="rd-button" type="button" onClick={()=>onSelectNode(node.id)}>{node.title} ↗</button>
+                  <span className="rd-muted">{node.ownerMemberIds.map(memberName).join(" / ") || t("待认领","Unassigned")}</span>
+                  <span className="rd-fill text-caption">
+                    {clear ? t("处理后可继续","Can proceed after resolution") : complete ? t("已完成","Completed") :
+                      [dependencies.length ? t("等待前置 ","Waiting on ") + dependencies.map(d => d ?? t("其他节点","another node")).join(" / ") : "",
+                      remaining ? t("其他待确认 ","Other blockers ") + remaining : "",
+                      blocked ? t("节点仍有阻塞","Additional blocker") : ""].filter(Boolean).join(" · ") ||
+                      t("需核对后续状态","Check follow-up status")}
+                  </span>
+                </div>)}
+              </details>}
+            </div>}
+
+            {activeItem.kind === "impact" && <ReviewItem key={activeItem.key} row={activeItem.review}
+              ctx={{snapshot, currentMemberId, onToast, onRefresh}} />}
+            {activeItem.kind === "recovery" && <div className="rd-panel rd-stack">
+              <strong>{nodeTitle(activeItem.nodeId)} · {activeItem.session.agentName ?? "Agent"}</strong>
+              <Continuation key={activeItem.key} session={activeItem.session} snapshot={snapshot} onToast={onToast} onRefresh={onRefresh}/>
+            </div>}
 
             {/* 1. Steward R1->R3 Diplomacy Stage */}
             {activeItem.kind === "steward" && (
@@ -1030,232 +840,22 @@ export function InboxView({
 
             {/* 2. Delivery Acceptance Checklist Sheet */}
             {activeItem.kind === "acceptance" && (() => {
-              const brief = activeItem.brief;
-              const isDevPreFlight = brief.status === "draft_dev_review";
-              const passedCount = brief.checklist.filter((c) => c.status === "passed").length;
-              const busy = Boolean(busyMap[`acc:${brief.id}`]);
-              return (
-                <div className="overflow-hidden rounded-card border border-rule bg-surface shadow-paper">
-                  <div className="px-6 pt-5 pb-5 sm:px-7">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-ink-3 tabular-nums">
-                        <span className="h-1.5 w-1.5 rounded-full bg-done" />
-                        <span>
-                          ACCEPTANCE BRIEF · v{brief.version} · DEV → NON-DEV
-                        </span>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded-tag border px-2 py-0.5 font-medium ${
-                            isDevPreFlight
-                              ? "border-wait/30 bg-wait-soft text-wait"
-                              : "border-done/30 bg-done-soft text-done"
-                          }`}
-                        >
-                          {isDevPreFlight
-                            ? t("L2 研发预检 · 未发给非研发", "L2 Dev Pre-Flight")
-                            : t("研发已放行 · 待你验收", "Ready for Acceptance")}
-                        </span>
-                        <DyadBadge
-                          memberId={brief.authorMemberId}
-                          memberName={memberName(brief.authorMemberId)}
-                          agent={primaryAgentOf(brief.authorMemberId)}
-                          size="xs"
-                          showLabel
-                        />
-                      </div>
-                    </div>
-
-                    <h3 className="mt-3 text-title font-semibold tracking-tight text-ink">
-                      {nodeTitle(brief.sourceNodeId)} · {t("交付验收清单", "Delivery Acceptance")}
-                    </h3>
-                    <p className="mt-1.5 text-body leading-relaxed text-ink-2">
-                      {brief.humanSummary}
-                    </p>
-
-                    {brief.testEntryUrl && (
-                      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-btn border border-rule bg-paper px-3 py-2 text-caption">
-                        <span className="text-ink-3">{t("体验入口：", "Preview URL:")}</span>
-                        <a
-                          href={brief.testEntryUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="truncate font-mono text-accent hover:underline"
-                        >
-                          {brief.testEntryUrl}
-                        </a>
-                        {brief.testCredentialsHint && (
-                          <span className="text-ink-3">· {brief.testCredentialsHint}</span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Tactile Verification Checklist */}
-                    <div className="mt-5 border-t border-rule pt-4">
-                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-caption">
-                        <span className="text-body font-semibold text-ink">
-                          {t("交付核验清单", "Verification Checklist")}
-                        </span>
-                        <span className="font-mono text-ink-2 tabular-nums">
-                          {passedCount} / {brief.checklist.length} {t("已核验", "verified")}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-rule border border-rule bg-paper">
-                        {brief.checklist.map((item) => {
-                          const checked = item.status === "passed";
-                          const itemBusy = Boolean(busyMap[`acc_item:${item.id}`]);
-                          return (
-                            <div
-                              key={item.id}
-                              className="flex items-start justify-between gap-3 px-3.5 py-2.5"
-                            >
-                              <button
-                                type="button"
-                                disabled={itemBusy || isDevPreFlight}
-                                onClick={() =>
-                                  void handleToggleAcceptanceItem(brief, item.id, item.status)
-                                }
-                                className="flex min-w-0 flex-1 items-start gap-2.5 text-left disabled:cursor-default"
-                              >
-                                <span
-                                  className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-tag border transition-colors ${
-                                    checked
-                                      ? "border-done bg-done text-white"
-                                      : "border-rule-strong bg-surface"
-                                  }`}
-                                >
-                                  {checked && <Check className="h-3 w-3" />}
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="text-body font-medium text-ink">
-                                    {item.title}
-                                  </div>
-                                  {item.expectedBehavior && (
-                                    <div className="mt-0.5 text-caption text-ink-2">
-                                      {item.expectedBehavior}
-                                    </div>
-                                  )}
-                                </div>
-                              </button>
-                              <span
-                                className={`shrink-0 font-mono text-caption ${
-                                  checked ? "text-done" : "text-ink-3"
-                                }`}
-                              >
-                                {checked ? t("✓ 已核验", "✓ Passed") : t("待检查", "Pending")}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {showRejectBox && !isDevPreFlight && (
-                      <div className="mt-4 space-y-2 border-t border-rule pt-3.5">
-                        <textarea
-                          rows={2}
-                          value={acceptanceRejectNote}
-                          onChange={(e) => setAcceptanceRejectNote(e.target.value)}
-                          placeholder={t(
-                            "写明不通过的原因或需返工的细节，退回后将自动在上游研发节点创建阻塞返工单…",
-                            "Explain what needs rework; creates a blocking request on the dev node…",
-                          )}
-                          className="w-full rounded-btn border border-rule bg-paper px-3 py-2 text-body text-ink focus:border-ink focus:bg-surface focus:outline-none"
-                        />
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleDecideAcceptance(brief, "request_changes")}
-                            className="inline-flex items-center gap-1 rounded-btn bg-collide px-3 py-1.5 text-caption font-medium text-white hover:opacity-90 disabled:opacity-50"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {t("确认退回修改", "Confirm Rework")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowRejectBox(false)}
-                            className="rounded-btn border border-rule px-2.5 py-1.5 text-caption text-ink-2 hover:text-ink"
-                          >
-                            {t("取消", "Cancel")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Pinned Dark-Carbon Delivery Acceptance Gate Bar */}
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-3 border-t px-6 py-4 sm:px-7"
-                    style={{
-                      backgroundColor: "var(--vault-bg)",
-                      borderColor: "var(--vault-border)",
-                      color: "var(--vault-ink)",
-                    }}
-                  >
-                    <div className="space-y-0.5">
-                      <div
-                        className="font-mono text-caption"
-                        style={{ color: "var(--vault-ink-2)" }}
-                      >
-                        {isDevPreFlight
-                          ? "L2 DEV PRE-FLIGHT · PRIVATE UNTIL RELEASED"
-                          : `DELIVERY ACCEPTANCE GATE · UNBLOCKS ${brief.targetNodeIds.length} NODE(S)`}
-                      </div>
-                      <div className="text-caption" style={{ color: "var(--vault-ink-2)" }}>
-                        {isDevPreFlight
-                          ? t("确认摘要与清单准确后，放行给下游非研发验收人", "Release to non-dev reviewers once accurate")
-                          : t("通过后自动解锁下游节点；退回则自动创建阻塞返工请求", "Pass unblocks downstream; reject creates rework request")}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {isDevPreFlight ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleSendAcceptanceBrief(brief)}
-                          className="inline-flex items-center gap-2 rounded-btn bg-accent px-3.5 py-1.5 text-caption font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-                        >
-                          <ClipboardCheck className="h-3.5 w-3.5" />
-                          {busy ? t("放行中…", "Releasing…") : t("确认并放行验收", "Release Acceptance Brief")}
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => setShowRejectBox((v) => !v)}
-                            className="inline-flex items-center gap-1.5 rounded-btn border px-3 py-1.5 text-caption font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
-                            style={{
-                              borderColor: "var(--vault-border)",
-                              color: "var(--vault-ink)",
-                            }}
-                          >
-                            {t("退回上游修改", "Request Changes")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleDecideAcceptance(brief, "accept")}
-                            className="inline-flex items-center gap-2 rounded-btn bg-done px-3.5 py-1.5 text-caption font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            {busy ? t("提交中…", "Submitting…") : t("验收通过并解锁下游", "Accept & Unblock")}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
+              const node = snapshot.nodes.find(n => n.id === activeItem.brief.sourceNodeId);
+              return node && <div className="rd-panel">
+                <NodeAcceptanceSection key={activeItem.brief.id} node={node} briefId={activeItem.brief.id}
+                  snapshot={snapshot} currentMemberId={currentMemberId} memberName={memberName}
+                  onRefresh={onRefresh} onToast={onToast}/>
+              </div>;
             })()}
 
+            {activeItem.kind === "handoff" && <GrantStatus dispatch={activeItem.dispatch} snapshot={snapshot}
+              onToast={onToast} onRefresh={onRefresh}/>}
             {/* 3. Consent-First Zero-Copy Handoff Airlock Sheet */}
             {activeItem.kind === "handoff" && (() => {
               const dsp = activeItem.dispatch;
               const busy = Boolean(busyMap[`dsp:${dsp.id}`]);
               const isApproved = dsp.status === "approved_for_agent";
+              const receiver = snapshot.agents.find(a => a.id === dsp.grant?.agentId);
               return (
                 <div
                   data-testid="inbox-doc-handoffs"
@@ -1266,14 +866,14 @@ export function InboxView({
                       <span className="inline-flex items-center gap-1.5 font-mono text-ink-3 tabular-nums">
                         <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                         <span>
-                          CONSENT AIRLOCK · ZERO-COPY HANDOFF
+                          {t("成果交接","Document handoff")}
                           {dsp.artifactVersion ? ` · v${dsp.artifactVersion}` : ""}
                         </span>
                       </span>
                       {isApproved && (
                         <span className="inline-flex items-center gap-1 rounded-tag border border-wait/30 bg-wait-soft px-2 py-0.5 font-medium text-wait">
                           <Bot className="h-3 w-3" />
-                          {t("已批准 · 等待本机 Agent 直读", "Approved · awaiting Agent read")}
+                          {dsp.releasedAt ? t("已领取 · 等待回执", "Collected · awaiting receipt") : t("已授权 · 等待领取", "Approved · awaiting retrieval")}
                         </span>
                       )}
                     </div>
@@ -1306,11 +906,11 @@ export function InboxView({
                       </span>
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-rule bg-surface px-2.5 py-1 font-medium text-ink">
                         <AgentBrandIcon
-                          kind={myPrimaryAgent?.kind ?? "codex"}
+                          kind={receiver?.kind ?? "codex"}
                           className="h-3.5 w-3.5"
                         />
                         <span>
-                          {myPrimaryAgent?.name ?? t("你的个人 Agent", "Your personal Agent")}
+                          {receiver?.name ?? t("本人的 Agent", "Personal agent")}
                         </span>
                       </span>
                     </div>
@@ -1321,7 +921,7 @@ export function InboxView({
                         <span className="font-medium text-ink">{nodeTitle(dsp.nodeId)}</span>
                       </span>
                       <span className="font-mono">
-                        HOOK GUARD · {t("批准前不可读正文", "Blocked until consent")}
+                        {!isApproved && t("待本人确认接收方和用途", "Confirm recipient and purpose")}
                       </span>
                     </div>
                   </div>
@@ -1341,13 +941,12 @@ export function InboxView({
                         style={{ color: "var(--vault-accent)" }}
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>CONSENT-FIRST HOOK INJECTION</span>
+                        <span>{t("个人授权","Personal authorization")}</span>
                       </div>
                       <div className="text-caption" style={{ color: "var(--vault-ink-2)" }}>
-                        {t(
-                          "点击同意后，本机 Agent 将在下次对话自动直读并回写已读回执",
-                          "Auto-injects via local Hook on next prompt with read receipt",
-                        )}
+                        {isApproved ? dsp.releasedAt ? t("已交付正文，无法撤回，请等待读取回执","Content delivered. Awaiting receipt.") :
+                          t("在所选 Agent 中发起对话。领取前可以撤销授权。","Start a chat in the selected Agent. Revoke before retrieval.") :
+                          t("确认前可查看共享内容和允许的用途。","Review the contents and purpose before granting access.")}
                       </div>
                     </div>
 
@@ -1356,7 +955,7 @@ export function InboxView({
                         type="button"
                         onClick={() => {
                           onMarkItemRead(`dsp:${dsp.id}`, dsp.updatedAt);
-                          onSelectNode(dsp.nodeId);
+                          onSelectNode(dsp.sourceNodeId);
                         }}
                         className="rounded-btn border px-3 py-1.5 text-caption font-medium transition-opacity hover:opacity-90"
                         style={{
@@ -1364,11 +963,12 @@ export function InboxView({
                           color: "var(--vault-ink)",
                         }}
                       >
-                        {t("查看原文", "View Doc")}
+                        {t("查看来源节点", "Source node")}
                       </button>
                       <button
                         type="button"
                         disabled={busy}
+                        hidden={isApproved}
                         onClick={() => void handleDismissDispatch(dsp)}
                         className="rounded-btn border px-3 py-1.5 text-caption transition-opacity hover:opacity-90 disabled:opacity-50"
                         style={{
@@ -1390,11 +990,8 @@ export function InboxView({
                           </span>
                           <span>
                             {busy
-                              ? t("推送中…", "Pushing…")
-                              : t(
-                                  `同意并推给 ${myPrimaryAgent?.name ?? "Agent"}`,
-                                  `Approve & Push to ${myPrimaryAgent?.name ?? "Agent"}`,
-                                )}
+                              ? t("等待确认…", "Awaiting confirmation…")
+                              : t("选择 Agent 并授权", "Review access")}
                           </span>
                         </button>
                       )}
@@ -1593,33 +1190,52 @@ export function InboxView({
             {/* 8. Direct Teammate Request Stage */}
             {activeItem.kind === "request" && (() => {
               const req = activeItem.req;
-              const isBlocking = Boolean(req.request?.blocking);
+              const reqMeta = req.request;
+              const reqIntent = reqMeta?.intent ?? "ask";
+              const isHandoffInvite = reqIntent === "handoff" && reqMeta?.handoffDecision !== "accepted" && reqMeta?.handoffDecision !== "declined" && reqMeta?.handoffDecision !== "cancelled";
+              const isBlocking = Boolean(reqMeta?.blocking);
               const isReplying = replyingReqId === req.id;
+              const isDecliningHandoff = decliningHandoffId === req.id;
               const busy = Boolean(busyMap[req.id]);
-              const otherTargets = (req.request?.targetMemberIds ?? []).filter(
+              const isTargetMe = (reqMeta?.targetMemberIds ?? []).includes(currentMemberId);
+              const otherTargets = (reqMeta?.targetMemberIds ?? []).filter(
                 (id) => id !== currentMemberId && id !== req.authorMemberId,
               );
-              const reqDsp = req.request?.requestId
-                ? requestDispatchByReqId.get(req.request.requestId)
+              const reqDsp = reqMeta?.requestId
+                ? requestDispatchByReqId.get(reqMeta.requestId)
                 : undefined;
               const reqPushBusy = Boolean(busyMap[`req_dsp:${req.id}`]);
+              const intentBadge =
+                reqIntent === "handoff"
+                  ? reqMeta?.handoffMode === "add_co_owner"
+                    ? t("邀请共同交付", "Co-owner Invite")
+                    : t("邀请接手主责", "Primary Handoff Invite")
+                  : reqIntent === "deliver"
+                    ? t("请产出前置", "Upstream Deliverable")
+                    : reqIntent === "accept"
+                      ? t("请业务验收", "Acceptance Request")
+                      : t("请答复", "Question");
 
               return (
                 <div className="overflow-hidden rounded-card border border-rule bg-surface shadow-paper">
+                  {reqDsp && <GrantStatus dispatch={reqDsp} snapshot={snapshot} onToast={onToast} onRefresh={onRefresh} />}
                   <div className="px-6 pt-5 pb-5 sm:px-7">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-ink-3">
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              isBlocking ? "bg-collide" : "bg-ink-3"
-                            }`}
-                          />
-                          <span>{isBlocking ? "BLOCKING REQUEST" : "TEAMMATE REQUEST"}</span>
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-tag px-2 py-0.5 font-medium ${
+                            reqIntent === "handoff"
+                              ? "bg-wait-soft text-wait"
+                              : reqIntent === "deliver"
+                                ? "bg-ghost-soft text-ghost"
+                                : "bg-sunken text-ink-2"
+                          }`}
+                        >
+                          {intentBadge}
                         </span>
                         {isBlocking && (
                           <span className="rounded-tag bg-collide-soft px-2 py-0.5 font-medium text-collide">
-                            {t("阻塞下游推进", "Blocking")}
+                            {t("阻塞当前推进", "Blocking")}
                           </span>
                         )}
                       </div>
@@ -1638,7 +1254,7 @@ export function InboxView({
                       />
                       {otherTargets.length > 0 && (
                         <span className="text-caption text-ink-3">
-                          {t("抄送：", "CC: ")}
+                          {t("其他接收人：", "Also targeted: ")}
                           {otherTargets.map(memberName).join("、")}
                         </span>
                       )}
@@ -1648,12 +1264,54 @@ export function InboxView({
                       {req.body}
                     </div>
 
-                    <div className="mt-3 text-caption text-ink-3">
-                      {t("所属节点：", "Node: ")}
-                      <span className="font-medium text-ink">{nodeTitle(req.nodeId)}</span>
+                    <div className="mt-3 space-y-1 text-caption text-ink-3">
+                      <div>
+                        {t("所属节点：", "Node: ")}
+                        <span className="font-medium text-ink">{nodeTitle(req.nodeId)}</span>
+                      </div>
+                      {isHandoffInvite && (
+                        <div className="text-ink-2">
+                          {t(
+                            "接受前仍由原负责人负责；确认接手不会自动授权你的个人 Agent 读取任何材料。",
+                            "Original owner stays accountable until you accept; accepting never auto-authorizes your Agent.",
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    {isReplying && (
+                    {isHandoffInvite && isDecliningHandoff && (
+                      <div className="mt-4 space-y-2 border-t border-rule pt-4">
+                        <input
+                          autoFocus
+                          value={handoffDeclineReason}
+                          onChange={(e) => setHandoffDeclineReason(e.target.value)}
+                          placeholder={t("填写婉拒接手的简短原因（必填）", "Enter a brief reason for declining")}
+                          className="w-full rounded-btn border border-rule bg-paper px-3 py-2 text-body text-ink outline-none focus:border-ink focus:bg-surface"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy || !handoffDeclineReason.trim()}
+                            onClick={() => void handleRespondHandoff(req, "decline", handoffDeclineReason)}
+                            className="rounded-btn bg-ink px-3.5 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                          >
+                            {t("确认婉拒", "Confirm Decline")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecliningHandoffId(null);
+                              setHandoffDeclineReason("");
+                            }}
+                            className="rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-ink-2 hover:bg-sunken"
+                          >
+                            {t("取消", "Cancel")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {!isHandoffInvite && isReplying && (
                       <div className="mt-4 space-y-2 border-t border-rule pt-4">
                         <textarea
                           autoFocus
@@ -1670,7 +1328,7 @@ export function InboxView({
                             }
                           }}
                           rows={3}
-                          placeholder={t(
+                          placeholder={req.request?.requiresBusinessAcceptance ? t("填写补充说明，业务验收后关闭","Reply without closing") : t(
                             `输入回复内容（${getShortcutHints().submitReply} 直接回复并解决）`,
                             `Write reply (${getShortcutHints().submitReply} to reply & resolve)`,
                           )}
@@ -1679,6 +1337,7 @@ export function InboxView({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            hidden={req.request?.requiresBusinessAcceptance}
                             disabled={busy || !quickReplyText.trim()}
                             onClick={() => void handleResolveRequest(req, quickReplyText)}
                             className="rounded-btn bg-ink px-3.5 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
@@ -1700,29 +1359,65 @@ export function InboxView({
 
                   {/* Request Action Bar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule bg-paper/70 px-6 py-3.5 sm:px-7">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setReplyingReqId(isReplying ? null : req.id);
-                          setQuickReplyText("");
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" />
-                        {isReplying ? t("收起回复", "Close Reply") : t("回复 (R)", "Reply (R)")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleResolveRequest(req)}
-                        className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-done hover:bg-done-soft disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {t("标记已处理 (E)", "Resolve (E)")}
-                      </button>
-                    </div>
+                    {isHandoffInvite ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isTargetMe && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRespondHandoff(req, "accept")}
+                              className="inline-flex items-center gap-1.5 rounded-btn bg-ink px-3.5 py-1.5 text-caption font-medium text-ink-fg hover:bg-ink-hover disabled:opacity-50"
+                            >
+                              <UserCheck className="h-3.5 w-3.5" />
+                              {busy ? t("确认中…", "Accepting…") : t("接受接手", "Accept Handoff")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setDecliningHandoffId(isDecliningHandoff ? null : req.id)}
+                              className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                            >
+                              {t("暂不接手", "Decline")}
+                            </button>
+                          </>
+                        )}
+                        {req.authorMemberId === currentMemberId && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRespondHandoff(req, "cancel")}
+                            className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-ink-2 hover:bg-sunken hover:text-ink disabled:opacity-50"
+                          >
+                            {t("撤回邀请", "Cancel Invite")}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setReplyingReqId(isReplying ? null : req.id);
+                            setQuickReplyText("");
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-ink hover:bg-sunken disabled:opacity-50"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          {isReplying ? t("收起回复", "Close Reply") : t("回复 (R)", "Reply (R)")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || req.request?.requiresBusinessAcceptance}
+                          onClick={() => void handleResolveRequest(req)}
+                          className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-3 py-1.5 text-caption font-medium text-done hover:bg-done-soft disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {req.request?.requiresBusinessAcceptance ? t("须业务验收","Business sign-off needed") : t("标记已处理 (E)", "Resolve (E)")}
+                        </button>
+                      </div>
+                    )}
 
                     {reqDsp?.status === "consumed_by_agent" ? (
                       <span className="inline-flex items-center gap-1.5 rounded-tag border border-done/30 bg-done-soft px-2.5 py-1 text-caption font-medium text-done">
@@ -1738,7 +1433,7 @@ export function InboxView({
                     ) : reqDsp?.status === "approved_for_agent" ? (
                       <span className="inline-flex items-center gap-1.5 rounded-tag border border-wait/30 bg-wait-soft px-2.5 py-1 text-caption font-medium text-wait">
                         <Bot className="h-3.5 w-3.5" />
-                        {t("已同意 · 待 Agent 直读", "Approved · awaiting Agent")}
+                        {reqDsp.releasedAt ? t("已领取 · 等待回执","Collected · awaiting receipt") : t("已授权 · 等待领取","Approved · awaiting retrieval")}
                       </span>
                     ) : (
                       <button
@@ -1752,8 +1447,8 @@ export function InboxView({
                           className="h-3.5 w-3.5"
                         />
                         {reqPushBusy
-                          ? t("推送中…", "Pushing…")
-                          : t("同意并推给 Agent", "Approve & Push to Agent")}
+                          ? t("等待确认…", "Awaiting confirmation…")
+                          : t("选择 Agent 并授权", "Review access")}
                       </button>
                     )}
                   </div>

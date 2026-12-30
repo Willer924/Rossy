@@ -164,7 +164,18 @@ export function validateCoordinatorProposalDraft(
     });
   }
 
-  if (draft.kind === "steering_suggestion" && sanitizedTargets.length === 0) {
+  const isUnknownScopeAssist =
+    draft.actionPayload.driftRole === "unknown_scope_assist" &&
+    (draft.actionPayload.linkedImpactReviewIds?.length ?? 0) > 0;
+  const sanitizedScopeSuggestions = (draft.actionPayload.scopeSuggestions ?? []).filter((s) =>
+    ctx.allowedNodeIds.has(s.nodeId),
+  );
+
+  if (
+    draft.kind === "steering_suggestion" &&
+    sanitizedTargets.length === 0 &&
+    !isUnknownScopeAssist
+  ) {
     return {
       accepted: false,
       outcome: "guardrail_rejected",
@@ -180,6 +191,13 @@ export function validateCoordinatorProposalDraft(
       ].filter((id) => ctx.validMemberIds.has(id)),
     ),
   );
+  if (isUnknownScopeAssist && targetMemberIds.length === 0) {
+    return {
+      accepted: false,
+      outcome: "guardrail_rejected",
+      reason: "范围辅助提案缺少合法发布者目标成员",
+    };
+  }
 
   // Gate 4: Strictest group_only visibility inheritance across all touched & related nodes
   const visibilityScope = mergeVisibilityScopes(ctx.touchedNodes);
@@ -224,6 +242,9 @@ export function validateCoordinatorProposalDraft(
       ? { needsLocalVerification: true }
       : {}),
     ...(sanitizedTargets.length > 0 ? { steeringTargets: sanitizedTargets } : {}),
+    ...(sanitizedScopeSuggestions.length > 0
+      ? { scopeSuggestions: sanitizedScopeSuggestions }
+      : {}),
     ...(draft.actionPayload.suggestedCommentNodeId &&
     ctx.allowedNodeIds.has(draft.actionPayload.suggestedCommentNodeId)
       ? {

@@ -5,6 +5,21 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// ../protocol/src/types.ts
+var DEFAULT_AGENT_SCOPES = [
+  "read",
+  "triage",
+  "write_progress",
+  "write_collab",
+  "write_graph",
+  "owner_private"
+];
+var ALL_AGENT_SCOPES = [...DEFAULT_AGENT_SCOPES];
+var CURRENT_ROSSY_PLUGIN_VERSION = "0.7.0";
+
+// src/hook.ts
+var ROSSY_HOOK_PLUGIN_VERSION = CURRENT_ROSSY_PLUGIN_VERSION;
 function normalizeHookClient(raw) {
   const s = (raw ?? "").trim().toLowerCase();
   if (s === "antigravity" || s === "agy") return "antigravity";
@@ -68,7 +83,11 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
     const blocks = [];
     for (const item of approved) {
       consumedIds.push(item.dispatchId);
-      if (item.targetKind === "artifact") {
+      if (item.purpose === "analysis") blocks.push("\u672C\u4EBA\u4EC5\u6388\u6743\u5206\u6790\u3002\u4E0D\u5F97\u4FEE\u6539\u5185\u5BB9\u6216\u6267\u884C\u5916\u90E8\u64CD\u4F5C\u3002");
+      if (item.purpose === "private_draft") blocks.push("\u672C\u4EBA\u4EC5\u6388\u6743\u751F\u6210\u79C1\u4EBA\u8349\u7A3F\u3002\u4E0D\u5F97\u53D1\u5E03\u6216\u6267\u884C\u5916\u90E8\u64CD\u4F5C\u3002");
+      if (item.targetKind === "continuation") {
+        blocks.push("### [\u672C\u4EBA\u786E\u8BA4\u7684\u4EFB\u52A1\u63A5\u7EED] " + item.nodeTitle + "\n" + item.requestBody);
+      } else if (item.targetKind === "artifact") {
         const versionTag = `v${item.artifactVersion ?? 1}`;
         const lines = [
           `### [\u5DF2\u540C\u610F\u76F4\u8BFB\u4EA4\u63A5\u6587\u6863] ${item.title} (${versionTag})`,
@@ -93,11 +112,17 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
         }
         blocks.push(lines.join("\n"));
       } else {
+        const intentLabel = item.requestIntent === "handoff" ? "\u9080\u8BF7\u63A5\u624B \xB7 \u9700\u672C\u4EBA\u786E\u8BA4" : item.requestIntent === "deliver" ? "\u8BF7\u4EA7\u51FA\u524D\u7F6E" : item.requestIntent === "accept" ? "\u8BF7\u9A8C\u6536" : "\u8BF7\u7B54\u590D";
         const lines = [
-          `### [\u5DF2\u540C\u610F\u76F4\u8BFB\u534F\u4F5C\u8BF7\u6C42] ${item.nodeTitle} (${item.priority ?? "P2"}${item.blocking ? " \xB7 \u963B\u585E" : ""})`,
-          `- \u53D1\u8D77\u4EBA\uFF1A${item.senderName} \xB7 nodeId=${item.nodeId} \xB7 requestId=${item.requestId ?? ""}`,
+          `### [\u5DF2\u540C\u610F\u76F4\u8BFB \xB7 ${intentLabel}] ${item.nodeTitle} (${item.priority ?? "P2"}${item.blocking ? " \xB7 \u963B\u585E" : ""})`,
+          `- \u53D1\u8D77\u4EBA\uFF1A${item.senderName}${item.nodePrimaryOwnerName ? ` \xB7 \u5F53\u524D\u4E3B\u8D23\uFF1A${item.nodePrimaryOwnerName}` : ""} \xB7 nodeId=${item.nodeId} \xB7 requestId=${item.requestId ?? ""}`,
           `- \u8BF7\u6C42\u6B63\u6587\uFF1A${item.requestBody ?? item.summary}`
         ];
+        if (item.requestIntent === "handoff") {
+          lines.push(
+            "- \u94C1\u5F8B\uFF1A\u4F60\u65E0\u6743\u4EE3\u66FF\u4E3B\u4EBA\u63A5\u53D7\u6216\u62D2\u7EDD\u63A5\u624B\u9080\u8BF7\uFF0C\u8BF7\u5411\u4E3B\u4EBA\u6458\u8981\u8BF4\u660E\u8303\u56F4\u5E76\u63D0\u9192\u672C\u4EBA\u5728 Rossy \u6216\u4F01\u4E1A IM \u5361\u7247\u4EB2\u81EA\u786E\u8BA4\u3002"
+          );
+        }
         if (Array.isArray(item.acceptanceCriteria) && item.acceptanceCriteria.length > 0) {
           lines.push(`- \u9A8C\u6536\u6807\u51C6\uFF1A${item.acceptanceCriteria.join("\uFF1B")}`);
         }
@@ -116,17 +141,19 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
   if (awaiting.length > 0) {
     const lines = [
       "[Rossy \u5F85\u672C\u4EBA\u540C\u610F\u7684\u65B0\u4EA4\u63A5\u63D0\u9192]",
-      "\u4EE5\u4E0B\u6765\u81EA\u961F\u53CB\u7684\u65B0\u8BF7\u6C42\u6216\u4EA4\u63A5\u6587\u6863\u5C1A\u672A\u83B7\u672C\u4EBA\u540C\u610F\u8BFB\u53D6\u6B63\u6587\uFF08\u51FA\u4E8E\u9690\u79C1\u4E0E\u81EA\u4E3B\u8FB9\u754C\uFF0C\u6B63\u6587\u6682\u672A\u6CE8\u5165\uFF09\u3002\u8BF7\u5728\u56DE\u590D\u4E2D\u7B80\u6D01\u63D0\u9192\u7528\u6237\uFF0C\u5E76\u5728\u7528\u6237\u56DE\u590D\u540C\u610F\u540E\u518D\u8C03\u7528\u5BF9\u5E94 Rossy MCP \u5DE5\u5177\u8BFB\u53D6\u6B63\u6587\uFF1A"
+      "\u4EE5\u4E0B\u6765\u81EA\u961F\u53CB\u7684\u65B0\u8BF7\u6C42\u6216\u4EA4\u63A5\u6587\u6863\u5C1A\u672A\u83B7\u672C\u4EBA\u540C\u610F\u8BFB\u53D6\u6B63\u6587\uFF08\u53D7 403 \u6388\u6743\u95F8\u95E8\u4FDD\u62A4\uFF0C\u6B63\u6587\u6682\u672A\u6CE8\u5165\uFF09\u3002\u8BF7\u5728\u56DE\u590D\u4E2D\u7B80\u6D01\u63D0\u9192\u7528\u6237\u5728 Rossy \u6216\u98DE\u4E66/\u9489\u9489/\u4F01\u5FAE\u5361\u7247\u70B9\u51FB\u201C\u540C\u610F\u5E76\u63A8\u7ED9 Agent\u201D\u6388\u6743\uFF1B\u6388\u6743\u540E\u4E0B\u4E00\u8F6E\u5BF9\u8BDD\u5C06\u81EA\u52A8\u6CE8\u5165\u5168\u6587\uFF0C\u4E5F\u53EF\u8C03\u7528\u5BF9\u5E94 MCP \u5DE5\u5177\u8BFB\u53D6\uFF1A"
     ];
     for (const item of awaiting.slice(0, 5)) {
       newlyRemindedIds.push(item.dispatchId);
       if (item.targetKind === "artifact") {
         lines.push(
-          `- [\u4EA4\u63A5\u6587\u6863] ${item.senderName} \u5728 ${item.sourceNodeTitle} \u4EA4\u4ED8\u4E86 ${item.title} (v${item.artifactVersion ?? 1}) -> \u5173\u8054\u4F60\u7684\u4EFB\u52A1 ${item.nodeTitle}\uFF1B\u6458\u8981\uFF1A${item.summary || "\u65E0"}\uFF08\u82E5\u7528\u6237\u540C\u610F\uFF0C\u8BF7\u8C03\u7528 rossy_read_artifact(artifactId="${item.artifactId ?? ""}")\uFF09`
+          `- [\u4EA4\u63A5\u6587\u6863] ${item.senderName} \u5728 ${item.sourceNodeTitle} \u4EA4\u4ED8\u4E86 ${item.title} (v${item.artifactVersion ?? 1}) -> \u5173\u8054\u4F60\u7684\u4EFB\u52A1 ${item.nodeTitle}\uFF1B\u6458\u8981\uFF1A${item.summary || "\u65E0"}\uFF08\u8BF7\u63D0\u9192\u7528\u6237\u5728 Rossy \u70B9\u51FB\u540C\u610F\u540E\u8BFB\u53D6\uFF0CartifactId="${item.artifactId ?? ""}"\uFF09`
         );
       } else {
+        const intentTag = item.requestIntent === "handoff" ? "\u9080\u8BF7\u63A5\u624B \xB7 \u9700\u672C\u4EBA\u786E\u8BA4" : item.requestIntent === "deliver" ? "\u8BF7\u4EA7\u51FA\u524D\u7F6E" : item.requestIntent === "accept" ? "\u8BF7\u9A8C\u6536" : "\u8BF7\u7B54\u590D";
+        const ownerTag = item.nodePrimaryOwnerName ? `\uFF08\u5F53\u524D\u4E3B\u8D23\uFF1A${item.nodePrimaryOwnerName}\uFF09` : "";
         lines.push(
-          `- [\u534F\u4F5C\u8BF7\u6C42] ${item.senderName} \u5728 ${item.nodeTitle} \u53D1\u8D77\u4E86\u8BF7\u6C42\uFF1A${item.summary || "\u65E0"}\uFF08\u82E5\u7528\u6237\u540C\u610F\uFF0C\u8BF7\u8C03\u7528 rossy_read_feed(nodeId="${item.nodeId}")\uFF09`
+          `- [${intentTag}] ${item.senderName} \u5728 ${item.nodeTitle}${ownerTag} \u53D1\u8D77\u4E86\u8BF7\u6C42\uFF1A${item.summary || "\u65E0"}${item.requestIntent === "handoff" ? "\uFF08\u63A5\u624B\u9080\u8BF7\u987B\u672C\u4EBA\u5728 Rossy \u6216\u4F01\u4E1A IM \u5361\u7247\u4EB2\u81EA\u786E\u8BA4\uFF0CAgent \u4E0D\u53EF\u4EE3\u7B7E\uFF09" : `\uFF08\u82E5\u7528\u6237\u540C\u610F\uFF0C\u53EF\u8C03\u7528 rossy_read_feed(nodeId="${item.nodeId}")\uFF09`}`
         );
       }
     }
@@ -168,6 +195,13 @@ function buildInjectedContext(payload, alreadyRemindedIds) {
       lines.push(`- (${lore.category}${scopeTag}) ${lore.title}\uFF1A${lore.body}`);
     }
     sections.push(lines.join("\n"));
+  }
+  if (payload.pluginUpgradeNotice && payload.serverPluginVersion) {
+    const dayKey = `upgrade:${payload.serverPluginVersion}:${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}`;
+    if (!alreadyRemindedIds.has(dayKey)) {
+      newlyRemindedIds.push(dayKey);
+      sections.push(`[Rossy \u63D2\u4EF6\u66F4\u65B0\u63D0\u793A] ${payload.pluginUpgradeNotice}`);
+    }
   }
   return {
     text: sections.join("\n\n"),
@@ -303,6 +337,7 @@ async function runRossyHook(argv) {
   if (!auth) return {};
   const headers = {
     accept: "application/json",
+    "x-rossy-plugin-version": ROSSY_HOOK_PLUGIN_VERSION,
     ...auth.agentToken ? { authorization: `Bearer ${auth.agentToken}` } : {},
     ...auth.agentId ? { "x-rossy-agent-id": auth.agentId } : {}
   };
@@ -368,6 +403,7 @@ if (isEntrypoint) {
   });
 }
 export {
+  ROSSY_HOOK_PLUGIN_VERSION,
   buildInjectedContext,
   formatHookOutput,
   normalizeHookClient,

@@ -1,3 +1,4 @@
+import type { DeliveryRule, DispatchGrant, ItemEvidence, PriorCheck } from "./delivery.ts";
 export type ProjectTrack = "engineering" | "general";
 
 export type PriorityLevel = "P0" | "P1" | "P2" | "P3";
@@ -262,6 +263,8 @@ export type AgentDispatchStatus =
   | "dismissed";
 
 export interface AgentDispatchItem {
+  grant?: DispatchGrant;
+  releasedAt?: string;
   id: string;
   projectId: string;
   targetKind: AgentDispatchTargetKind;
@@ -287,6 +290,8 @@ export interface AgentDispatchItem {
 }
 
 export interface ArtifactRef {
+  rules?: DeliveryRule[];
+  impactScoped?: boolean;
   id: string;
   kind: "git_pr" | "git_commit" | "doc" | "sheet" | "slide" | "design" | "file" | "url";
   title: string;
@@ -309,6 +314,8 @@ export interface ArtifactRef {
   acknowledgedBy?: Record<string, ArtifactAckRecord>;
   /** Per-member latest Agent read receipt (set when Hook or MCP reads this artifact). */
   agentReadBy?: Record<string, ArtifactAgentReadRecord>;
+  /** Latest receipt per agent and member for this exact revision. */
+  agentReads?: Record<string, ArtifactAgentReadRecord[]>;
   uploadedByMemberId?: string;
   uploadedByAgentId?: string;
   /** Original external cloud doc URL (e.g. Feishu Docx / Wiki) when synced as a readable Markdown snapshot. */
@@ -371,6 +378,8 @@ export interface WorkNode {
   dependsOn: string[];
   /** Soft non-blocking related node IDs (visual hint only, NEVER affects derived blocked status). */
   relatedTo?: string[];
+  /** Explicit primary accountable owner (never inferred from ownerMemberIds[0] for multi-owner legacy nodes). */
+  primaryOwnerMemberId?: string;
   ownerMemberIds: string[];
   /** Suggested owners awaiting individual claim; moved into ownerMemberIds once claimed. */
   pendingOwnerMemberIds?: string[];
@@ -422,6 +431,31 @@ export interface AuthenticatedUser {
   sessionId: string;
 }
 
+export const CURRENT_ROSSY_PLUGIN_VERSION = "0.7.0";
+
+function parseSemverParts(version: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function isRossyPluginOutdated(
+  reportedVersion?: string | null,
+  minVersion = CURRENT_ROSSY_PLUGIN_VERSION,
+): boolean {
+  const raw = (reportedVersion ?? "").trim();
+  if (!raw) return false;
+  if (raw.toLowerCase() === "legacy") return true;
+  const cur = parseSemverParts(raw);
+  const req = parseSemverParts(minVersion);
+  if (!cur || !req) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (cur[i]! < req[i]!) return true;
+    if (cur[i]! > req[i]!) return false;
+  }
+  return false;
+}
+
 export interface AgentIdentity {
   id: string;
   name: string;
@@ -440,6 +474,8 @@ export interface AgentIdentity {
   /** Whether this Agent participates in federated cross-member coordination tickets (default true). */
   federatedReviewEnabled?: boolean;
   lastHeartbeatAt?: string;
+  /** Last reported local plugin bundle version (e.g. "0.6.0", or "legacy" for pre-0.6.0 local plugins). */
+  pluginVersion?: string;
 }
 
 export type McpAuditStatus =
@@ -476,7 +512,23 @@ export type ThreadItemKind =
   | "progress_signal"
   | "status_override";
 
+export type RequestIntent = "ask" | "handoff" | "accept" | "deliver";
+
+export type HandoffTransferMode = "replace_primary" | "add_co_owner";
+
+export type HandoffDecision = "pending" | "accepted" | "declined" | "cancelled";
+
 export interface RequestPayload {
+  requiresBusinessAcceptance?: boolean;
+  /** Collaboration intent: 'ask' never mutates node owners; 'handoff' requires explicit recipient acceptance. */
+  intent?: RequestIntent;
+  handoffMode?: HandoffTransferMode;
+  retainPreviousOwner?: boolean;
+  handoffDecision?: HandoffDecision;
+  handoffDecidedBy?: string;
+  handoffDecidedAt?: string;
+  handoffDeclineReason?: string;
+  baseOwnerFingerprint?: string;
   requestId: string;
   targetMemberIds: string[];
   priority?: PriorityLevel;
@@ -572,6 +624,9 @@ export interface ProposedDownstreamRequest {
   body: string;
   targetMemberIds: string[];
   track?: ProjectTrack;
+  intent?: RequestIntent;
+  handoffMode?: HandoffTransferMode;
+  retainPreviousOwner?: boolean;
   blocking: boolean;
   acceptanceCriteria: string[];
 }
@@ -1146,6 +1201,7 @@ export type ImChannelPlatform = "feishu" | "dingtalk" | "wecom";
 
 export type ImCardKind =
   | "handoff_consent"
+  | "handoff_invite"
   | "private_draft"
   | "elicitation"
   | "steward_steering"
@@ -1156,6 +1212,8 @@ export type ImCardKind =
 export type ImCardActionKind =
   | "approve_dispatch"
   | "dismiss_dispatch"
+  | "accept_handoff"
+  | "decline_handoff"
   | "approve_draft"
   | "dismiss_draft"
   | "claim_elicitation"
@@ -1226,6 +1284,8 @@ export type AcceptanceBriefStatus =
   | "changes_requested";
 
 export interface AcceptanceCheckItem {
+  verification?: ItemEvidence;
+  previous?: PriorCheck;
   id: string;
   title: string;
   expectedBehavior: string;
@@ -1246,6 +1306,10 @@ export interface AcceptanceBriefPrRef {
 }
 
 export interface AcceptanceBrief {
+  /** A newer checklist for this request has already been sent. */
+  superseded?: boolean;
+  decisionMode?: "overall" | "verified";
+  businessRequestId?: string;
   id: string;
   workspaceId: string;
   projectId: string;

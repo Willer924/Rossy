@@ -5,6 +5,18 @@ import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+// ../protocol/src/types.ts
+var DEFAULT_AGENT_SCOPES = [
+  "read",
+  "triage",
+  "write_progress",
+  "write_collab",
+  "write_graph",
+  "owner_private"
+];
+var ALL_AGENT_SCOPES = [...DEFAULT_AGENT_SCOPES];
+var CURRENT_ROSSY_PLUGIN_VERSION = "0.7.0";
+
 // src/tools.ts
 var ROSSY_MCP_TOOLS = [
   {
@@ -329,7 +341,7 @@ var ROSSY_MCP_TOOLS = [
   },
   {
     name: "rossy_submit_request",
-    description: "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Governed by Dual-Track Autonomy Gate and Loop Guard.",
+    description: "Create a follow-up Request targeting one or more teammates (or leave targetMemberIds empty to trigger multi-agent silent triage). Explicitly set `intent`: 'ask' (default, question/clarification \u2014 never mutates node owners or creates graph nodes), 'handoff' (invite teammate to take over or co-own this node \u2014 requires explicit human acceptance), or 'deliver' (request an independent upstream/cross-node deliverable \u2014 eligible for Scheme B auto-graphing when blocking). Governed by Dual-Track Autonomy Gate and Loop Guard.",
     annotations: {
       title: "Submit Follow-up Request",
       readOnlyHint: false,
@@ -343,6 +355,22 @@ var ROSSY_MCP_TOOLS = [
         nodeId: { type: "string" },
         title: { type: "string" },
         body: { type: "string" },
+        intent: {
+          type: "string",
+          enum: ["ask", "handoff", "deliver"],
+          default: "ask",
+          description: "Collaboration intent: 'ask' (question/clarification, never changes owners), 'handoff' (invite recipient to take ownership after explicit human confirmation), 'deliver' (request an independent upstream deliverable node)."
+        },
+        handoffMode: {
+          type: "string",
+          enum: ["replace_primary", "add_co_owner"],
+          description: "Only for intent='handoff': transfer primary accountability or add a co-owner."
+        },
+        retainPreviousOwner: {
+          type: "boolean",
+          default: false,
+          description: "Only for intent='handoff' with handoffMode='replace_primary': keep previous primary owner as co-owner after acceptance (default false)."
+        },
         priority: {
           type: "string",
           enum: ["P0", "P1", "P2", "P3"],
@@ -1119,6 +1147,7 @@ var ROSSY_MCP_PROMPTS = [
 
 // src/index.ts
 var PROTOCOL_VERSION = "2025-03-26";
+var ROSSY_PLUGIN_VERSION = CURRENT_ROSSY_PLUGIN_VERSION;
 function buildPromptMessages(name, args) {
   if (name === "rossy_triage_inbox") {
     const projectHint = typeof args.projectId === "string" ? `\uFF08\u9879\u76EE ${args.projectId}\uFF09` : "";
@@ -1149,7 +1178,7 @@ function buildPromptMessages(name, args) {
           content: {
             type: "text",
             text: `\u8BF7\u4E3A\u8282\u70B9 ${nodeId} \u6267\u884C Rossy \u5B8C\u5DE5\u4E0E\u63A5\u529B\u6D41\u7A0B\uFF1A
-1. \u8BFB\u53D6\u8D44\u6E90 rossy://nodes/${nodeId}/context \u83B7\u53D6\u5B8C\u6574\u4E0A\u4E0B\u6587\u3001\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF08upstreamHandoffArtifacts\uFF09\u3001\u9A8C\u6536\u6807\u51C6\u4E0E\u5F53\u524D threadVersion\uFF1B\u5982\u6709\u53EF\u8BFB\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF0C\u5148\u8C03\u7528 rossy_read_artifact \u9605\u8BFB\u8981\u70B9\u3002
+1. \u8BFB\u53D6\u8D44\u6E90 rossy://nodes/${nodeId}/context \u83B7\u53D6\u5B8C\u6574\u4E0A\u4E0B\u6587\u3001\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF08upstreamHandoffArtifacts\uFF09\u3001\u9A8C\u6536\u6807\u51C6\u4E0E\u5F53\u524D threadVersion\uFF1B\u5982\u6709\u53EF\u8BFB\u4E0A\u6E38\u4EA4\u63A5\u6587\u6863\uFF0C\u5728\u672C\u4EBA\u4E8E Rossy \u754C\u9762\u6388\u6743\u540E\u8C03\u7528 rossy_read_artifact \u9605\u8BFB\u8981\u70B9\uFF08\u82E5\u8FD4\u56DE 403 consent_required\uFF0C\u8BF7\u5F15\u5BFC\u7528\u6237\u5728 Rossy \u754C\u9762\u786E\u8BA4\u6388\u6743\uFF0C\u5207\u52FF\u5FAA\u73AF\u91CD\u8BD5\uFF09\u3002
 2. \u82E5\u4EA7\u51FA\u4E86\u7ED9\u4E0B\u6E38\u7684 Markdown \u89C4\u8303\u3001\u63A5\u53E3\u6587\u6863\u6216\u4E91\u6587\u6863\u94FE\u63A5\uFF0C\u8C03\u7528 rossy_publish_artifact\uFF08role="handoff" + logicalKey + summary\uFF09\u4EA4\u4ED8\u7ED9\u4E0B\u6E38\u8282\u70B9\u3002
 3. \u82E5\u4E3A\u7814\u53D1\u8F68\u8282\u70B9\uFF0C\u5148\u8C03\u7528 rossy_check_file_conflicts \u786E\u8BA4\u65E0\u70ED\u70B9\u51B2\u7A81\uFF0C\u5E76\u901A\u8FC7 rossy_report_progress \u540C\u6B65\u6700\u65B0 Worktree \u4E0E GitHub PR / CI \u72B6\u6001\u3002
 4. \u9010\u6761\u6838\u5BF9\u9A8C\u6536\u6807\u51C6\u4E0E\u5BA2\u89C2\u8BC1\u636E\uFF0C\u8C03\u7528 rossy_submit_reply \u63D0\u4EA4\u5B8C\u5DE5\u6C47\u62A5\uFF1B\u5982\u6709\u62FF\u4E0D\u51C6\u7684\u7EC6\u8282\u5199\u5165 questionsForOwner\uFF0C\u6D89\u53CA\u9AD8\u98CE\u9669\u5199\u5165 riskFlags\u3002
@@ -1205,6 +1234,7 @@ async function postBridge(options, path, payload) {
     method: "POST",
     headers: {
       "content-type": "application/json",
+      "x-rossy-plugin-version": ROSSY_PLUGIN_VERSION,
       ...options.apiToken ? { authorization: `Bearer ${options.apiToken}` } : {},
       ...options.agentId ? { "x-rossy-agent-id": options.agentId } : {}
     },
@@ -1212,12 +1242,28 @@ async function postBridge(options, path, payload) {
   });
   return { ok: res.ok, status: res.status, text: await res.text() };
 }
+function sendInitializeHeartbeat(options) {
+  if (options.mockMode || !options.serverUrl || !options.apiToken) return;
+  const url = `${options.serverUrl.replace(/\/$/, "")}/api/v1/mcp/heartbeat`;
+  void fetch(url, {
+    method: "GET",
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${options.apiToken}`,
+      "x-rossy-plugin-version": ROSSY_PLUGIN_VERSION,
+      ...options.agentId ? { "x-rossy-agent-id": options.agentId } : {}
+    },
+    signal: AbortSignal.timeout(2e3)
+  }).catch(() => {
+  });
+}
 async function handleJsonRpcRequest(req, options = {}) {
   if (req.id === void 0) {
     return null;
   }
   switch (req.method) {
     case "initialize":
+      sendInitializeHeartbeat(options);
       return {
         jsonrpc: "2.0",
         id: req.id,
@@ -1230,7 +1276,7 @@ async function handleJsonRpcRequest(req, options = {}) {
           },
           serverInfo: {
             name: "rossy-mcp-server",
-            version: "0.4.0"
+            version: ROSSY_PLUGIN_VERSION
           }
         }
       };
@@ -1475,7 +1521,8 @@ function isDirectCliInvocation() {
 }
 if (isDirectCliInvocation()) {
   if (process.argv.includes("--version") || process.argv.includes("-v")) {
-    process.stdout.write("rossy-mcp 0.2.0 (MCP 2025-03-26)\n");
+    process.stdout.write(`rossy-mcp ${ROSSY_PLUGIN_VERSION} (MCP ${PROTOCOL_VERSION})
+`);
     process.exit(0);
   }
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -1495,5 +1542,6 @@ if (isDirectCliInvocation()) {
   startStdioServer();
 }
 export {
+  ROSSY_PLUGIN_VERSION,
   handleJsonRpcRequest
 };

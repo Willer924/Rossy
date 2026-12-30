@@ -1,3 +1,6 @@
+import { FirstCollaboration } from "./delivery/FirstCollaboration";
+import { classifyAgentConnection } from "../utils/firstCollaboration";
+import { formatRelativeActivity } from "../utils/agentStatus";
 import {
   ArrowRight,
   Check,
@@ -16,7 +19,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { type ComponentType, useEffect, useMemo, useState } from "react";
+import { type ComponentType, useEffect, useMemo, useRef, useState } from "react";
 import { getServerUrl, isTauriRuntime, nativeBridge, rossyApi } from "../api";
 import { type AppLocale, useI18n } from "../i18n";
 import type { AgentKind, ProjectSnapshot, SavedAccountProfile } from "../types";
@@ -85,27 +88,38 @@ const CONNECT_CLIENTS: ConnectClientMeta[] = [
   },
 ];
 
-function detectDefaultOs(): "unix" | "windows" {
+export function detectDefaultOs(): "unix" | "windows" {
   if (typeof navigator === "undefined") return "unix";
   const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
   return ua.includes("win") ? "windows" : "unix";
 }
 
-function buildInstallerCommand(opts: {
+export function agentKindToConnectClientId(kind: AgentKind): ConnectClientId | null {
+  if (kind === "antigravity") return "antigravity";
+  if (kind === "codex") return "codex";
+  if (kind === "workbuddy") return "workbuddy";
+  if (kind === "claude_code") return "claude";
+  return null;
+}
+
+export function buildInstallerCommand(opts: {
   os: "unix" | "windows";
   client: ConnectClientId;
   serverUrl: string;
   agentId: string;
-  token: string;
+  token?: string;
 }): string {
   const cleanServer = opts.serverUrl.replace(/\/+$/, "");
   const installerUrl = `${cleanServer}/api/v1/plugins/install-rossy-plugin.mjs`;
-  const args = [
+  const argParts = [
     `--client ${opts.client}`,
     `--server ${cleanServer}`,
     `--agent-id ${opts.agentId}`,
-    `--token ${opts.token}`,
-  ].join(" ");
+  ];
+  if (opts.token) {
+    argParts.push(`--token ${opts.token}`);
+  }
+  const args = argParts.join(" ");
   if (opts.os === "windows") {
     return `curl.exe -sS ${installerUrl} -o "$env:TEMP\\install-rossy-plugin.mjs" ; node "$env:TEMP\\install-rossy-plugin.mjs" ${args}`;
   }
@@ -184,7 +198,10 @@ export function AgentConnectFlow({
 
   // Default to the first client the user already connected/registered, or Codex for brand-new users
   const [selectedClient, setSelectedClient] = useState<ConnectClientId>(() => {
-    const activeFirst = myAgents.find((a) => Boolean(a.lastHeartbeatAt));
+    const now = Date.now();
+    const activeFirst =
+      myAgents.find((a) => classifyAgentConnection(a, now) === "online") ??
+      myAgents.find((a) => classifyAgentConnection(a, now) === "registered");
     const candidate = activeFirst ?? myAgents[0];
     if (candidate) {
       const matched = CONNECT_CLIENTS.find((c) => c.agentKind === candidate.kind);
@@ -203,20 +220,26 @@ export function AgentConnectFlow({
     Partial<Record<AgentKind, boolean>>
   >({});
   const [copiedFlag, setCopiedFlag] = useState<"ai_prompt" | "terminal" | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [checkingConnection, setCheckingConnection] = useState(false);
+  const step3Ref = useRef<HTMLDivElement | null>(null);
 
+  const nowMs = Date.now();
   const isDesktop = isTauriRuntime();
   const activeClientMeta =
     CONNECT_CLIENTS.find((c) => c.id === selectedClient) ?? CONNECT_CLIENTS[0]!;
   const existingAgent = myAgents.find((a) => a.kind === activeClientMeta.agentKind);
-  const isSelectedActive = Boolean(existingAgent?.lastHeartbeatAt);
-  const isAnyAgentActive = myAgents.some((a) => Boolean(a.lastHeartbeatAt));
+  const selectedConnectionState = classifyAgentConnection(existingAgent, nowMs);
+  const isSelectedOnline = selectedConnectionState === "online";
+  const isSelectedRegistered = selectedConnectionState === "registered";
+  const isAnyAgentActive = myAgents.some((a) => classifyAgentConnection(a, nowMs) === "online");
 
   const issuedForSelected = issuedByKind[activeClientMeta.agentKind];
   const desktopDoneForSelected = Boolean(desktopInstalledKinds[activeClientMeta.agentKind]);
   const step2Ready = Boolean(issuedForSelected || desktopDoneForSelected || existingAgent);
   const isWaitingForHeartbeat =
-    !isSelectedActive && Boolean(issuedForSelected || desktopDoneForSelected || existingAgent);
+    selectedConnectionState === "pending" &&
+    Boolean(issuedForSelected || desktopDoneForSelected || existingAgent);
 
   // Auto-poll gently every 5s while waiting for the newly configured Agent to send its first heartbeat
   useEffect(() => {
@@ -282,7 +305,7 @@ export function AgentConnectFlow({
           kind,
           transport: isDesktop ? "mcp_stdio" : "mcp_http",
           autonomyCap: "L3_AUTONOMOUS",
-          presence: "online",
+          presence: "offline",
         });
         entry = {
           agentId: reg.agent.id,
@@ -327,7 +350,7 @@ export function AgentConnectFlow({
           kind,
           transport: "mcp_stdio",
           autonomyCap: "L3_AUTONOMOUS",
-          presence: "online",
+          presence: "offline",
         });
         agentId = reg.agent.id;
         freshToken = reg.agent.token;
@@ -374,6 +397,7 @@ export function AgentConnectFlow({
     const label = nextOs === "windows" ? "Windows" : "macOS / Linux";
     const ok = await writeClipboard(nextText);
     if (ok) {
+      setCopyFailed(false);
       setOsSwitchedNotice(false);
       setCopiedFlag(installMethod);
       setTimeout(() => setCopiedFlag(null), 3200);
@@ -384,6 +408,7 @@ export function AgentConnectFlow({
         ),
       );
     } else {
+      setCopyFailed(true);
       setOsSwitchedNotice(true);
       onToast(
         t(
@@ -410,7 +435,11 @@ export function AgentConnectFlow({
         : cmd;
     const ok = await writeClipboard(textToCopy);
     setOsSwitchedNotice(false);
+    setTimeout(() => {
+      step3Ref.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
     if (ok) {
+      setCopyFailed(false);
       setCopiedFlag(installMethod);
       setTimeout(() => setCopiedFlag(null), 3200);
       onToast(
@@ -425,7 +454,8 @@ export function AgentConnectFlow({
             ),
       );
     } else {
-      onToast(t("已生成指令，请点击下方文本框手动复制", "Command ready — copy from the box below."));
+      setCopyFailed(true);
+      onToast(t("自动复制受限，已在下方展示完整指令，请直接选中手动复制", "Clipboard blocked — full command shown below for manual copy."));
     }
   }
 
@@ -444,6 +474,8 @@ export function AgentConnectFlow({
           : "space-y-5"
       }
     >
+      {snapshot && <FirstCollaboration key={snapshot.project.id + ":" + currentMemberId}
+        snapshot={snapshot} me={currentMemberId} onRefresh={onRefresh} onToast={onToast} />}
       {/* STEP 1: Pick your AI tool */}
       <div className="space-y-2.5">
         <div className="flex items-center gap-2">
@@ -459,7 +491,7 @@ export function AgentConnectFlow({
           {CONNECT_CLIENTS.map((client) => {
             const active = client.id === selectedClient;
             const matchedAgent = myAgents.find((a) => a.kind === client.agentKind);
-            const matchedActive = Boolean(matchedAgent?.lastHeartbeatAt);
+            const matchedState = classifyAgentConnection(matchedAgent, nowMs);
             const ClientIcon = client.Icon;
             return (
               <button
@@ -470,7 +502,7 @@ export function AgentConnectFlow({
                   setSelectedClient(client.id);
                   setCopiedFlag(null);
                 }}
-                className={`group relative flex flex-col items-start gap-2 rounded-card border p-3 text-left transition-all ${
+                className={`group relative flex min-w-0 flex-col items-start gap-2 rounded-card border p-3 text-left transition-all ${
                   active
                     ? "border-ink bg-surface shadow-card ring-2 ring-ink/10"
                     : "border-rule bg-paper/70 hover:border-rule-strong hover:bg-surface"
@@ -480,10 +512,21 @@ export function AgentConnectFlow({
                   <span className="flex h-8 w-8 items-center justify-center rounded-btn border border-rule bg-surface shadow-card">
                     <ClientIcon className="h-4 w-4 text-ink" />
                   </span>
-                  {matchedActive ? (
-                    <span className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done">
+                  {matchedState === "online" ? (
+                    <span
+                      title={t("已连通（在线）", "Connected (online)")}
+                      className="inline-flex items-center gap-1 rounded-tag bg-done-soft px-1.5 py-0.5 text-caption font-medium text-done"
+                    >
                       <span className="h-1.5 w-1.5 rounded-full bg-done" />
-                      {t("已连通", "Live")}
+                      {t("在线", "Live")}
+                    </span>
+                  ) : matchedState === "registered" ? (
+                    <span
+                      title={t("已登记（等待活跃心跳）", "Registered (waiting for active heartbeat)")}
+                      className="inline-flex items-center gap-1 rounded-tag bg-wait-soft px-1.5 py-0.5 text-caption font-medium text-wait"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-wait" />
+                      {t("待命", "Standby")}
                     </span>
                   ) : matchedAgent ? (
                     <span
@@ -775,9 +818,9 @@ export function AgentConnectFlow({
 
                 <pre
                   data-testid="plugin-oneliner-pre"
-                  className="max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-tag border border-rule bg-surface px-3 py-2 font-mono text-caption leading-relaxed text-ink-2"
+                  className="max-h-24 select-all overflow-y-auto whitespace-pre-wrap break-words rounded-tag border border-rule bg-surface px-3 py-2 font-mono text-caption leading-relaxed text-ink-2"
                 >
-                  {maskTokenInText(activeCopyText, issuedForSelected.token)}
+                  {copyFailed ? activeCopyText : maskTokenInText(activeCopyText, issuedForSelected.token)}
                 </pre>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-ink-3">
@@ -819,29 +862,31 @@ export function AgentConnectFlow({
       </div>
 
       {/* STEP 3: Live Heartbeat Verification & Seamless Handoff to Demo */}
-      <div className="space-y-2.5 border-t border-rule pt-4">
+      <div ref={step3Ref} data-testid="wizard-step3-verify" className="space-y-2.5 border-t border-rule pt-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
               className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-caption font-semibold ${
-                isSelectedActive
+                isSelectedOnline
                   ? "bg-done text-surface"
-                  : step2Ready
-                    ? "bg-ink text-ink-fg"
-                    : "bg-sunken text-ink-3"
+                  : isSelectedRegistered
+                    ? "bg-wait text-surface"
+                    : step2Ready
+                      ? "bg-ink text-ink-fg"
+                      : "bg-sunken text-ink-3"
               }`}
             >
-              {isSelectedActive ? <Check className="h-3 w-3" /> : "3"}
+              {isSelectedOnline ? <Check className="h-3 w-3" /> : "3"}
             </span>
             <span
               className={`text-body font-semibold ${
-                isSelectedActive || step2Ready ? "text-ink" : "text-ink-2"
+                isSelectedOnline || isSelectedRegistered || step2Ready ? "text-ink" : "text-ink-2"
               }`}
             >
-              {t(`确认 ${activeClientMeta.label} 已连通`, `Verify ${activeClientMeta.label} connection`)}
+              {t(`确认 ${activeClientMeta.label} 已连通（在线）`, `Verify ${activeClientMeta.label} is online`)}
             </span>
           </div>
-          {isWaitingForHeartbeat && (
+          {(isWaitingForHeartbeat || isSelectedRegistered) && (
             <button
               type="button"
               onClick={handleManualRefresh}
@@ -853,7 +898,7 @@ export function AgentConnectFlow({
           )}
         </div>
 
-        {isSelectedActive ? (
+        {isSelectedOnline ? (
           <div
             data-testid="wizard-connected-card"
             className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-done/35 bg-done-soft/55 px-4 py-3"
@@ -862,7 +907,7 @@ export function AgentConnectFlow({
               <div className="flex items-center gap-1.5 text-body font-semibold text-done">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>
-                  {t(`你的 ${activeClientMeta.label} 已成功连通！`, `${activeClientMeta.label} is live & connected!`)}
+                  {t(`你的 ${activeClientMeta.label} 已连通（在线）！`, `${activeClientMeta.label} is connected (online)!`)}
                 </span>
               </div>
               <p className="mt-0.5 text-caption text-ink-2">
@@ -894,6 +939,51 @@ export function AgentConnectFlow({
                     : connectedCtaLabel ?? t("下一步：体验模拟队友交接", "Next: Try Simulated Handoff")}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        ) : isSelectedRegistered ? (
+          <div
+            data-testid="wizard-standby-card"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-wait/35 bg-wait-soft/55 px-4 py-3"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-body font-semibold text-wait">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-wait" />
+                <span>
+                  {t(
+                    `${activeClientMeta.label} 已登记（等待活跃心跳）`,
+                    `${activeClientMeta.label} registered (waiting for active heartbeat)`,
+                  )}
+                </span>
+              </div>
+              <p className="mt-1 text-caption leading-relaxed text-ink-2">
+                {t(
+                  `曾连入此客户端（最近心跳：${formatRelativeActivity(existingAgent?.lastHeartbeatAt, nowMs, locale)}），但当前不在 15 分钟活跃窗口内。在 ${activeClientMeta.label} 中发一句“看看我的 Rossy 任务”即可恢复在线。`,
+                  `Last heartbeat: ${formatRelativeActivity(existingAgent?.lastHeartbeatAt, nowMs, locale)} (outside the 15-minute active window). Send a message in ${activeClientMeta.label} to wake it back online.`,
+                )}
+              </p>
+            </div>
+            {(onConnectedContinue || onRunSimulation) && (
+              <button
+                type="button"
+                disabled={simBusy}
+                onClick={() => {
+                  if (onConnectedContinue) {
+                    onConnectedContinue();
+                  } else if (onRunSimulation) {
+                    onCloseModal?.();
+                    onRunSimulation();
+                  }
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-btn border border-rule-strong bg-surface px-3 py-2 text-caption font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                <span>
+                  {simBusy
+                    ? t("生成演练中…", "Starting…")
+                    : connectedCtaLabel ?? t("体验模拟队友交接", "Try Simulated Handoff")}
+                </span>
               </button>
             )}
           </div>
@@ -1003,7 +1093,7 @@ export function AgentConnectModal({
       (a) =>
         a.ownerMemberId === activeProfile.memberId &&
         !a.revokedAt &&
-        Boolean(a.lastHeartbeatAt),
+        classifyAgentConnection(a) === "online",
     ),
   );
 

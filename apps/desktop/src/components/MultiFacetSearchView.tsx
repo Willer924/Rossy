@@ -66,6 +66,7 @@ const GROUP_BY_OPTIONS: Array<{ id: ListGroupByMode; label: string }> = [
 ];
 
 export function MultiFacetSearchView({
+  selectedNodeId, onShowInOverview,
   snapshot,
   filteredNodes,
   currentMemberId,
@@ -85,6 +86,8 @@ export function MultiFacetSearchView({
   requestedViewId?: { id: string; nonce: number } | null;
   onApplyFilter?: (patch: Partial<WorkflowFilterState>) => void;
   onLocateOnMap: (nodeId: string) => void;
+  selectedNodeId?: string | null;
+  onShowInOverview?: (nodeId:string) => void;
   onSwitchToCanvas?: (nodeId: string) => void;
   onRequestDeleteNode?: (node: EnrichedWorkNode) => void;
   onRefresh: () => void;
@@ -465,7 +468,17 @@ export function MultiFacetSearchView({
                               <tr
                                 key={n.id}
                                 onClick={() => onLocateOnMap(n.id)}
-                                className="cursor-pointer transition-colors hover:bg-paper"
+                                tabIndex={0}
+                                aria-selected={selectedNodeId === n.id}
+                                onKeyDown={e => {
+                                  if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey) return;
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    if (e.shiftKey && onShowInOverview) onShowInOverview(n.id);
+                                    else onLocateOnMap(n.id);
+                                  }
+                                }}
+                                className="cursor-pointer transition-colors hover:bg-paper aria-selected:bg-sunken focus-visible:outline focus-visible:outline-accent"
                               >
                                 <td className="px-4 py-3 align-top">
                                   <PriorityBadge priority={n.priority} />
@@ -635,6 +648,10 @@ export function MultiFacetSearchView({
                                         认领
                                       </button>
                                     )}
+                                    {onShowInOverview && <button type="button"
+                                      title="Shift + Enter"
+                                      onClick={e => { e.stopPropagation(); onShowInOverview(n.id); }}
+                                      className="rounded-btn px-2 py-0.5 text-caption text-ink-2 hover:bg-sunken">项目总览</button>}
                                     <button
                                       type="button"
                                       onClick={(e) => {

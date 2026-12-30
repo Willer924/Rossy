@@ -9,11 +9,16 @@ import { DEMO_DEFAULT_PASSWORD, seedDemoDataIfEmpty } from "../src/seed.ts";
 import { RossyService } from "../src/service.ts";
 import { RossyStore } from "../src/store.ts";
 
-async function startStrictServer() {
+async function startStrictServer(options?: { publicSignupEnabled?: boolean; seedDemo?: boolean }) {
   const store = new RossyStore(":memory:");
-  seedDemoDataIfEmpty(store);
+  if (options?.seedDemo !== false) {
+    seedDemoDataIfEmpty(store);
+  }
   const realtime = new RealtimeHub();
-  const service = new RossyService(store, realtime, { authMode: "strict" });
+  const service = new RossyService(store, realtime, {
+    authMode: "strict",
+    ...(options?.publicSignupEnabled ? { publicSignupEnabled: true } : {}),
+  });
   const server = createRossyHttpServer(service, { disableRateLimit: true, webDistDir: null });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const { port } = server.address() as AddressInfo;
@@ -426,11 +431,41 @@ test("AI Document Handoff Loop: MCP publish -> version bump -> upstream routing 
     };
     assert.equal(nodeResData.upstreamHandoffArtifacts[0]?.artifactId, pubV1Data.artifact.id);
 
-    // 5. Bob's Agent reads full Markdown content via rossy_read_artifact (including pagination)
+    // 5. Consent-First 403 gate: BEFORE Bob approves, Bob's Agent is blocked from reading full content via MCP or REST
+    const blockedRead = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
+      name: "rossy_read_artifact",
+      arguments: { artifactId: pubV1Data.artifact.id, offsetChars: 0, maxChars: 256 },
+    });
+    assert.equal(blockedRead.json.result?.isError, true);
+    assert.match(blockedRead.json.result?.content?.[0]?.text ?? "", /403|同意/);
+
+    const blockedRawBlob = await fetch(
+      `${baseUrl}/api/v1/artifacts/${pubV1Data.artifact.id}/content`,
+      {
+        headers: {
+          authorization: `Bearer ${bobAgent.agent.token}`,
+          "x-rossy-agent-id": bobAgent.agent.id,
+        },
+      },
+    );
+    assert.equal(blockedRawBlob.status, 403);
+
+    // Bob approves handoff to his Agent -> now Bob's Agent reads full Markdown content via rossy_read_artifact
+    const approveArtRes = await fetch(
+      `${baseUrl}/api/v1/nodes/${upNode.id}/artifacts/${pubV1Data.artifact.id}/dispatch-agent`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+        body: JSON.stringify({ targetNodeId: downNode.id, grant: {agentId: bobAgent.agent.id, purpose: "collaboration"} }),
+      },
+    );
+    assert.equal(approveArtRes.status, 200);
+
     const readFull = await callMcp(bobAgent.agent.token, bobAgent.agent.id, "tools/call", {
       name: "rossy_read_artifact",
       arguments: { artifactId: pubV1Data.artifact.id, offsetChars: 0, maxChars: 256 },
     });
+    assert.notEqual(readFull.json.result?.isError, true);
     const readData = JSON.parse(readFull.json.result!.content![0]!.text) as {
       readable: boolean;
       version: number;
@@ -523,7 +558,7 @@ test("AI Document Handoff Loop: MCP publish -> version bump -> upstream routing 
     });
     assert.equal(zhouRead.json.result?.isError, true);
 
-    // 8. Clean blocking-request auto-materialized node title strips @mention & trailing punctuation
+    // 8. Clean deliverable-request auto-materialized node title strips @mention & trailing punctuation
     const blockReqRes = await fetch(`${baseUrl}/api/v1/nodes/${downNode.id}/requests`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
@@ -531,6 +566,7 @@ test("AI Document Handoff Loop: MCP publish -> version bump -> upstream routing 
         authorMemberId: "m_bob",
         body: "@周敏 请确认灰度发布时间窗口，",
         targetMemberIds: ["m_zhou"],
+        intent: "deliver",
         blocking: true,
         priority: "P1",
       }),
@@ -649,13 +685,23 @@ test("Consent-first handoff dispatch: awaiting_consent hides body, approval deli
     );
     assert.equal(crossApprove.status, 403);
 
-    // 5. Bob consents in Rossy -> dispatch transitions to approved_for_agent & artifact auto-acked
-    const bobApprove = await fetch(
+    // Bob has several Agents. A legacy card must not fan out a single consent to all of them.
+    const ambiguous = await fetch(
       `${baseUrl}/api/v1/agent-dispatches/${awaiting.dispatchId}/approve`,
       {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
         body: JSON.stringify({}),
+      },
+    );
+    assert.equal(ambiguous.status, 409);
+    // 5. Bob consents in Rossy -> dispatch transitions to approved_for_agent (human acknowledgedBy remains decoupled!)
+    const bobApprove = await fetch(
+      `${baseUrl}/api/v1/agent-dispatches/${awaiting.dispatchId}/approve`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${bobToken}` },
+        body: JSON.stringify({ grant: {agentId:bobAgent.agent.id, purpose:"collaboration"} }),
       },
     );
     assert.equal(bobApprove.status, 200);
@@ -722,11 +768,26 @@ test("Consent-first handoff dispatch: awaiting_consent hides body, approval deli
     };
     const upInSnap = snap.nodes.find((n) => n.id === upNode.id);
     const artInSnap = upInSnap?.artifactRefs.find((a) => a.id === artifact.id);
-    assert.ok(artInSnap?.acknowledgedBy?.m_bob);
+    assert.equal(
+      artInSnap?.acknowledgedBy?.m_bob,
+      undefined,
+      "Agent authorization & read receipt must NOT forge human acknowledgedBy",
+    );
     assert.equal(artInSnap?.agentReadBy?.m_bob?.agentName, "Bob WorkBuddy");
     const consumedDispatch = snap.agentDispatches.find((d) => d.id === awaiting.dispatchId);
     assert.equal(consumedDispatch?.status, "consumed_by_agent");
     assert.equal(consumedDispatch?.consumedByAgentName, "Bob WorkBuddy");
+
+    // Explicit human acknowledgment records acknowledgedBy independently of Agent reads
+    const explicitAck = await fetch(
+      `${baseUrl}/api/v1/nodes/${upNode.id}/artifacts/${artifact.id}/ack`,
+      { method: "POST", headers: { authorization: `Bearer ${bobToken}` } },
+    );
+    assert.equal(explicitAck.status, 200);
+    const ackedBody = (await explicitAck.json()) as {
+      artifact: { acknowledgedBy?: Record<string, { version: number }> };
+    };
+    assert.equal(ackedBody.artifact.acknowledgedBy?.m_bob?.version, 1);
 
     // 8. Verify Antigravity PreInvocation invocationNum > 0 guard returns {} without hitting server
     const agySkip = await runHookAsync(
@@ -735,6 +796,155 @@ test("Consent-first handoff dispatch: awaiting_consent hides body, approval deli
     );
     assert.equal(agySkip.status, 0);
     assert.deepEqual(JSON.parse(agySkip.stdout.trim()), {});
+  } finally {
+    await close();
+  }
+});
+
+test("Audit regression fixes: plugin version detection, m_sim isolation, default workspace rename, and report_progress schema guard", async () => {
+  const { baseUrl, close } = await startStrictServer({ publicSignupEnabled: true, seedDemo: false });
+  try {
+    // 1. Register brand-new founder (auto-derived displayName "founder" & workspace "founder 的空间")
+    const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "founder@example.com", password: "Password123!" }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = (await regRes.json()) as {
+      sessionToken: string;
+      user: { member: { id: string; displayName: string }; workspace: { id: string; name: string } };
+      project: { id: string };
+    };
+    const token = regData.sessionToken;
+    const memberId = regData.user.member.id;
+    const starterProjId = regData.project.id;
+    assert.equal(regData.user.workspace.name, "founder 的空间");
+
+    // Updating displayName from default email prefix auto-syncs default workspace name
+    const renameRes = await fetch(`${baseUrl}/api/v1/auth/profile`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ displayName: "林晨" }),
+    });
+    assert.equal(renameRes.status, 200);
+    const snapRenamed = (await fetch(
+      `${baseUrl}/api/v1/projects/${starterProjId}/snapshot?viewerMemberId=${memberId}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    ).then((r) => r.json())) as {
+      workspace?: { name: string };
+      serverPluginVersion?: string;
+      agents: Array<{ id: string; pluginVersion?: string }>;
+    };
+    assert.equal(snapRenamed.workspace?.name, "林晨 的空间");
+    assert.equal(snapRenamed.serverPluginVersion, "0.7.0");
+
+    // 2. Plugin version tracking: unversioned /api/v1/mcp/* -> "legacy", versioned header -> "0.7.0"
+    const regAgentRes = await fetch(`${baseUrl}/api/v1/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ kind: "codex", name: "林晨 Codex", transport: "mcp_stdio", presence: "offline" }),
+    });
+    assert.equal(regAgentRes.status, 201);
+    const { agent } = (await regAgentRes.json()) as { agent: { id: string; token: string } };
+
+    // Legacy local plugin call (no x-rossy-plugin-version header)
+    const legacyCall = await fetch(`${baseUrl}/api/v1/mcp/agent-dispatches/pending`, {
+      headers: { authorization: `Bearer ${agent.token}`, "x-rossy-agent-id": agent.id },
+    });
+    assert.equal(legacyCall.status, 200);
+    const snapLegacy = (await fetch(
+      `${baseUrl}/api/v1/projects/${starterProjId}/snapshot?viewerMemberId=${memberId}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    ).then((r) => r.json())) as { agents: Array<{ id: string; pluginVersion?: string; presence: string }> };
+    const legacyAg = snapLegacy.agents.find((a) => a.id === agent.id);
+    assert.equal(legacyAg?.pluginVersion, "legacy");
+    assert.equal(legacyAg?.presence, "online");
+
+    // Upgraded v0.7.0 plugin call immediately refreshes pluginVersion even within 15s throttle
+    const upgradedCall = await fetch(`${baseUrl}/api/v1/mcp/agent-dispatches/pending`, {
+      headers: {
+        authorization: `Bearer ${agent.token}`,
+        "x-rossy-agent-id": agent.id,
+        "x-rossy-plugin-version": "0.7.0",
+      },
+    });
+    assert.equal(upgradedCall.status, 200);
+    const snapUpgraded = (await fetch(
+      `${baseUrl}/api/v1/projects/${starterProjId}/snapshot?viewerMemberId=${memberId}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    ).then((r) => r.json())) as { agents: Array<{ id: string; pluginVersion?: string }> };
+    assert.equal(snapUpgraded.agents.find((a) => a.id === agent.id)?.pluginVersion, "0.7.0");
+
+    // 3. m_sim_* virtual teammate isolation across other formal projects & AcceptanceBrief fallback
+    const simRes = await fetch(`${baseUrl}/api/v1/projects/${starterProjId}/simulate-handoff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ locale: "zh" }),
+    });
+    assert.equal(simRes.status, 201);
+
+    const formalRes = await fetch(`${baseUrl}/api/v1/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: "正式项目 A", defaultTrack: "engineering" }),
+    });
+    assert.equal(formalRes.status, 201);
+    const { project: formalProj } = (await formalRes.json()) as { project: { id: string } };
+
+    const formalSnap = (await fetch(
+      `${baseUrl}/api/v1/projects/${formalProj.id}/snapshot?viewerMemberId=${memberId}`,
+      { headers: { authorization: `Bearer ${token}` } },
+    ).then((r) => r.json())) as { members: Array<{ id: string }> };
+    assert.equal(
+      formalSnap.members.some((m) => m.id.startsWith("m_sim_")),
+      false,
+      "Formal project snapshot must never expose m_sim_* demo teammate",
+    );
+
+    const engNodeRes = await fetch(`${baseUrl}/api/v1/nodes`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        projectId: formalProj.id,
+        title: "核心接口开发",
+        track: "engineering",
+        ownerMemberIds: [memberId],
+      }),
+    });
+    const { node: engNode } = (await engNodeRes.json()) as { node: { id: string } };
+    const draftBriefRes = await fetch(`${baseUrl}/api/v1/nodes/${engNode.id}/acceptance-briefs`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ humanSummary: "提测" }),
+    });
+    const { brief } = (await draftBriefRes.json()) as { brief: { id: string } };
+    const sendBriefRes = await fetch(`${baseUrl}/api/v1/acceptance-briefs/${brief.id}/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(sendBriefRes.status, 200);
+    const sentData = (await sendBriefRes.json()) as { brief: { reviewerMemberIds: string[] } };
+    assert.deepEqual(sentData.brief.reviewerMemberIds, [memberId]);
+
+    // 4. rossy_report_progress rejects stray top-level worktree keys instead of silently dropping them
+    const badProgressRes = await fetch(`${baseUrl}/api/v1/mcp/tools/rossy_report_progress`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${agent.token}`,
+        "x-rossy-agent-id": agent.id,
+        "x-rossy-plugin-version": "0.7.0",
+      },
+      body: JSON.stringify({
+        nodeId: engNode.id,
+        repoName: "pay-gateway",
+        branch: "feat/sig",
+        changedFiles: ["src/a.ts"],
+      }),
+    });
+    assert.equal(badProgressRes.status, 400);
   } finally {
     await close();
   }

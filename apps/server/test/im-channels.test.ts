@@ -526,17 +526,10 @@ test("Feishu End-to-End: encrypted secret storage, email auto-match, Wiki->Markd
     assert.equal(wrongActorRes.toast?.type, "error");
     assert.equal(env.store.getAgentDispatch(targetDispatchId)?.status, "awaiting_consent");
 
-    // Bob clicking approve_dispatch succeeds -> approved_for_agent (ready for zero-copy Hook!)
-    const bobActorRes = await sendFeishuCardAction(
-      "ou_bob_feishu",
-      "approve_dispatch",
-      targetDispatchId,
-    );
-    assert.equal(bobActorRes.toast?.type, "success");
-    assert.ok(bobActorRes.card);
-    assert.equal(env.store.getAgentDispatch(targetDispatchId)?.status, "approved_for_agent");
-
-    // 7. owner_private draft approval via DM card
+    // A card cannot delegate to an unknown future client. Register a single eligible receiver first.
+    const missingAgent = await sendFeishuCardAction("ou_bob_feishu", "approve_dispatch", targetDispatchId);
+    assert.equal(missingAgent.toast?.type,"error");
+    assert.equal(env.store.getAgentDispatch(targetDispatchId)?.status, "awaiting_consent");
     const bobAgent = env.service.registerAgent({
       ownerMemberId: env.bob.id,
       name: "Bob Codex",
@@ -544,6 +537,18 @@ test("Feishu End-to-End: encrypted secret storage, email auto-match, Wiki->Markd
       transport: "mcp_stdio",
       autonomyCap: "L2_SEMI_AUTO",
     });
+
+    const bobActorRes = await sendFeishuCardAction(
+      "ou_bob_feishu",
+      "approve_dispatch",
+      targetDispatchId,
+    );
+    assert.equal(bobActorRes.toast?.type, "success");
+    assert.ok(bobActorRes.card);
+    assert.equal(env.store.getAgentDispatch(targetDispatchId)?.grant?.agentId, bobAgent.id);
+    assert.equal(env.store.getAgentDispatch(targetDispatchId)?.status, "approved_for_agent");
+
+    // 7. owner_private draft approval via DM card
     const draftSubmit = env.service.submitAgentAction({
       nodeId: bobNode.id,
       agentId: bobAgent.id,
@@ -634,6 +639,14 @@ test("DingTalk & WeCom End-to-End: signed intake, DM interactive/template cards,
   };
   const env = await startTestServer(mockState);
   try {
+    env.service.registerAgent({
+      ownerMemberId: env.bob.id,
+      name: "Bob Codex",
+      kind: "codex",
+      transport: "mcp_stdio",
+      autonomyCap: "L2_SEMI_AUTO",
+    });
+
     // ---- DingTalk Integration ----
     const dtCreate = await fetch(`${env.baseUrl}/api/v1/projects/${env.projectId}/im-integrations`, {
       method: "POST",

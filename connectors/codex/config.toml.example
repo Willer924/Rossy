@@ -1,5 +1,5 @@
 # 将以下配置合并到 ~/.codex/config.toml
-# 后续 Rossy 桌面端会提供「一键写入配置」，无需手动修改。
+# 后续 Rossy 桌面端会提供“一键写入配置”，无需手动修改。
 
 [mcp_servers.rossy]
 command = "node"

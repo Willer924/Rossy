@@ -14,6 +14,8 @@ export interface NodeStatusInput {
   elicitations: UnifiedElicitation[];
   privateDrafts: PrivateDraft[];
   worktrees: WorktreeSnapshot[];
+  /** An explicit acceptance condition on the request that created this node. */
+  originBusinessPending?: boolean;
   /** Optional derived states of child sub-nodes attached to this node. */
   childStates?: Array<{
     id: string;
@@ -28,6 +30,7 @@ export interface NodeStatusInput {
 }
 
 export interface DerivedNodeState {
+  businessAcceptance?: "merged" | "pending";
   status: InferredNodeStatus;
   isManualOverride: boolean;
   reasons: string[];
@@ -125,7 +128,7 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
     if (item.kind === "request" && item.request) {
       const isResolved =
         item.request.status === "resolved" ||
-        resolvedRequestIds.has(item.request.requestId);
+        (!item.request.requiresBusinessAcceptance && resolvedRequestIds.has(item.request.requestId));
       if (!isResolved) {
         openRequests.push(item);
         if (item.request.blocking) {
@@ -149,7 +152,8 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
   );
 
   // Escape hatch: explicit manual status override takes precedence when present.
-  if (node.manualStatusOverride) {
+  const businessPending = input.originBusinessPending || openRequests.some(t => t.request?.requiresBusinessAcceptance);
+  if (node.manualStatusOverride && !(businessPending && node.manualStatusOverride.status === "completed")) {
     return {
       status: node.manualStatusOverride.status,
       isManualOverride: true,
@@ -268,6 +272,16 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
           (wt) => wt.nodeId === node.id && wt.githubPr?.state === "MERGED",
         )
       : undefined;
+  if (businessPending && (mergedPrWorktree || hasNodeCompletionReply || latestCompletionPercent >= 100 ||
+      node.manualStatusOverride?.status === "completed")) {
+    return {
+      status: "active", isManualOverride: false,
+      businessAcceptance: mergedPrWorktree ? "merged" : "pending",
+      reasons: [mergedPrWorktree ? "工程已合并，业务待验收" : "工作已提交，业务待验收"],
+      unmetDependencyIds: [], openRequestIds, openElicitationIds,
+      pendingOwnerDraftCount: 0, completionPercent: latestCompletionPercent,
+    };
+  }
   if (
     openRequests.length === 0 &&
     (hasNodeCompletionReply ||

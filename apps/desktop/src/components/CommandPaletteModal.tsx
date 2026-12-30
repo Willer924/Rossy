@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Project, ProjectSnapshot } from "../types";
+import type { NavWorkflowViewMode } from "../utils/navHistory";
 import { copyTextToClipboard } from "../utils/clipboard";
 import {
   buildCommandPaletteItems,
@@ -81,7 +82,7 @@ export function CommandPaletteModal({
   projects: Project[];
   activeProjectId: string;
   currentMemberId: string;
-  workflowViewMode: "map" | "list";
+  workflowViewMode: NavWorkflowViewMode;
   hasActiveFilter: boolean;
   onClose: () => void;
   onExecute: (action: CommandPaletteAction) => void | Promise<void>;

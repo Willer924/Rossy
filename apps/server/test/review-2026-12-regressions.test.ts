@@ -688,7 +688,8 @@ test("S12: targeted createRequest keeps the bumped threadVersion (stale guard wo
     assert.equal(req.status, 201);
     const after = srv.store.getNode(n.id)!;
     assert.equal(after.threadVersion, 2, "threadVersion bump must not be overwritten");
-    assert.ok(after.ownerMemberIds.includes(t.linId));
+    assert.deepEqual(after.ownerMemberIds, [t.bobId], "ask request must not silently append target as node owner");
+    assert.deepEqual(req.json.item.request.targetMemberIds, [t.linId]);
 
     const stale = await srv.api(agent.token, "POST", `/api/v1/nodes/${n.id}/agent-action`, {
       actionType: "reply",
@@ -712,6 +713,7 @@ test("S13 + S14: triage timer is cleared by manual decisions; drafts / elicitati
     });
     const req = await srv.api(t.aliceToken, "POST", `/api/v1/nodes/${n.id}/requests`, {
       body: "谁来负责数据口径对齐？",
+      intent: "handoff",
     });
     assert.equal(req.status, 201);
     const requestId = req.json.item.request.requestId as string;

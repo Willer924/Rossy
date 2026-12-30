@@ -26,7 +26,7 @@
 
 <div align="center">
   <img src="docs/assets/rossy-handoff-demo.gif" alt="Rossy 多人多异构 Agent 同屏实时协作演示（Antigravity × Codex）" width="920" />
-  <p><sub>全流程真实双账号分屏实录（<a href="docs/assets/rossy-handoff-demo.mp4">下载 1600×900 高清英文版 MP4 原片，31s · 3.0 MB</a>）：<strong>① 后端 Alice 的 Antigravity</strong> 调用 MCP 提出画布虚线节点，Alice 一键确认落图并发布 API 规范文档 → <strong>② 前端 Bob 的 Rossy 实时收到提醒</strong>，本人点一下「同意并推给 Agent」，他的 <strong>Codex 零复制直读完整规范</strong> 并自动做文件冲突检查（0 冲突） → <strong>③ Codex 自动回写分支、测试与 PR #412</strong>，双方画布毫秒级同步变绿。</sub></p>
+  <p><sub>全流程真实双账号分屏实录（<a href="docs/assets/rossy-handoff-demo.mp4">下载 1600×900 高清英文版 MP4 原片，31s · 3.0 MB</a>）：<strong>① 后端 Alice 的 Antigravity</strong> 调用 MCP 提出画布虚线节点，Alice 一键确认落图并发布 API 规范文档 → <strong>② 前端 Bob 的 Rossy 实时收到提醒</strong>，本人点一下“同意并推给 Agent”，他的 <strong>Codex 零复制直读完整规范</strong> 并自动做文件冲突检查（0 冲突） → <strong>③ Codex 自动回写分支、测试与 PR #412</strong>，双方画布毫秒级同步变绿。</sub></p>
 </div>
 
 ### 暖纸浅色（Swiss Warm Paper）与曜石深色（Obsidian Amber）
@@ -55,20 +55,20 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
    - 上游成员或 Agent 通过 `rossy_publish_artifact` 发布带版本管理（`v1 / v2`）的 Markdown 交接文档，或直接粘贴**飞书云文档 `/docx/` 与知识库 `/wiki/` 链接**自动拉取转为结构化 Markdown 快照并支持一键同步新版（含在线行级 Diff）；
    - **严格的人类同意边界**：未获本人点击 **同意并推给 Agent** 前，Hook 与 MCP 绝不泄露正文内容；点击同意后，**Antigravity（`PreInvocation`）、Codex / WorkBuddy / Claude Code（`UserPromptSubmit`）** 插件会在下一次对话自动注入完整正文、中途纠偏指令与团队记忆，并实时回写绿色已读回执（`已由 <Agent> 读取`）。
 2. **飞书 / 钉钉 / 企业微信双向企业应用桥（`ChannelAdapter`）+ 群机器人兜底**
-   - 接入团队自建应用（凭证经 AES-256-GCM 静态加密存储，强制回调签名、防重放与防降级校验）后，直接在 **飞书 / 钉钉 / 企业微信** 内完成 5 秒高频闭环：① 群聊 `@Rossy` 一句话提单（附飞书文档自动拉取快照）；② **1v1 私聊交互卡片**一键「同意并推给 Agent」、批复 `owner_private` 草稿、处理 Steward 纠偏 / A-B 决策矩阵，以及**研发预审确认与非研发业务验收**；③ **项目群卡片**原地认领/分派统一澄清卡（`group_only` 私密节点绝不外泄至公共群）；④ 成员账号映射与按邮箱自动匹配；
+   - 接入团队自建应用（凭证经 AES-256-GCM 静态加密存储，强制回调签名、防重放与防降级校验）后，直接在 **飞书 / 钉钉 / 企业微信** 内完成 5 秒高频闭环：① 群聊 `@Rossy` 一句话提单（附飞书文档自动拉取快照）；② **1v1 私聊交互卡片**一键“同意并推给 Agent”、批复 `owner_private` 草稿、处理 Steward 纠偏 / A-B 决策矩阵，以及**研发预审确认与非研发业务验收**；③ **项目群卡片**原地认领/分派统一澄清卡（`group_only` 私密节点绝不外泄至公共群）；④ 成员账号映射与按邮箱自动匹配；
    - 同步保留免配置的 **飞书 / 钉钉 / 企业微信 / Slack 群机器人 Webhook**（7 类事件 + 周报分发）作为轻量兜底。
-3. **研发 → 非研发「交付验收清单」闭环（`AcceptanceBrief` + MCP Tool #27）**
+3. **研发 → 非研发“交付验收清单”闭环（`AcceptanceBrief` + MCP Tool #27）**
    - 研发 PR 合并自动草拟、或由研发个人 Agent 调用 `rossy_publish_acceptance_brief` 生成通俗业务视角的验收清单（含预期行为、测试入口、回归提醒与协同约定），沿 DAG 自动路由上下游 `general` 轨产品 / 设计 / QA / 运营验收人；
    - **L2 研发 5 秒预审隔离**：草稿默认 `draft_dev_review`，仅开发者本人与管理员可见，确认测试环境就绪后再通过 Rossy 或 IM 卡片一键发出；
    - 非研发方可在桌面端、Web 或飞书/钉钉/企微 1v1 卡片逐项核验：**打回即自动在研发节点创建阻塞返工 Request**，**全部通过即反向放行源需求并计入项目周报**。
 4. **Collab-Intel 协同情报套件 · 有界 3 轮多 Agent 协商 · Opt-In 本机只读主动响应器**
    - **事前双层防撞**：本机 Git Worktree 实时冲突雷达 + **协商式文件/Glob 租约（`FileLease`）**与敏感路径保护；团队共享记忆（Team Lore）、中途纠偏（`SteeringDirective`）、多人画布态势（Presence）与协同效能看板，支持一键导出 `AGENTS.md` / Cursor `.mdc`；
    - **有界 3 轮多 Agent 协商闭环（Rossy Steward）**：`Layer 0 0-Token 守门员 → 跨私密小组脱敏多跳案卷 → R1→R2→R3 有界多轮本地代码协商（computeContractHash 停滞熔断 + R3 数学必停机 + 跨 group_only 自动升级） → 共识签字卡（可一键沉淀 Team Lore）或方案 A vs B 决策矩阵卡`（全程严格 Consent-First，离线自动降级云端 / 0-Token 规则引擎）；
-   - **Opt-In 本机只读主动响应器（默认关闭）**：由桌面端 Rust 硬沙箱执行（Codex `--sandbox read-only` / Claude `--permission-mode plan --allowedTools Read,Grep,Glob,LS` + 执行前后 `git status --porcelain` 脏工作区自动熔断），配合服务端 **多设备 90 秒原子租约防重复**、单并发队列、小时配额审计及 **Codex 活跃会话热注入**，真正打通「人在开会，Agent 只读完成评估并推送确认卡」。
+   - **Opt-In 本机只读主动响应器（默认关闭）**：由桌面端 Rust 硬沙箱执行（Codex `--sandbox read-only` / Claude `--permission-mode plan --allowedTools Read,Grep,Glob,LS` + 执行前后 `git status --porcelain` 脏工作区自动熔断），配合服务端 **多设备 90 秒原子租约防重复**、单并发队列、小时配额审计及 **Codex 活跃会话热注入**，真正打通“人在开会，Agent 只读完成评估并推送确认卡”。
 5. **双轨 DAG 画布 ↔ 分组列表同源双视图 + `⌘K` 全局命令面板 + 幽灵建图提案**
    - 节点状态由讨论线程、上下游依赖、Git Worktree、GitHub PR/CI 与 Agent 动作自动推导（零手动拖拽改状态）；支持 **`GraphChangeSet` 幽灵虚线建图预览**、操作级授权与一键撤回；
-   - 内置 **`⌘K` 全局命令面板**（直达待办一键审批、节点定位、复制 MCP URI、切换项目与设置）及 **「DAG 画布 ↔ 分组列表 + 常用视图保存」** 同源双视图，同时兼顾研发拓扑排查与非研发清单一览。
-6. **30 秒「发给 AI 自动装」+ 4 步实景演练引导 + Settings Center 2.0（4 组 14 页）**
+   - 内置 **`⌘K` 全局命令面板**（直达待办一键审批、节点定位、复制 MCP URI、切换项目与设置）及 **“DAG 画布 ↔ 分组列表 + 常用视图保存”** 同源双视图，同时兼顾研发拓扑排查与非研发清单一览。
+6. **30 秒“发给 AI 自动装”+ 4 步实景演练引导 + Settings Center 2.0（4 组 14 页）**
    - 内置 macOS / Linux 与 Windows 切换开关，一句话发给 AI 自动配齐 **27 Tools MCP + Skill + 零复制 Hook**；新空间附带 30 秒模拟队友交接沙盒；
    - 模块化 4 组 14 页设置中心覆盖多设备会话治理、Agent 联邦与协商轮次配置、本机主动响应器与执行审计日志、文件租约守卫、项目导出与全员 Agent 紧急吊销/MCP 审计。
 7. **零第三方运行时依赖 · 私有自托管 & 多租户公测双模式**

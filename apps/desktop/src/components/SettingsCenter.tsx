@@ -364,19 +364,19 @@ export function SettingsCenter({
       className="fixed inset-0 z-50 flex flex-col bg-paper"
     >
       {/* Top Instrument Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-rule bg-surface px-6 py-3">
-        <div className="flex min-w-0 items-baseline gap-3">
-          <h2 className="text-title font-semibold tracking-tight text-ink">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2.5 md:flex-nowrap md:gap-4 md:px-6 md:py-3">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h2 className="shrink-0 whitespace-nowrap text-title font-semibold tracking-tight text-ink">
             {t("设置", "Settings")}
           </h2>
-          <span className="truncate font-mono text-caption text-ink-3">
+          <span className="hidden truncate font-mono text-caption text-ink-3 sm:inline">
             {wsOverview?.workspace?.name || activeProfile.workspaceName} · {activeProfile.displayName}
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2 md:gap-3">
           <LanguageToggle compact />
-          <div className="relative w-64">
+          <div className="relative hidden w-44 sm:block md:w-64">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
             <input
               value={searchQuery}
@@ -390,18 +390,61 @@ export function SettingsCenter({
             type="button"
             onClick={onClose}
             aria-label={t("关闭设置", "Close settings")}
-            className="inline-flex items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 py-1 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-btn border border-rule bg-surface px-2.5 text-caption font-medium text-ink-2 transition-colors hover:bg-sunken hover:text-ink md:h-auto md:py-1"
           >
-            <span className="hardware-keycap">Esc</span>
-            <X className="h-3.5 w-3.5" />
+            <span className="hardware-keycap hidden sm:inline-flex">Esc</span>
+            <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
           </button>
         </div>
       </div>
 
+      {/* Mobile Compact Section Switcher (<768px) */}
+      <div
+        data-testid="settings-mobile-nav"
+        className="flex shrink-0 items-center gap-2 border-b border-rule bg-surface px-4 py-2 md:hidden"
+      >
+        <select
+          aria-label={t("选择设置分区", "Select settings section")}
+          value={section}
+          onChange={(e) => setSection(e.target.value as SettingsSectionId)}
+          className="h-10 min-w-0 flex-1 rounded-btn border border-rule bg-paper px-3 text-body font-medium text-ink outline-none focus:border-ink"
+        >
+          {SETTINGS_GROUPS.map((grp) => {
+            const items = SETTINGS_SECTIONS.filter((s) => s.group === grp.id);
+            return (
+              <optgroup key={grp.id} label={isEn ? grp.en : grp.zh}>
+                {items.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {isEn ? item.labelEn : item.labelZh}
+                  </option>
+                ))}
+              </optgroup>
+            );
+          })}
+        </select>
+        {activeMeta.group === "project" &&
+          snapshot &&
+          activeSwitcherProjects.length > 1 &&
+          onSelectProject && (
+            <select
+              aria-label={t("切换设置所属项目", "Switch project in settings")}
+              value={snapshot.project.id}
+              onChange={(e) => onSelectProject(e.target.value)}
+              className="h-10 max-w-[44%] rounded-btn border border-rule bg-paper px-2.5 text-caption font-medium text-ink outline-none focus:border-ink"
+            >
+              {activeSwitcherProjects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
+      </div>
+
       {/* Main Split */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Linear-style clean sidebar navigation */}
-        <nav className="w-[236px] shrink-0 overflow-y-auto border-r border-rule bg-surface px-3 py-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        {/* Linear-style clean sidebar navigation (Desktop >=768px) */}
+        <nav className="hidden w-[236px] shrink-0 overflow-y-auto border-r border-rule bg-surface px-3 py-4 md:block">
           <div className="space-y-5">
             {SETTINGS_GROUPS.map((grp) => {
               const items = filteredSections.filter((s) => s.group === grp.id);
@@ -453,7 +496,7 @@ export function SettingsCenter({
         </nav>
 
         {/* Right Content Canvas */}
-        <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
+        <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-8 md:py-6">
           <div className="mx-auto max-w-3xl space-y-6">
             <div className="border-b border-rule pb-4">
               <div className="flex flex-wrap items-center gap-2">

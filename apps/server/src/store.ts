@@ -1,3 +1,4 @@
+import type { DeliveryReference, ImpactReview, SessionContinuation } from "../../../packages/protocol/src/delivery.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ALL_COORDINATOR_SCENARIOS,
   DEFAULT_AGENT_SCOPES,
   DEFAULT_COORDINATOR_QUIET_HOURS,
+  normalizeArtifactLogicalKey,
   normalizeProjectCollabPolicy,
   type AcceptanceBrief,
   type AcceptanceBriefPrRef,
@@ -507,6 +509,7 @@ export class RossyStore {
         promoted_to_canvas INTEGER NOT NULL DEFAULT 0,
         grounded_in_event_ids_json TEXT NOT NULL DEFAULT '[]',
         depends_on_json TEXT NOT NULL DEFAULT '[]',
+        primary_owner_member_id TEXT,
         owner_member_ids_json TEXT NOT NULL DEFAULT '[]',
         group_ids_json TEXT NOT NULL DEFAULT '[]',
         group_visibility TEXT NOT NULL DEFAULT 'project',
@@ -658,6 +661,20 @@ export class RossyStore {
         started_at TEXT NOT NULL,
         finished_at TEXT,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS delivery_references (
+        project_id TEXT NOT NULL, node_id TEXT NOT NULL, source_node_id TEXT NOT NULL,
+        output_id TEXT NOT NULL, source_key TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (project_id, output_id, source_node_id, source_key)
+      );
+      CREATE TABLE IF NOT EXISTS impact_reviews (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, node_id TEXT NOT NULL, source_node_id TEXT NOT NULL,
+        artifact_id TEXT NOT NULL, output_id TEXT NOT NULL, payload TEXT NOT NULL,
+        UNIQUE(project_id, artifact_id, node_id, output_id)
+      );
+      CREATE TABLE IF NOT EXISTS session_continuations (
+        session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, member_id TEXT NOT NULL, node_id TEXT NOT NULL, payload TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS agent_dispatches (
@@ -1193,6 +1210,7 @@ export class RossyStore {
     this.ensureColumn("work_nodes", "promoted_to_canvas", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("work_nodes", "grounded_in_event_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "related_to_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("work_nodes", "primary_owner_member_id", "TEXT");
     this.ensureColumn("work_nodes", "pending_owner_member_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("work_nodes", "origin_request_id", "TEXT");
     this.ensureColumn("work_nodes", "created_by_changeset_id", "TEXT");
@@ -1208,10 +1226,15 @@ export class RossyStore {
       `TEXT NOT NULL DEFAULT '${JSON.stringify(DEFAULT_AGENT_SCOPES)}'`,
     );
     this.ensureColumn("agents", "allowed_project_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("agent_dispatches", "grant_json", "TEXT");
+    this.ensureColumn("agent_dispatches", "released_at", "TEXT");
+    this.ensureColumn("node_acceptance_briefs", "decision_mode", "TEXT");
+    this.ensureColumn("node_acceptance_briefs", "business_request_id", "TEXT");
     this.ensureColumn("agents", "revoked_at", "TEXT");
     this.ensureColumn("agents", "token_issued_at", "TEXT");
     this.ensureColumn("agents", "token_hash", "TEXT");
     this.ensureColumn("agents", "federated_review_enabled", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("agents", "plugin_version", "TEXT");
     this.ensureColumn("webhook_deliveries", "project_id", "TEXT");
     this.ensureColumn("agent_sessions", "contract_highlights_json", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("agent_sessions", "upstream_assumptions_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -2317,6 +2340,7 @@ export class RossyStore {
           ? true
           : Number(r.federated_review_enabled) !== 0,
       ...(r.last_heartbeat_at ? { lastHeartbeatAt: String(r.last_heartbeat_at) } : {}),
+      ...(r.plugin_version ? { pluginVersion: String(r.plugin_version) } : {}),
       tokenHash: String(r.token_hash ?? ""),
     };
   }
@@ -2367,8 +2391,8 @@ export class RossyStore {
         `INSERT INTO agents (
            id, name, owner_member_id, kind, transport, autonomy_cap, presence,
            scopes_json, allowed_project_ids_json, revoked_at, token_issued_at,
-           webhook_url, webhook_secret, token, token_hash, federated_review_enabled, last_heartbeat_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+           webhook_url, webhook_secret, token, token_hash, federated_review_enabled, last_heartbeat_at, plugin_version
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            owner_member_id = excluded.owner_member_id,
@@ -2385,7 +2409,8 @@ export class RossyStore {
            token = '',
            token_hash = CASE WHEN excluded.token_hash <> '' THEN excluded.token_hash ELSE agents.token_hash END,
            federated_review_enabled = excluded.federated_review_enabled,
-           last_heartbeat_at = excluded.last_heartbeat_at`,
+           last_heartbeat_at = excluded.last_heartbeat_at,
+           plugin_version = COALESCE(excluded.plugin_version, agents.plugin_version)`,
       )
       .run(
         agent.id,
@@ -2404,10 +2429,23 @@ export class RossyStore {
         resolvedHash,
         agent.federatedReviewEnabled === false ? 0 : 1,
         agent.lastHeartbeatAt ?? null,
+        agent.pluginVersion ?? null,
       );
   }
 
-  touchAgentHeartbeat(agentId: string, nowIso: string): void {
+  touchAgentHeartbeat(agentId: string, nowIso: string, pluginVersion?: string): void {
+    if (pluginVersion) {
+      this.db
+        .prepare(
+          `UPDATE agents
+           SET last_heartbeat_at = ?,
+               plugin_version = ?,
+               presence = CASE WHEN revoked_at IS NULL THEN 'online' ELSE presence END
+           WHERE id = ?`,
+        )
+        .run(nowIso, pluginVersion, agentId);
+      return;
+    }
     this.db
       .prepare(
         `UPDATE agents
@@ -2441,6 +2479,7 @@ export class RossyStore {
         : [],
       dependsOn: JSON.parse(String(r.depends_on_json)) as string[],
       relatedTo: r.related_to_json ? (JSON.parse(String(r.related_to_json)) as string[]) : [],
+      ...(r.primary_owner_member_id ? { primaryOwnerMemberId: String(r.primary_owner_member_id) } : {}),
       ownerMemberIds: JSON.parse(String(r.owner_member_ids_json)) as string[],
       pendingOwnerMemberIds: r.pending_owner_member_ids_json
         ? (JSON.parse(String(r.pending_owner_member_ids_json)) as string[])
@@ -2508,7 +2547,13 @@ export class RossyStore {
       )
       .run(deletedAtIso, JSON.stringify(undo), deletedAtIso, nodeId);
     if (existing?.project_id) {
-      this.bumpProjectGraphVersion(String(existing.project_id));
+      const projectId = String(existing.project_id);
+      // Keep references for undo. Restoring topology must not resume an unattended handoff.
+      this.db.prepare(`UPDATE agent_dispatches SET status='dismissed', updated_at=?
+        WHERE project_id=? AND (source_node_id=? OR node_id=?) AND status IN ('awaiting_consent','approved_for_agent')`)
+        .run(deletedAtIso, projectId, nodeId, nodeId);
+      this.pauseUndeliveredContinuations(projectId, [nodeId, ...undo.downstreamDepNodeIds], deletedAtIso);
+      this.bumpProjectGraphVersion(projectId);
     }
   }
 
@@ -2552,11 +2597,11 @@ export class RossyStore {
         `INSERT INTO work_nodes (
            id, project_id, title, description, track, priority, parent_id,
            linked_parent_ids_json, promoted_to_canvas, grounded_in_event_ids_json,
-           depends_on_json, related_to_json, owner_member_ids_json, pending_owner_member_ids_json,
+           depends_on_json, related_to_json, primary_owner_member_id, owner_member_ids_json, pending_owner_member_ids_json,
            origin_request_id, created_by_changeset_id, group_ids_json, group_visibility,
            autonomy_override, artifact_refs_json,
            manual_status_override_json, thread_version, pos_x, pos_y, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            description = excluded.description,
@@ -2568,6 +2613,7 @@ export class RossyStore {
            grounded_in_event_ids_json = excluded.grounded_in_event_ids_json,
            depends_on_json = excluded.depends_on_json,
            related_to_json = excluded.related_to_json,
+           primary_owner_member_id = excluded.primary_owner_member_id,
            owner_member_ids_json = excluded.owner_member_ids_json,
            pending_owner_member_ids_json = excluded.pending_owner_member_ids_json,
            origin_request_id = excluded.origin_request_id,
@@ -2595,6 +2641,7 @@ export class RossyStore {
         JSON.stringify(node.groundedInEventIds ?? []),
         dependsJson,
         relatedJson,
+        node.primaryOwnerMemberId ?? null,
         JSON.stringify(node.ownerMemberIds),
         pendingOwnersJson,
         node.originRequestId ?? null,
@@ -2745,6 +2792,33 @@ export class RossyStore {
       status,
       ...(targetMemberIds ? { targetMemberIds } : {}),
     };
+    this.transaction(() => {
+      this.db
+        .prepare("UPDATE thread_items SET payload_json = ? WHERE id = ?")
+        .run(JSON.stringify({ request: nextRequest }), existing.id);
+      if (status === "resolved") {
+        this.db.prepare(`UPDATE agent_dispatches SET status='dismissed', updated_at=?
+          WHERE request_id=? AND target_kind='request' AND status IN ('awaiting_consent','approved_for_agent')`)
+          .run(new Date().toISOString(), requestId);
+      }
+    });
+  }
+
+  updateRequestHandoffMetadata(
+    requestId: string,
+    patch: Partial<
+      Pick<
+        NonNullable<ThreadItem["request"]>,
+        | "handoffDecision"
+        | "handoffDecidedBy"
+        | "handoffDecidedAt"
+        | "handoffDeclineReason"
+      >
+    >,
+  ): void {
+    const existing = this.findRequestThreadItem(requestId);
+    if (!existing || !existing.request) return;
+    const nextRequest = { ...existing.request, ...patch };
     this.db
       .prepare("UPDATE thread_items SET payload_json = ? WHERE id = ?")
       .run(JSON.stringify({ request: nextRequest }), existing.id);
@@ -3696,6 +3770,87 @@ export class RossyStore {
 
   // ---- Agent Dispatches (Consent -> Hook/MCP Delivery -> Read Receipt) ----
 
+  private pauseUndeliveredContinuations(projectId: string, nodeIds: string[], now: string): void {
+    this.db.prepare(`UPDATE session_continuations
+      SET payload=json_set(json_remove(payload, '$.directiveId', '$.targetAgentId'), '$.status','saved', '$.savedAt',?)
+      WHERE project_id=? AND node_id IN (SELECT value FROM json_each(?))
+        AND json_extract(payload,'$.status')='delegated' AND json_extract(payload,'$.releasedAt') IS NULL`)
+      .run(now, projectId, JSON.stringify(nodeIds));
+  }
+
+  detachDeliveryEdge(projectId: string, nodeId: string, sourceNodeId: string, now: string): void {
+    this.db.prepare("DELETE FROM delivery_references WHERE project_id=? AND node_id=? AND source_node_id=?")
+      .run(projectId, nodeId, sourceNodeId);
+    this.db.prepare("DELETE FROM impact_reviews WHERE project_id=? AND node_id=? AND source_node_id=?")
+      .run(projectId, nodeId, sourceNodeId);
+    this.db.prepare(`UPDATE agent_dispatches SET status='dismissed', updated_at=?
+      WHERE project_id=? AND node_id=? AND source_node_id=? AND target_kind='artifact'
+        AND status IN ('awaiting_consent','approved_for_agent')`).run(now, projectId, nodeId, sourceNodeId);
+    this.pauseUndeliveredContinuations(projectId, [nodeId], now);
+  }
+
+  dismissArtifactDispatches(projectId: string, artifactIds: string[], now: string): void {
+    this.db.prepare(`UPDATE agent_dispatches SET status='dismissed', updated_at=?
+      WHERE project_id=? AND artifact_id IN (SELECT value FROM json_each(?))
+        AND status IN ('awaiting_consent','approved_for_agent')`).run(now, projectId, JSON.stringify(artifactIds));
+  }
+
+  removeArtifactDeliveryState(projectId: string, artifactId: string, now: string): void {
+    this.db.prepare(`DELETE FROM delivery_references
+      WHERE project_id=? AND (output_id=? OR json_extract(payload,'$.artifactId')=?)`)
+      .run(projectId, artifactId, artifactId);
+    // previousId is historical. Deleting that version cannot close a review of its successor.
+    this.db.prepare(`DELETE FROM impact_reviews
+      WHERE project_id=? AND (output_id=? OR artifact_id=? OR json_extract(payload,'$.resultId')=?)`)
+      .run(projectId, artifactId, artifactId, artifactId);
+    this.dismissArtifactDispatches(projectId, [artifactId], now);
+  }
+
+  listDeliveryReferences(projectId: string): DeliveryReference[] {
+    return this.db.prepare("SELECT payload FROM delivery_references WHERE project_id=? ORDER BY rowid")
+      .all(projectId).map(row => JSON.parse(String(row.payload)) as DeliveryReference);
+  }
+
+  setDeliveryReference(key: string, ref: DeliveryReference, remove = false): void {
+    if (remove) {
+      this.db.prepare("DELETE FROM delivery_references WHERE project_id=? AND output_id=? AND source_node_id=? AND source_key=?")
+        .run(ref.projectId, ref.outputId, ref.sourceNodeId, key);
+      return;
+    }
+    this.db.prepare(`INSERT INTO delivery_references(project_id,node_id,source_node_id,output_id,source_key,payload)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(project_id,output_id,source_node_id,source_key) DO UPDATE SET payload=excluded.payload`)
+      .run(ref.projectId, ref.nodeId, ref.sourceNodeId, ref.outputId, key, JSON.stringify(ref));
+  }
+
+  listImpactReviews(projectId: string): ImpactReview[] {
+    return this.db.prepare("SELECT payload FROM impact_reviews WHERE project_id=? ORDER BY rowid DESC")
+      .all(projectId).map(row => JSON.parse(String(row.payload)) as ImpactReview);
+  }
+
+  saveImpactReview(review: ImpactReview): void {
+    this.db.prepare(`INSERT INTO impact_reviews(id,project_id,node_id,source_node_id,artifact_id,output_id,payload)
+      VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET artifact_id=excluded.artifact_id,payload=excluded.payload`)
+      .run(review.id, review.projectId, review.nodeId, review.sourceNodeId, review.artifactId,
+        review.outputId ?? "", JSON.stringify(review));
+  }
+
+  getSessionContinuation(sessionId: string, memberId: string): SessionContinuation | undefined {
+    const row = this.db.prepare("SELECT payload FROM session_continuations WHERE session_id=? AND member_id=?")
+      .get(sessionId, memberId);
+    return row ? JSON.parse(String(row.payload)) as SessionContinuation : undefined;
+  }
+
+  listMemberContinuations(memberId: string): SessionContinuation[] {
+    return this.db.prepare("SELECT payload FROM session_continuations WHERE member_id=?")
+      .all(memberId).map(r => JSON.parse(String(r.payload)) as SessionContinuation);
+  }
+
+  saveSessionContinuation(projectId: string, item: SessionContinuation): void {
+    this.db.prepare(`INSERT INTO session_continuations(session_id,project_id,member_id,node_id,payload)
+      VALUES (?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload`)
+      .run(item.sessionId, projectId, item.memberId, item.nodeId, JSON.stringify(item));
+  }
+
   private mapAgentDispatch(r: Record<string, unknown>): AgentDispatchItem {
     return {
       id: String(r.id),
@@ -3714,6 +3869,8 @@ export class RossyStore {
       title: String(r.title),
       summary: String(r.summary ?? ""),
       status: String(r.status) as AgentDispatchStatus,
+      ...(r.grant_json ? { grant: JSON.parse(String(r.grant_json)) } : {}),
+      ...(r.released_at ? { releasedAt: String(r.released_at) } : {}),
       ...(r.approved_at ? { approvedAt: String(r.approved_at) } : {}),
       ...(r.consumed_at ? { consumedAt: String(r.consumed_at) } : {}),
       ...(r.consumed_by_agent_id ? { consumedByAgentId: String(r.consumed_by_agent_id) } : {}),
@@ -3732,9 +3889,11 @@ export class RossyStore {
            recipient_member_id, sender_member_id, sender_agent_id,
            title, summary, status,
            approved_at, consumed_at, consumed_by_agent_id, consumed_by_agent_name,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           grant_json, released_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           grant_json = excluded.grant_json,
+           released_at = excluded.released_at,
            node_id = excluded.node_id,
            title = excluded.title,
            summary = excluded.summary,
@@ -3764,6 +3923,8 @@ export class RossyStore {
         item.consumedAt ?? null,
         item.consumedByAgentId ?? null,
         item.consumedByAgentName ?? null,
+        item.grant ? JSON.stringify(item.grant) : null,
+        item.releasedAt ?? null,
         item.createdAt,
         item.updatedAt,
       );
@@ -4056,6 +4217,9 @@ export class RossyStore {
       this.db.prepare("DELETE FROM artifact_blobs WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM agent_runs WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM agent_dispatches WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM delivery_references WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM impact_reviews WHERE project_id = ?").run(projectId);
+      this.db.prepare("DELETE FROM session_continuations WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM graph_metric_events WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM graph_edge_origins WHERE project_id = ?").run(projectId);
       this.db.prepare("DELETE FROM graph_changesets WHERE project_id = ?").run(projectId);
@@ -4519,6 +4683,7 @@ export class RossyStore {
   }
 
   deleteAgentSession(sessionId: string): boolean {
+    this.db.prepare("DELETE FROM session_continuations WHERE session_id=?").run(sessionId);
     const res = this.db.prepare("DELETE FROM agent_sessions WHERE id = ?").run(sessionId);
     return Number(res.changes ?? 0) > 0;
   }
@@ -4707,6 +4872,8 @@ export class RossyStore {
       id: String(r.id),
       targetKind: String(r.target_kind) as AgentDispatchTargetKind,
       status: String(r.status) as AgentDispatchStatus,
+      ...(r.grant_json ? { grant: JSON.parse(String(r.grant_json)) } : {}),
+      ...(r.released_at ? { releasedAt: String(r.released_at) } : {}),
       createdAt: String(r.created_at),
       ...(r.approved_at ? { approvedAt: String(r.approved_at) } : {}),
       ...(r.consumed_at ? { readAt: String(r.consumed_at) } : {}),
@@ -5335,6 +5502,109 @@ export class RossyStore {
     return Number(res.changes ?? 0);
   }
 
+  /**
+   * Automatically supersedes prior pending `handoff_drift` Steward proposals and pending debounced jobs
+   * for the same (projectId, sourceNodeId, logicalKey) when a newer artifact revision is published.
+   */
+  supersedeHandoffDriftProposals(
+    projectId: string,
+    sourceNodeId: string,
+    logicalKey: string,
+    excludeArtifactId: string,
+    nowIso: string,
+  ): number {
+    const normKey = normalizeArtifactLogicalKey(logicalKey);
+    const pending = this.listCoordinatorProposals(projectId, { statuses: ["pending"], limit: 200 });
+    let changed = 0;
+    for (const p of pending) {
+      if (p.scenario !== "handoff_drift") continue;
+      if (p.actionPayload.sourceNodeId !== sourceNodeId) continue;
+      if (p.actionPayload.artifactId === excludeArtifactId) continue;
+      const pKey = normalizeArtifactLogicalKey(p.actionPayload.logicalKey);
+      if (pKey !== normKey) continue;
+      this.updateCoordinatorProposalResolution(p.id, {
+        status: "expired",
+        resolvedByMemberId: "system",
+        resolvedActionNote: `superseded_by_artifact:${excludeArtifactId}`,
+        updatedAt: nowIso,
+      });
+      changed += 1;
+    }
+    const dedupeKey = `handoff_drift:${projectId}:${sourceNodeId}:${normKey}`;
+    const legacyDedupeKey = `handoff_drift:${projectId}:${sourceNodeId}:${logicalKey.trim().toLowerCase()}`;
+    this.db
+      .prepare(
+        `UPDATE coordinator_jobs
+         SET status = 'skipped', last_error = 'superseded_by_newer_artifact', updated_at = ?
+         WHERE project_id = ? AND status = 'pending' AND (dedupe_key = ? OR dedupe_key = ?)`,
+      )
+      .run(nowIso, projectId, dedupeKey, legacyDedupeKey);
+    return changed;
+  }
+
+  /**
+   * Auto-converges pending `handoff_drift` Steward proposals when corresponding ImpactReviews are resolved.
+   */
+  autoResolveHandoffProposalsForReview(
+    projectId: string,
+    artifactId: string,
+    options: {
+      scopeResolved?: boolean;
+      resolvedNodeId?: string;
+      resolvedMemberId?: string;
+      nowIso?: string;
+    },
+  ): number {
+    const nowIso = options.nowIso ?? new Date().toISOString();
+    const pending = this.listCoordinatorProposals(projectId, { statuses: ["pending"], limit: 200 });
+    let changed = 0;
+    for (const p of pending) {
+      if (p.scenario !== "handoff_drift") continue;
+      if (p.actionPayload.artifactId !== artifactId) continue;
+
+      if (options.scopeResolved && p.actionPayload.driftRole === "unknown_scope_assist") {
+        this.updateCoordinatorProposalResolution(p.id, {
+          status: "dismissed",
+          resolvedByMemberId: options.resolvedMemberId ?? "system",
+          resolvedActionNote: "auto_resolved_unknown_scope_confirmed",
+          updatedAt: nowIso,
+        });
+        changed += 1;
+        continue;
+      }
+
+      if (options.resolvedNodeId && p.actionPayload.driftRole !== "unknown_scope_assist") {
+        const targets = p.actionPayload.steeringTargets ?? [];
+        const remainingTargets = targets.filter((t) => {
+          if (t.targetNodeId !== options.resolvedNodeId) return true;
+          if (options.resolvedMemberId && t.targetMemberId !== options.resolvedMemberId) return true;
+          return false;
+        });
+        if (remainingTargets.length === targets.length) continue;
+        if (remainingTargets.length === 0) {
+          this.updateCoordinatorProposalResolution(p.id, {
+            status: "dismissed",
+            resolvedByMemberId: options.resolvedMemberId ?? "system",
+            resolvedActionNote: "auto_resolved_impact_review_closed",
+            updatedAt: nowIso,
+          });
+        } else {
+          const nextTargets = Array.from(new Set(remainingTargets.map((t) => t.targetMemberId)));
+          const nextPayload = { ...p.actionPayload, steeringTargets: remainingTargets };
+          this.db
+            .prepare(
+              `UPDATE coordinator_proposals
+               SET target_member_ids_json = ?, action_payload_json = ?, updated_at = ?
+               WHERE id = ?`,
+            )
+            .run(JSON.stringify(nextTargets), JSON.stringify(nextPayload), nowIso, p.id);
+        }
+        changed += 1;
+      }
+    }
+    return changed;
+  }
+
   // ---- Federated User-Agent Coordination Tickets ----
 
   private mapCoordinationTicketRow(r: Record<string, unknown>): CoordinationTicket {
@@ -5924,6 +6194,16 @@ export class RossyStore {
 
   // ---- Phase 1: Engineering -> Non-Dev Acceptance Briefs ----
 
+  // An unsent draft never invalidates a review already in progress. Separate business
+  // requests on the same node must stay independently actionable.
+  private readonly acceptanceSelect = `SELECT brief.*,
+    brief.status IN ('draft_dev_review','awaiting_acceptance') AND EXISTS (
+      SELECT 1 FROM node_acceptance_briefs newer
+      WHERE newer.source_node_id=brief.source_node_id AND newer.version>brief.version
+        AND newer.business_request_id IS brief.business_request_id AND newer.status!='draft_dev_review'
+    ) AS superseded
+    FROM node_acceptance_briefs brief`;
+
   private mapAcceptanceBriefRow(r: Record<string, unknown>): AcceptanceBrief {
     return {
       id: String(r.id),
@@ -5936,6 +6216,9 @@ export class RossyStore {
       ...(r.author_agent_id ? { authorAgentId: String(r.author_agent_id) } : {}),
       version: Math.max(1, Math.round(Number(r.version ?? 1) || 1)),
       status: String(r.status || "draft_dev_review") as AcceptanceBriefStatus,
+      ...(r.superseded ? { superseded: true } : {}),
+      ...(r.decision_mode === "verified" || r.decision_mode === "overall" ? { decisionMode: r.decision_mode } : {}),
+      ...(r.business_request_id ? { businessRequestId: String(r.business_request_id) } : {}),
       humanSummary: String(r.human_summary || ""),
       ...(r.test_entry_url ? { testEntryUrl: String(r.test_entry_url) } : {}),
       ...(r.test_credentials_hint
@@ -5966,8 +6249,8 @@ export class RossyStore {
            version, status, human_summary, test_entry_url, test_credentials_hint,
            checklist_json, regression_risks_json, caveats_json, pr_refs_json,
            group_visibility, group_ids_json, follow_up_request_id,
-           decided_by_member_id, decision_note, sent_at, decided_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           decided_by_member_id, decision_note, sent_at, decided_at, created_at, updated_at, decision_mode, business_request_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            target_node_ids_json = excluded.target_node_ids_json,
            reviewer_member_ids_json = excluded.reviewer_member_ids_json,
@@ -5984,6 +6267,8 @@ export class RossyStore {
            follow_up_request_id = excluded.follow_up_request_id,
            decided_by_member_id = excluded.decided_by_member_id,
            decision_note = excluded.decision_note,
+           decision_mode = excluded.decision_mode,
+           business_request_id = excluded.business_request_id,
            sent_at = excluded.sent_at,
            decided_at = excluded.decided_at,
            updated_at = excluded.updated_at`,
@@ -6015,13 +6300,15 @@ export class RossyStore {
         brief.decidedAt ?? null,
         brief.createdAt,
         brief.updatedAt,
+        brief.decisionMode ?? null,
+        brief.businessRequestId ?? null,
       );
     return brief;
   }
 
   getAcceptanceBrief(id: string): AcceptanceBrief | undefined {
     const row = this.db
-      .prepare("SELECT * FROM node_acceptance_briefs WHERE id = ?")
+      .prepare(this.acceptanceSelect + " WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapAcceptanceBriefRow(row) : undefined;
   }
@@ -6029,7 +6316,7 @@ export class RossyStore {
   listAcceptanceBriefsForProject(projectId: string, limit = 100): AcceptanceBrief[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM node_acceptance_briefs
+        `${this.acceptanceSelect}
          WHERE project_id = ?
          ORDER BY updated_at DESC, version DESC
          LIMIT ?`,
@@ -6041,7 +6328,7 @@ export class RossyStore {
   listAcceptanceBriefsForNode(sourceNodeId: string): AcceptanceBrief[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM node_acceptance_briefs
+        `${this.acceptanceSelect}
          WHERE source_node_id = ?
          ORDER BY version DESC, created_at DESC`,
       )

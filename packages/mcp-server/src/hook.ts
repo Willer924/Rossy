@@ -4,7 +4,11 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CURRENT_ROSSY_PLUGIN_VERSION } from "../../protocol/src/types.ts";
+
 export type HookClientKind = "antigravity" | "codex" | "workbuddy" | "claude";
+
+export const ROSSY_HOOK_PLUGIN_VERSION = CURRENT_ROSSY_PLUGIN_VERSION;
 
 export interface HookAuthConfig {
   serverUrl: string;
@@ -17,9 +21,11 @@ export interface PendingApprovedDispatch {
   dispatchId: string;
   projectId: string;
   projectName?: string;
-  targetKind: "artifact" | "request";
+  targetKind: "artifact" | "request" | "continuation";
+  purpose?: "analysis" | "private_draft" | "collaboration";
   nodeId: string;
   nodeTitle: string;
+  nodePrimaryOwnerName?: string;
   sourceNodeId: string;
   sourceNodeTitle: string;
   senderName: string;
@@ -28,6 +34,9 @@ export interface PendingApprovedDispatch {
   artifactId?: string;
   artifactVersion?: number;
   requestId?: string;
+  requestIntent?: "ask" | "handoff" | "accept" | "deliver";
+  handoffMode?: "replace_primary" | "add_co_owner";
+  handoffDecision?: "pending" | "accepted" | "declined" | "cancelled";
   provider?: string;
   uri?: string;
   readable?: boolean;
@@ -47,6 +56,7 @@ export interface PendingConsentDispatch {
   targetKind: "artifact" | "request";
   nodeId: string;
   nodeTitle: string;
+  nodePrimaryOwnerName?: string;
   sourceNodeId: string;
   sourceNodeTitle: string;
   senderName: string;
@@ -55,6 +65,9 @@ export interface PendingConsentDispatch {
   artifactId?: string;
   artifactVersion?: number;
   requestId?: string;
+  requestIntent?: "ask" | "handoff" | "accept" | "deliver";
+  handoffMode?: "replace_primary" | "add_co_owner";
+  handoffDecision?: "pending" | "accepted" | "declined" | "cancelled";
 }
 
 export interface PendingSteeringDirective {
@@ -100,6 +113,8 @@ export interface PendingDispatchesPayload {
   memberId?: string;
   agentId?: string | null;
   agentName?: string | null;
+  serverPluginVersion?: string;
+  pluginUpgradeNotice?: string;
   approvedItems: PendingApprovedDispatch[];
   awaitingConsentItems: PendingConsentDispatch[];
   steeringDirectives?: PendingSteeringDirective[];
@@ -191,7 +206,11 @@ export function buildInjectedContext(
     const blocks: string[] = [];
     for (const item of approved) {
       consumedIds.push(item.dispatchId);
-      if (item.targetKind === "artifact") {
+      if (item.purpose === "analysis") blocks.push("本人仅授权分析。不得修改内容或执行外部操作。");
+      if (item.purpose === "private_draft") blocks.push("本人仅授权生成私人草稿。不得发布或执行外部操作。");
+      if (item.targetKind === "continuation") {
+        blocks.push("### [本人确认的任务接续] " + item.nodeTitle + "\n" + item.requestBody);
+      } else if (item.targetKind === "artifact") {
         const versionTag = `v${item.artifactVersion ?? 1}`;
         const lines = [
           `### [已同意直读交接文档] ${item.title} (${versionTag})`,
@@ -216,11 +235,24 @@ export function buildInjectedContext(
         }
         blocks.push(lines.join("\n"));
       } else {
+        const intentLabel =
+          item.requestIntent === "handoff"
+            ? "邀请接手 · 需本人确认"
+            : item.requestIntent === "deliver"
+              ? "请产出前置"
+              : item.requestIntent === "accept"
+                ? "请验收"
+                : "请答复";
         const lines = [
-          `### [已同意直读协作请求] ${item.nodeTitle} (${item.priority ?? "P2"}${item.blocking ? " · 阻塞" : ""})`,
-          `- 发起人：${item.senderName} · nodeId=${item.nodeId} · requestId=${item.requestId ?? ""}`,
+          `### [已同意直读 · ${intentLabel}] ${item.nodeTitle} (${item.priority ?? "P2"}${item.blocking ? " · 阻塞" : ""})`,
+          `- 发起人：${item.senderName}${item.nodePrimaryOwnerName ? ` · 当前主责：${item.nodePrimaryOwnerName}` : ""} · nodeId=${item.nodeId} · requestId=${item.requestId ?? ""}`,
           `- 请求正文：${item.requestBody ?? item.summary}`,
         ];
+        if (item.requestIntent === "handoff") {
+          lines.push(
+            "- 铁律：你无权代替主人接受或拒绝接手邀请，请向主人摘要说明范围并提醒本人在 Rossy 或企业 IM 卡片亲自确认。",
+          );
+        }
         if (Array.isArray(item.acceptanceCriteria) && item.acceptanceCriteria.length > 0) {
           lines.push(`- 验收标准：${item.acceptanceCriteria.join("；")}`);
         }
@@ -240,17 +272,30 @@ export function buildInjectedContext(
   if (awaiting.length > 0) {
     const lines = [
       "[Rossy 待本人同意的新交接提醒]",
-      "以下来自队友的新请求或交接文档尚未获本人同意读取正文（出于隐私与自主边界，正文暂未注入）。请在回复中简洁提醒用户，并在用户回复同意后再调用对应 Rossy MCP 工具读取正文：",
+      "以下来自队友的新请求或交接文档尚未获本人同意读取正文（受 403 授权闸门保护，正文暂未注入）。请在回复中简洁提醒用户在 Rossy 或飞书/钉钉/企微卡片点击“同意并推给 Agent”授权；授权后下一轮对话将自动注入全文，也可调用对应 MCP 工具读取：",
     ];
     for (const item of awaiting.slice(0, 5)) {
       newlyRemindedIds.push(item.dispatchId);
       if (item.targetKind === "artifact") {
         lines.push(
-          `- [交接文档] ${item.senderName} 在 ${item.sourceNodeTitle} 交付了 ${item.title} (v${item.artifactVersion ?? 1}) -> 关联你的任务 ${item.nodeTitle}；摘要：${item.summary || "无"}（若用户同意，请调用 rossy_read_artifact(artifactId="${item.artifactId ?? ""}")）`,
+          `- [交接文档] ${item.senderName} 在 ${item.sourceNodeTitle} 交付了 ${item.title} (v${item.artifactVersion ?? 1}) -> 关联你的任务 ${item.nodeTitle}；摘要：${item.summary || "无"}（请提醒用户在 Rossy 点击同意后读取，artifactId="${item.artifactId ?? ""}"）`,
         );
       } else {
+        const intentTag =
+          item.requestIntent === "handoff"
+            ? "邀请接手 · 需本人确认"
+            : item.requestIntent === "deliver"
+              ? "请产出前置"
+              : item.requestIntent === "accept"
+                ? "请验收"
+                : "请答复";
+        const ownerTag = item.nodePrimaryOwnerName ? `（当前主责：${item.nodePrimaryOwnerName}）` : "";
         lines.push(
-          `- [协作请求] ${item.senderName} 在 ${item.nodeTitle} 发起了请求：${item.summary || "无"}（若用户同意，请调用 rossy_read_feed(nodeId="${item.nodeId}")）`,
+          `- [${intentTag}] ${item.senderName} 在 ${item.nodeTitle}${ownerTag} 发起了请求：${item.summary || "无"}${
+            item.requestIntent === "handoff"
+              ? "（接手邀请须本人在 Rossy 或企业 IM 卡片亲自确认，Agent 不可代签）"
+              : `（若用户同意，可调用 rossy_read_feed(nodeId="${item.nodeId}")）`
+          }`,
         );
       }
     }
@@ -297,6 +342,14 @@ export function buildInjectedContext(
       lines.push(`- (${lore.category}${scopeTag}) ${lore.title}：${lore.body}`);
     }
     sections.push(lines.join("\n"));
+  }
+
+  if (payload.pluginUpgradeNotice && payload.serverPluginVersion) {
+    const dayKey = `upgrade:${payload.serverPluginVersion}:${new Date().toISOString().slice(0, 10)}`;
+    if (!alreadyRemindedIds.has(dayKey)) {
+      newlyRemindedIds.push(dayKey);
+      sections.push(`[Rossy 插件更新提示] ${payload.pluginUpgradeNotice}`);
+    }
   }
 
   return {
@@ -479,6 +532,7 @@ export async function runRossyHook(argv: string[]): Promise<Record<string, unkno
 
   const headers: Record<string, string> = {
     accept: "application/json",
+    "x-rossy-plugin-version": ROSSY_HOOK_PLUGIN_VERSION,
     ...(auth.agentToken ? { authorization: `Bearer ${auth.agentToken}` } : {}),
     ...(auth.agentId ? { "x-rossy-agent-id": auth.agentId } : {}),
   };

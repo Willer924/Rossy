@@ -392,12 +392,12 @@ test("Phase 1: PR merge auto-drafts L2-isolated AcceptanceBrief, routes to non-d
       "rossy_publish_acceptance_brief",
       {
         nodeId: devNode.id,
-        humanSummary: "已修复过期优惠券报错文案，现统一展示中文提示「该优惠券已过期，无法核销」。",
+        humanSummary: "已修复过期优惠券报错文案，现统一展示中文提示“该优惠券已过期，无法核销”。",
         testEntryUrl: "https://staging.evo.local/coupon-check",
         checklist: [
           {
             title: "过期券中文提示核验",
-            expectedBehavior: "输入过期券码后页面展示「该优惠券已过期，无法核销」",
+            expectedBehavior: "输入过期券码后页面展示“该优惠券已过期，无法核销”",
             evidence: "unit test coupon.test.ts passed",
           },
         ],
@@ -467,7 +467,9 @@ test("Phase 1: PR merge auto-drafts L2-isolated AcceptanceBrief, routes to non-d
     assert.equal(feishuApproveRes.status, 200);
     const v2Final = fx.store.getAcceptanceBrief(mcpResult.brief.id);
     assert.equal(v2Final?.status, "accepted");
-    assert.equal(v2Final?.checklist.every((i) => i.status === "passed"), true);
+    // A Feishu whole-brief decision never fabricates checks the reviewer did not perform.
+    assert.equal(v2Final?.decisionMode, "overall");
+    assert.equal(v2Final?.checklist.every((i) => i.status === "pending" && !i.reviewedAt), true);
 
     // Group-Only privacy isolation: Alice creates a private group + private node + brief -> Bob cannot see or decide it
     const secretGroup = fx.service.createPeerGroup(fx.aliceAuth.memberId, {

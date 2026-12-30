@@ -1,3 +1,6 @@
+import type { ContinuationView, DeliveryRule, ImpactPreview, ImpactPublication, ImpactSelection,
+  ItemEvidence, SessionContinuation, DeliveryReference, ImpactReview } from "../../../packages/protocol/src/delivery.ts";
+import { requestGrant } from "./utils/dispatchConsent";
 import { invoke } from "@tauri-apps/api/core";
 import { detectDefaultServerUrl, getActiveProfile } from "./authStorage";
 import { getCurrentLocale } from "./i18n";
@@ -654,6 +657,7 @@ export const rossyApi = {
       body: string;
       targetMemberIds?: string[];
       blocking?: boolean;
+      requiresBusinessAcceptance?: boolean;
       acceptanceCriteria?: string[];
     };
   }) =>
@@ -678,6 +682,7 @@ export const rossyApi = {
       handoffToMemberIds?: string[];
       uploadedByMemberId: string;
       syncCloudDoc?: boolean;
+      impact?: ImpactPublication;
     },
   ) =>
     apiJson<{
@@ -735,25 +740,49 @@ export const rossyApi = {
       { method: "POST" },
     ),
 
-  dispatchArtifactToAgent: (nodeId: string, artifactId: string, targetNodeId?: string) =>
+  setDeliveryRules: (nodeId: string, artifactId: string, rules: {id?: string; label: string}[]) =>
+    apiJson<{rules: DeliveryRule[]}>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/delivery-rules`,
+      {method: "POST", body: JSON.stringify({artifactId, rules})}),
+
+  linkDelivery: (nodeId: string, input: Pick<DeliveryReference,"sourceNodeId" | "outputId" | "artifactId" | "ruleIds"> & { remove?: boolean }) =>
+    apiJson<{reference: DeliveryReference}>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/delivery-reference`,
+      {method: "POST", body: JSON.stringify(input)}),
+
+  previewImpact: (nodeId: string, input: ImpactSelection) =>
+    apiJson<ImpactPreview>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/impact-preview`,
+      {method: "POST", body: JSON.stringify(input)}),
+
+  resolveImpact: (projectId: string, reviewId: string, input: {action: "adopted"|"unaffected"|"review"|"keep"; resultId?: string; note?: string; ruleIds?: string[]}) =>
+    apiJson<ImpactReview>(`/api/v1/projects/${encodeURIComponent(projectId)}/impact-reviews/${encodeURIComponent(reviewId)}`,
+      {method: "POST", body: JSON.stringify(input)}),
+
+  getContinuation: (sessionId: string) =>
+    apiJson<ContinuationView>(`/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/continuation`),
+
+  saveContinuation: (sessionId: string, input: Pick<SessionContinuation,"revision"|"lastConfirmed"|"note"|"externalResult"|"status"|"targetAgentId"> & {
+    savedAt?: string; versionsChecked: boolean;
+  }) => apiJson<ContinuationView>(`/api/v1/agent-sessions/${encodeURIComponent(sessionId)}/continuation`,
+      {method: "POST", body: JSON.stringify(input)}),
+
+  dispatchArtifactToAgent: async (nodeId: string, artifactId: string, targetNodeId?: string) =>
     apiJson<{ dispatch: AgentDispatchItem; artifact: ArtifactRef }>(
       `/api/v1/nodes/${encodeURIComponent(nodeId)}/artifacts/${encodeURIComponent(artifactId)}/dispatch-agent`,
       {
         method: "POST",
-        body: JSON.stringify(targetNodeId ? { targetNodeId } : {}),
+        body: JSON.stringify({targetNodeId, grant: await requestGrant({nodeId, artifactId, targetNodeId})}),
       },
     ),
 
-  dispatchRequestToAgent: (requestId: string) =>
+  dispatchRequestToAgent: async (requestId: string) =>
     apiJson<{ dispatch: AgentDispatchItem }>(
       `/api/v1/requests/${encodeURIComponent(requestId)}/dispatch-agent`,
-      { method: "POST", body: JSON.stringify({}) },
+      { method: "POST", body: JSON.stringify({grant: await requestGrant({requestId})}) },
     ),
 
-  approveAgentDispatch: (dispatchId: string) =>
+  approveAgentDispatch: async (dispatchId: string) =>
     apiJson<{ dispatch: AgentDispatchItem; artifact?: ArtifactRef }>(
       `/api/v1/agent-dispatches/${encodeURIComponent(dispatchId)}/approve`,
-      { method: "POST", body: JSON.stringify({}) },
+      { method: "POST", body: JSON.stringify({grant: await requestGrant({dispatchId})}) },
     ),
 
   dismissAgentDispatch: (dispatchId: string) =>
@@ -792,6 +821,7 @@ export const rossyApi = {
       description?: string;
       priority?: PriorityLevel;
       track?: ProjectTrack;
+      primaryOwnerMemberId?: string | null;
       ownerMemberIds?: string[];
       groupIds?: string[];
       groupVisibility?: NodeGroupVisibility;
@@ -937,6 +967,22 @@ export const rossyApi = {
       input.actorMemberId,
     ),
 
+  respondHandoffRequest: (input: {
+    requestId: string;
+    decision: "accept" | "decline" | "cancel";
+    reason?: string;
+  }) =>
+    apiJson<{ node: import("./types").EnrichedWorkNode; requestItem: ThreadItem }>(
+      `/api/v1/requests/${encodeURIComponent(input.requestId)}/handoff-response`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          decision: input.decision,
+          ...(input.reason ? { reason: input.reason } : {}),
+        }),
+      },
+    ),
+
   createAgentRun: (
     nodeId: string,
     input: {
@@ -1042,8 +1088,12 @@ export const rossyApi = {
     authorMemberId: string;
     body: string;
     targetMemberIds: string[];
+    intent?: "ask" | "handoff" | "accept" | "deliver";
+    handoffMode?: "replace_primary" | "add_co_owner";
+    retainPreviousOwner?: boolean;
     priority?: PriorityLevel;
     blocking: boolean;
+    requiresBusinessAcceptance?: boolean;
     acceptanceCriteria: string[];
     groundedInEventIds?: string[];
   }) =>
@@ -1108,6 +1158,7 @@ export const rossyApi = {
     decision: "approve" | "dismiss";
     editedReplyBody?: string;
     ownerAnswerNote?: string;
+    editedRequests?: import("./types").ProposedDownstreamRequest[];
   }) =>
     apiJson(
       `/api/v1/drafts/${encodeURIComponent(input.draftId)}/decision`,
@@ -1957,6 +2008,10 @@ export const rossyApi = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/acceptance-briefs`,
     ),
 
+  retestAcceptance: (briefId: string, target: string, itemIds: string[]) =>
+    apiJson<{brief: AcceptanceBrief}>(`/api/v1/acceptance-briefs/${encodeURIComponent(briefId)}/retest`,
+      {method: "POST", body: JSON.stringify({target, itemIds})}),
+
   createAcceptanceBrief: (
     nodeId: string,
     input: {
@@ -1973,6 +2028,7 @@ export const rossyApi = {
       caveats?: string[];
       reviewerMemberIds?: string[];
       sendImmediately?: boolean;
+      businessRequestId?: string;
     },
   ) =>
     apiJson<{ brief: AcceptanceBrief }>(
@@ -1997,7 +2053,7 @@ export const rossyApi = {
   updateAcceptanceCheckItem: (
     briefId: string,
     itemId: string,
-    input: { status: AcceptanceCheckItemStatus; note?: string },
+    input: { status: AcceptanceCheckItemStatus; note?: string; evidence?: string; verification?: ItemEvidence },
   ) =>
     apiJson<{ brief: AcceptanceBrief }>(
       `/api/v1/acceptance-briefs/${encodeURIComponent(briefId)}/items/${encodeURIComponent(itemId)}`,

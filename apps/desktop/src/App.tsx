@@ -1,4 +1,15 @@
+import { firstCollaboration } from "./utils/firstCollaboration";
 import {
+  OVERVIEW_PILL_DISMISSED_KEY,
+  WORKFLOW_VIEW_MODE_KEY,
+  resolveInitialWorkflowViewMode,
+} from "./utils/overviewState";
+import type { OverviewPanel } from "./utils/navHistory";
+import { DispatchConsent } from "./components/delivery/DispatchConsent";
+import "./components/delivery/delivery.css";
+import {
+  ArrowRight,
+  ArrowUpCircle,
   BarChart3,
   BookOpen,
   Bot,
@@ -16,6 +27,7 @@ import {
   Map as MapIcon,
   Monitor,
   Moon,
+  Network,
   PanelLeft,
   PanelRightOpen,
   Pencil,
@@ -120,6 +132,7 @@ const TeamLoreModal = lazy(() =>
 const EfficiencyMetricsView = lazy(() =>
   import("./components/EfficiencyMetricsView").then((m) => ({ default: m.EfficiencyMetricsView })),
 );
+const ProjectOverview = lazy(() => import("./components/overview/ProjectOverview"));
 const WorkflowGraph = lazy(() =>
   import("./components/WorkflowGraph").then((m) => ({ default: m.WorkflowGraph })),
 );
@@ -149,8 +162,12 @@ import type {
   WorkflowFilterState,
 } from "./types";
 import { applyThemeMode, resolveThemeMode } from "./utils/theme";
-import { selectPersonalAgentStatus } from "./utils/agentStatus";
-import { selectInboxSummary } from "./utils/inbox";
+import {
+  CURRENT_PLUGIN_VERSION,
+  selectOutdatedPersonalAgents,
+  selectPersonalAgentStatus,
+} from "./utils/agentStatus";
+import { useActionQueue } from "./hooks/useActionQueue";
 import { selectPendingConsentDispatches } from "./utils/handoff";
 import {
   clearPendingOpenRouterPkce,
@@ -167,6 +184,7 @@ import {
   stepNavForward,
   type NavEntry,
   type NavHistoryState,
+  type NavWorkflowViewMode,
 } from "./utils/navHistory";
 import {
   GROUP_COLOR_TOKENS,
@@ -201,6 +219,7 @@ function isInsideDndWindow(startHHMM: string, endHHMM: string): boolean {
 }
 
 function readInitialQueryParams(): {
+  projectId?: string;
   view: "workflow" | "inbox" | "worktrees";
   nodeId: string | null;
   settings: SettingsSectionId | null;
@@ -264,7 +283,7 @@ function readInitialQueryParams(): {
       }
     }
 
-    return { view, nodeId, settings, demoTools, adminMetrics, openRouterAuth };
+    return { view, nodeId, settings, demoTools, adminMetrics, openRouterAuth, projectId: sp.get("project") || undefined };
   } catch {
     return {
       view: "workflow",
@@ -317,7 +336,48 @@ export function App() {
   const [activeTab, setActiveTab] = useState<"workflow" | "inbox" | "worktrees">(
     initialQuery.view,
   );
-  const [workflowViewMode, setWorkflowViewMode] = useState<"map" | "list">("map");
+  // Capture pre-login prior-state classification once at mount so fresh logins do not
+  // misclassify AuthScreen's newly written profile keys as returning-user state.
+  const [initialWorkflowPref] = useState(() =>
+    resolveInitialWorkflowViewMode({
+      hasNodeDeepLink: Boolean(initialQuery.nodeId),
+      storage: typeof localStorage !== "undefined" ? localStorage : undefined,
+    }),
+  );
+  const [overviewPanel, setOverviewPanel] = useState<OverviewPanel | null>(null);
+  const [workflowViewMode, setWorkflowViewMode] = useState<NavWorkflowViewMode>(
+    initialWorkflowPref.mode,
+  );
+  const [showTryOverviewPill, setShowTryOverviewPill] = useState<boolean>(() => {
+    if (!initialWorkflowPref.returningUserDefault) return false;
+    try {
+      return localStorage.getItem(OVERVIEW_PILL_DISMISSED_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const setAndPersistWorkflowViewMode = useCallback((next: NavWorkflowViewMode) => {
+    setWorkflowViewMode(next);
+    try {
+      localStorage.setItem(WORKFLOW_VIEW_MODE_KEY, next);
+      if (next === "overview") {
+        localStorage.setItem(OVERVIEW_PILL_DISMISSED_KEY, "1");
+      }
+    } catch {
+      // storage unavailable
+    }
+    if (next === "overview") {
+      setShowTryOverviewPill(false);
+    }
+  }, []);
+  const handleDismissTryOverviewPill = useCallback(() => {
+    setShowTryOverviewPill(false);
+    try {
+      localStorage.setItem(OVERVIEW_PILL_DISMISSED_KEY, "1");
+    } catch {
+      // storage unavailable
+    }
+  }, []);
   const [filter, setFilter] = useState<WorkflowFilterState>(() => ({
     ...INITIAL_FILTER,
     unmatchedDisplay: loadDeviceSettings().defaultUnmatchedDisplay ?? "dim",
@@ -355,7 +415,7 @@ export function App() {
   const [navHistory, setNavHistory] = useState<NavHistoryState>(() =>
     createNavHistory({
       tab: initialQuery.view,
-      workflowViewMode: "map",
+      workflowViewMode,
       groupId: "all",
       nodeId: initialQuery.nodeId,
       settingsSection: initialQuery.settings,
@@ -472,6 +532,7 @@ export function App() {
   const isNarrowViewport = windowWidth < 1080;
   const desktopSidebarVisible = deviceSettings.sidebarVisible !== false;
   const isSidebarVisible = isNarrowViewport ? narrowSidebarOpen : desktopSidebarVisible;
+  const isCompactRail = !isNarrowViewport && !desktopSidebarVisible;
 
   useEffect(() => {
     if (!isNarrowViewport && narrowSidebarOpen) {
@@ -482,7 +543,7 @@ export function App() {
   // Push navigation state transitions into the history stack (skipped during back/forward restoration)
   useEffect(() => {
     const entry: NavEntry = {
-      tab: activeTab,
+      tab: activeTab, filter, overview: overviewPanel,
       workflowViewMode,
       groupId: filter.groupId,
       nodeId: selectedNodeId,
@@ -493,13 +554,14 @@ export function App() {
       return;
     }
     setNavHistory((prev) => pushNavEntry(prev, entry));
-  }, [activeTab, workflowViewMode, filter.groupId, selectedNodeId, settingsSection]);
+  }, [activeTab, workflowViewMode, filter, overviewPanel, selectedNodeId, settingsSection]);
 
   const applyNavEntry = useCallback((entry: NavEntry) => {
     isApplyingNavRef.current = true;
     setActiveTab(entry.tab);
     setWorkflowViewMode(entry.workflowViewMode);
-    setFilter((f) => (f.groupId === entry.groupId ? f : { ...f, groupId: entry.groupId }));
+    setFilter(entry.filter ?? { ...INITIAL_FILTER, groupId: entry.groupId });
+    setOverviewPanel(entry.overview ?? null);
     setSelectedNodeId(entry.nodeId);
     setSettingsSection(entry.settingsSection as SettingsSectionId | null);
     if (entry.nodeId !== null || entry.groupId !== "all") {
@@ -528,6 +590,7 @@ export function App() {
     if (typeof window === "undefined") return;
     try {
       const url = new URL(window.location.href);
+      if (activeProjectId && url.searchParams.has("project")) url.searchParams.set("project", activeProjectId);
       if (activeTab === "workflow") url.searchParams.delete("view");
       else url.searchParams.set("view", activeTab);
       if (selectedNodeId) url.searchParams.set("node", selectedNodeId);
@@ -538,7 +601,7 @@ export function App() {
     } catch {
       // ignore unavailable history
     }
-  }, [activeTab, selectedNodeId, settingsSection]);
+  }, [activeTab, selectedNodeId, settingsSection, activeProjectId]);
 
   // Per-member read/unread tracking for Inbox items
   const [readItemsMap, setReadItemsMap] = useState<Record<string, string>>({});
@@ -598,12 +661,21 @@ export function App() {
   const deviceSettingsRef = useRef(deviceSettings);
   deviceSettingsRef.current = deviceSettings;
   const activeProjectIdRef = useRef<string>("");
+  const pendingWebTarget = useRef(initialQuery.projectId);
   const reqSeqRef = useRef(0);
   const notifiedConflictsRef = useRef<Map<string, number>>(new Map());
   const gChordRef = useRef<number>(0);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const locateInOverview = useCallback((nodeId: string) => {
+    setActiveTab("workflow");
+    setWorkflowViewMode("overview");
+    setSelectedNodeId(nodeId);
+    setOverviewPanel({ selection: { kind: "node", id: nodeId }, node: nodeId, version: null });
+    setReviewingChangeSetId(null);
   }, []);
 
   const showToast = useCallback(
@@ -681,15 +753,22 @@ export function App() {
     setPendingDeleteNode(null);
     setShowNewNodeModal(false);
     setShowNewGroupModal(false);
+    const resolvedMode = resolveInitialWorkflowViewMode({
+      hasNodeDeepLink: false,
+      storage: typeof localStorage !== "undefined" ? localStorage : undefined,
+      priorStateHint: initialWorkflowPref.returningUserDefault,
+    }).mode;
+    setWorkflowViewMode(resolvedMode);
     const freshNav = createNavHistory({
       tab: "workflow",
-      workflowViewMode: "map",
+      workflowViewMode: resolvedMode,
       groupId: "all",
       nodeId: null,
       settingsSection: null,
     });
     navHistoryRef.current = freshNav;
     setNavHistory(freshNav);
+    setOverviewPanel(null);
     setServerOnline(true);
     setOfflineFailures(0);
     setRealtimeState("connecting");
@@ -704,7 +783,7 @@ export function App() {
       simAutoAdvanceTimerRef.current = null;
     }
     welcomeCheckedProfileKeyRef.current = null;
-  }, []);
+  }, [initialWorkflowPref.returningUserDefault]);
 
   const handleSessionExpired = useCallback(
     (profileId: string) => {
@@ -756,7 +835,7 @@ export function App() {
         setProjects(list.projects);
         setProjectsLoaded(true);
 
-        const preferred = targetProjectId || activeProjectIdRef.current;
+        const preferred = targetProjectId || pendingWebTarget.current || activeProjectIdRef.current;
         const preferredValid =
           Boolean(preferred) && list.projects.some((p) => p.id === preferred);
         const firstChoice = preferredValid ? preferred : (list.projects[0]?.id ?? "");
@@ -790,6 +869,13 @@ export function App() {
         const loaded: ProjectSnapshot = snap;
 
         const chosenId = loaded.project.id;
+        if (pendingWebTarget.current && pendingWebTarget.current === chosenId && initialQuery.nodeId &&
+            loaded.nodes.some(n => n.id === initialQuery.nodeId)) {
+          setSelectedNodeId(initialQuery.nodeId);
+          setWorkflowViewMode("overview");
+          setActiveTab(initialQuery.view);
+        }
+        pendingWebTarget.current = undefined;
         activeProjectIdRef.current = chosenId;
         setActiveProjectId(chosenId);
         if (preferred && chosenId !== preferred) {
@@ -1071,6 +1157,7 @@ export function App() {
   // Multiplayer Canvas Presence (live focus + remote cursors + follow mode)
   const selectedNodeIdRef = useRef<string | null>(null);
   selectedNodeIdRef.current = selectedNodeId;
+  const suppressLeavingPresenceRef = useRef(false);
 
   useEffect(() => {
     if (snapshot?.presence) {
@@ -1084,6 +1171,7 @@ export function App() {
       setFollowingMemberId(null);
       return;
     }
+    suppressLeavingPresenceRef.current = false;
     const privacy = deviceSettings.presencePrivacy ?? "full";
     if (privacy === "invisible") {
       void rossyApi.heartbeatPresence(activeProjectId, { leaving: true }).catch(() => {});
@@ -1113,7 +1201,9 @@ export function App() {
     const timer = setInterval(sendBeat, 15_000);
     return () => {
       clearInterval(timer);
-      void rossyApi.heartbeatPresence(projectId, { leaving: true }).catch(() => {});
+      if (!suppressLeavingPresenceRef.current) {
+        void rossyApi.heartbeatPresence(projectId, { leaving: true }).catch(() => {});
+      }
     };
   }, [activeProfile, activeProjectId, serverOnline, selectedNodeId, deviceSettings.presencePrivacy]);
 
@@ -1440,12 +1530,12 @@ export function App() {
             );
             showToast("收到研发交付验收清单，请在节点文档页查看并核验");
           }
-        } else if (eventType === "acceptance_brief.decided") {
+        } else if (eventType === "acceptance_brief.decided" && data.decidedByMemberId !== memberId) {
           const dec = typeof data.decision === "string" ? data.decision : "";
           showToast(
             dec === "accept"
-              ? "验收清单已通过，下游流程已同步放行"
-              : "验收清单已被打回修改，已在研发节点创建阻塞修复请求",
+              ? "成果验收已通过"
+              : "成果已退回修改",
           );
         } else if (eventType === "agent_session.updated") {
           const st = typeof data.state === "string" ? data.state : "";
@@ -1457,10 +1547,18 @@ export function App() {
               "Rossy：Agent 预执行方案待审批",
               `${agentLabel} 提交了新的执行方案，请确认后继续推进`,
             );
-          } else if (st === "error" || st === "awaiting_input") {
+          } else if ((st === "error" || st === "awaiting_input" || st === "stale") && data.memberId === memberId) {
+            const id = typeof data.nodeId === "string" ? data.nodeId : "";
+            if (id && ds.notifications.agentErrors !== false && !(ds.notifications.mutedProjectIds ?? []).includes(projectId)
+              && !(ds.notifications.dndEnabled && isInsideDndWindow(ds.notifications.dndStart, ds.notifications.dndEnd))) {
+              showToast(agentLabel + t(" 会话需要处理"," needs attention"), {
+                label:t("定位到节点","Show node"),
+                onUndo:()=>{ if(activeProjectIdRef.current === projectId) locateInOverview(id); }
+              });
+            }
             notify(
               "agentErrors",
-              st === "error" ? "Rossy：Agent 会话异常中断" : "Rossy：Agent 正在等待你的输入",
+              st !== "awaiting_input" ? "Rossy：Agent 会话异常中断" : "Rossy：Agent 正在等待你的输入",
               `${agentLabel} 需要关注`,
               st === "error",
             );
@@ -1645,6 +1743,7 @@ export function App() {
   const handleSelectNode = useCallback((nodeId: string | null) => {
     setSelectedNodeId(nodeId);
     if (nodeId !== null) {
+      setWorkflowViewMode(mode => mode === "overview" ? "map" : mode);
       setReviewingChangeSetId(null);
       setFetchedReviewChangeSet(null);
       setReviewOverrides({});
@@ -1684,6 +1783,10 @@ export function App() {
 
   async function handleLogoutCurrentProfile() {
     if (!activeProfile) return;
+    suppressLeavingPresenceRef.current = true;
+    if (activeProjectId && serverOnline && isProfileSessionValid(activeProfile)) {
+      await rossyApi.heartbeatPresence(activeProjectId, { leaving: true }).catch(() => {});
+    }
     try {
       await rossyApi.logout();
     } catch {
@@ -1777,6 +1880,13 @@ export function App() {
       setShowNewProject(false);
       setSelectedNodeId(null);
       setFilter(INITIAL_FILTER);
+      try {
+        if (!localStorage.getItem(WORKFLOW_VIEW_MODE_KEY)) {
+          setWorkflowViewMode("overview");
+        }
+      } catch {
+        setWorkflowViewMode("overview");
+      }
       await loadProjectsAndSnapshot(res.project.id, currentMemberId);
       showToast(`已创建项目 ${res.project.name}`);
     } catch (err) {
@@ -1904,10 +2014,7 @@ export function App() {
   );
 
   // Unified Inbox & Conflict Summary (single selector across entire app!)
-  const inboxSummary = useMemo(
-    () => selectInboxSummary(snapshot, currentMemberId),
-    [snapshot, currentMemberId],
-  );
+  const inboxSummary = useActionQueue(snapshot, currentMemberId);
 
   const selectedNode = snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const activeReviewChangeSet: GraphChangeSet | null = useMemo(() => {
@@ -2003,7 +2110,7 @@ export function App() {
       welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
       return;
     }
-    if (welcomeCheckedProfileKeyRef.current === welcomeSeenStorageKey) return;
+    if (welcomeCheckedProfileKeyRef.current === welcomeSeenStorageKey || (initialQuery.projectId && initialQuery.nodeId)) return;
     if (settingsSection || showAddAccountModal) return;
     welcomeCheckedProfileKeyRef.current = welcomeSeenStorageKey;
     try {
@@ -2044,10 +2151,8 @@ export function App() {
     ) {
       const hasOnlyStarter =
         projects.length === 1 && isStarterProjectName(projects[0]?.name);
-      const hasConsumed = (snapshot.agentDispatches ?? []).some(
-        (d) => d.status === "consumed_by_agent",
-      );
-      if (hasOnlyStarter && !hasConsumed) {
+      const journey = firstCollaboration(snapshot, currentMemberId);
+      if (hasOnlyStarter && !initialQuery.projectId && !journey.demoRead && !journey.read && !journey.output) {
         setOnboardingWelcomeMode(false);
         setOnboardingModalStage("simulate");
       }
@@ -2228,7 +2333,7 @@ export function App() {
       setSelectedNodeId(res.downstreamNodeId);
       showToast(
         t(
-          "已进入实景演练：左下角任务卡会陪你完成文档直读与画布确认新建节点",
+          "已进入实景演练：左下角任务卡会陪你完成文档直读与画布确认落图",
           "Live drill started: follow the bottom-left mission card to test zero-copy handoff & AI draft confirmation",
         ),
       );
@@ -2291,6 +2396,13 @@ export function App() {
         setReviewingChangeSetId(null);
         setFilter(INITIAL_FILTER);
         setActiveTab("workflow");
+        try {
+          if (!localStorage.getItem(WORKFLOW_VIEW_MODE_KEY)) {
+            setWorkflowViewMode("overview");
+          }
+        } catch {
+          setWorkflowViewMode("overview");
+        }
         await loadProjectsAndSnapshot(res.project.id, currentMemberId);
         showToast(
           t(
@@ -2351,11 +2463,22 @@ export function App() {
             setSavedProfiles(listSavedProfiles());
             setActiveProfile(next);
           }}
-          onAuthenticated={(profile) => {
+          onAuthenticated={(profile, info) => {
+            if (!initialWorkflowPref.returningUserDefault) {
+              try {
+                if (!localStorage.getItem(WORKFLOW_VIEW_MODE_KEY)) {
+                  localStorage.setItem(WORKFLOW_VIEW_MODE_KEY, "overview");
+                }
+              } catch {
+                // storage unavailable
+              }
+            }
             resetWorkspaceState();
             setSavedProfiles(listSavedProfiles());
             setActiveProfile(profile);
-            showToast(t(`欢迎回来，${profile.displayName}`, `Welcome back, ${profile.displayName}`));
+            if (!info?.isNewUser) {
+              showToast(t(`欢迎回来，${profile.displayName}`, `Welcome back, ${profile.displayName}`));
+            }
           }}
         />
       </Suspense>
@@ -2370,11 +2493,17 @@ export function App() {
         : t("连接中", "Connecting");
 
   const sideRow = (active: boolean) =>
-    `relative flex w-full items-center justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left text-body transition-colors ${
-      active
-        ? "border-rule bg-surface font-medium text-ink shadow-card"
-        : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
-    }`;
+    isCompactRail
+      ? `relative mx-auto flex h-9 w-9 items-center justify-center rounded-card border transition-colors ${
+          active
+            ? "border-rule bg-surface text-ink shadow-card"
+            : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
+        }`
+      : `relative flex w-full items-center justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left text-body transition-colors ${
+          active
+            ? "border-rule bg-surface font-medium text-ink shadow-card"
+            : "border-transparent text-ink-2 hover:bg-hover hover:text-ink"
+        }`;
 
   const sidebarToggleButton = (
     <button
@@ -2382,10 +2511,10 @@ export function App() {
       onClick={handleToggleSidebar}
       title={
         isSidebarVisible
-          ? t(`隐藏边栏（${SHORTCUTS.sidebar}）`, `Hide sidebar (${SHORTCUTS.sidebar})`)
-          : t(`显示边栏（${SHORTCUTS.sidebar}）`, `Show sidebar (${SHORTCUTS.sidebar})`)
+          ? t(`收起边栏（${SHORTCUTS.sidebar}）`, `Collapse sidebar (${SHORTCUTS.sidebar})`)
+          : t(`展开边栏（${SHORTCUTS.sidebar}）`, `Expand sidebar (${SHORTCUTS.sidebar})`)
       }
-      aria-label={isSidebarVisible ? t("隐藏边栏", "Hide sidebar") : t("显示边栏", "Show sidebar")}
+      aria-label={isSidebarVisible ? t("收起边栏", "Collapse sidebar") : t("展开边栏", "Expand sidebar")}
       aria-expanded={isSidebarVisible}
       data-testid="toggle-sidebar-btn"
       className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-btn text-ink-2 transition-colors hover:bg-hover hover:text-ink"
@@ -2425,14 +2554,16 @@ export function App() {
   };
 
   // Should Right Inspector (or GraphChangeSet Review Panel) be visible right now?
+  const inOverview = activeTab === "workflow" && workflowViewMode === "overview";
   const showRightInspectorPanel =
     Boolean(snapshot) &&
+    !inOverview &&
     !inspectorCollapsed &&
-    (activeTab === "workflow" || Boolean(selectedNode) || Boolean(activeReviewChangeSet));
+    (activeTab === "workflow" || (Boolean(selectedNode) && workflowViewMode !== "overview") || Boolean(activeReviewChangeSet));
 
   const estimatedCenterWidth =
     windowWidth -
-    (!isNarrowViewport && isSidebarVisible ? 220 : 0) -
+    (!isNarrowViewport ? (isSidebarVisible ? 220 : 56) : 0) -
     (showRightInspectorPanel && !isDrawerInspector ? (activeReviewChangeSet ? 360 : 408) : 0);
   const maxHeaderGroups =
     estimatedCenterWidth >= 1180 ? 2 : estimatedCenterWidth >= 960 ? 1 : 0;
@@ -2456,15 +2587,19 @@ export function App() {
 
   const pendingConsentDispatches = snapshot
     ? selectPendingConsentDispatches(snapshot, currentMemberId).filter(
-        (d) => d.status === "awaiting_consent",
+        (d) => d.targetKind === "artifact" && d.status === "awaiting_consent",
       )
     : [];
   const activeLoreCount = (snapshot?.projectLore ?? []).filter(
     (e) => e.status === "active",
   ).length;
-  const onlineAgentCount = (snapshot?.agents ?? []).filter(
-    (a) => !a.revokedAt && a.presence === "online",
-  ).length;
+  const onlineAgentCount = personalAgentStatus.teamActiveCount;
+  const targetPluginVersion = snapshot?.serverPluginVersion ?? CURRENT_PLUGIN_VERSION;
+  const outdatedPersonalAgents = selectOutdatedPersonalAgents(
+    snapshot?.agents ?? [],
+    currentMemberId,
+    targetPluginVersion,
+  );
   const collisionLensEffective =
     collisionLensOverride ?? (snapshot?.conflicts.length ?? 0) > 0;
 
@@ -2534,58 +2669,86 @@ export function App() {
         />
       )}
 
-      {/* Left Navigation Sidebar — explicitly toggled from the header button or ⌘B (zero hover-expand) */}
+      {/* Left Navigation Sidebar — desktop toggles between 220px expanded and 56px icon rail; mobile uses slide-over drawer */}
       <div
         className={
           isNarrowViewport
             ? "shrink-0"
-            : `relative z-30 shrink-0 transition-[width] duration-200 ease-out ${
-                isSidebarVisible ? "w-[220px] overflow-visible" : "w-0 overflow-hidden"
+            : `relative z-30 shrink-0 overflow-visible transition-[width] duration-200 ease-out ${
+                isSidebarVisible ? "w-[220px]" : "w-14"
               }`
         }
       >
         <aside
           data-testid="rossy-left-rail"
           data-expanded={isSidebarVisible ? "true" : "false"}
-          aria-hidden={!isSidebarVisible}
-          inert={!isSidebarVisible}
+          data-rail-mode={isCompactRail ? "icon-rail" : "expanded"}
+          aria-hidden={isNarrowViewport ? !narrowSidebarOpen : false}
+          inert={isNarrowViewport ? !narrowSidebarOpen : false}
           className={
             isNarrowViewport
               ? `fixed inset-y-0 left-0 z-40 flex w-[220px] flex-col border-r border-rule bg-sunken pb-3 shadow-rail transition-transform duration-200 ease-out ${
                   narrowSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"
                 }`
-              : `flex h-full w-[220px] flex-col border-r border-rule bg-sunken pb-3 transition-transform duration-200 ease-out ${
-                  isSidebarVisible ? "translate-x-0" : "-translate-x-full pointer-events-none"
+              : `flex h-full flex-col border-r border-rule bg-sunken pb-3 transition-[width] duration-200 ease-out ${
+                  isCompactRail ? "w-14" : "w-[220px]"
                 }`
           }
         >
-          {/* Zone 1: Dedicated Brand Header (46px aligned pixel-for-pixel with Unified Top Instrument Bar) */}
-          <div className="flex h-12 shrink-0 items-center justify-between border-b border-rule pl-3 pr-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <RossyMonogramIcon className="h-7 w-7 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-section font-semibold leading-tight tracking-tight text-ink">
-                  Rossy
-                </div>
-                <div className="truncate text-caption text-ink-3">
-                  {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-                </div>
-              </div>
-            </div>
-            {isNarrowViewport && (
+          {/* Zone 1: Dedicated Brand Header (48px aligned pixel-for-pixel with Unified Top Instrument Bar) */}
+          <div
+            className={
+              isCompactRail
+                ? "flex h-12 shrink-0 items-center justify-center border-b border-rule"
+                : "flex h-12 shrink-0 items-center justify-between border-b border-rule pl-3 pr-2.5"
+            }
+          >
+            {isCompactRail ? (
               <button
                 type="button"
-                onClick={closeNarrowSidebar}
-                title={t("收起边栏", "Close sidebar")}
-                aria-label={t("收起边栏", "Close sidebar")}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-btn text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                onClick={handleToggleSidebar}
+                title={t(`展开边栏（${SHORTCUTS.sidebar}）`, `Expand sidebar (${SHORTCUTS.sidebar})`)}
+                aria-label={t("展开边栏", "Expand sidebar")}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-card transition-colors hover:bg-hover"
               >
-                <X className="h-4 w-4" />
+                <RossyMonogramIcon className="h-7 w-7 shrink-0" />
               </button>
+            ) : (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <RossyMonogramIcon className="h-7 w-7 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-section font-semibold leading-tight tracking-tight text-ink">
+                      Rossy
+                    </div>
+                    <div className="truncate text-caption text-ink-3">
+                      {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                    </div>
+                  </div>
+                </div>
+                {isNarrowViewport && (
+                  <button
+                    type="button"
+                    onClick={closeNarrowSidebar}
+                    title={t("收起边栏", "Close sidebar")}
+                    aria-label={t("收起边栏", "Close sidebar")}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-btn text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </>
             )}
           </div>
 
-          <div className="flex min-h-0 flex-1 flex-col px-3 pt-3">
+          <div
+            className={
+              isCompactRail
+                ? "flex min-h-0 flex-1 flex-col items-center px-2 pt-3"
+                : "flex min-h-0 flex-1 flex-col px-3 pt-3"
+            }
+          >
+          {!isCompactRail && (
           <div className="mb-3 flex items-center gap-1.5">
             <select
               value={activeProjectId}
@@ -2602,6 +2765,7 @@ export function App() {
                 });
                 navHistoryRef.current = freshNav;
                 setNavHistory(freshNav);
+    setOverviewPanel(null);
                 void loadProjectsAndSnapshot(e.target.value, currentMemberId);
                 closeNarrowSidebar();
               }}
@@ -2631,145 +2795,237 @@ export function App() {
               <Plus className="h-4 w-4" />
             </button>
           </div>
+          )}
 
           {/* Zone 2: Primary Views */}
-          <nav className="space-y-1" aria-label={t("主视图", "Primary navigation")}>
+          <nav
+            className={isCompactRail ? "flex w-full flex-col items-center gap-1.5" : "space-y-1"}
+            aria-label={t("主视图", "Primary navigation")}
+          >
             <button
               type="button"
               title={t("工作流画布（G W）", "Workflow Canvas (G W)")}
+              aria-label={t("工作流画布", "Workflow Canvas")}
               onClick={() => {
                 setActiveTab("workflow");
                 closeNarrowSidebar();
               }}
               className={sideRow(activeTab === "workflow")}
             >
-              <span className="inline-flex items-center gap-2.5">
+              {isCompactRail ? (
                 <MapIcon
                   className={`h-4 w-4 shrink-0 ${
                     activeTab === "workflow" ? "text-accent" : ""
                   }`}
                 />
-                <span>{t("工作流画布", "Workflow Canvas")}</span>
-              </span>
+              ) : (
+                <span className="inline-flex items-center gap-2.5">
+                  <MapIcon
+                    className={`h-4 w-4 shrink-0 ${
+                      activeTab === "workflow" ? "text-accent" : ""
+                    }`}
+                  />
+                  <span>{t("工作流画布", "Workflow Canvas")}</span>
+                </span>
+              )}
             </button>
 
             <button
               type="button"
-              title={t("待处理（G I）", "Inbox (G I)")}
+              title={
+                inboxSummary.inboxCount > 0
+                  ? t(`待处理 · ${inboxSummary.inboxCount} 项（G I）`, `Inbox · ${inboxSummary.inboxCount} (G I)`)
+                  : t("待处理（G I）", "Inbox (G I)")
+              }
+              aria-label={t("待处理", "Inbox")}
               onClick={() => {
                 setActiveTab("inbox");
                 closeNarrowSidebar();
               }}
               className={sideRow(activeTab === "inbox")}
             >
-              <span className="inline-flex items-center gap-2.5">
-                <Inbox
-                  className={`h-4 w-4 shrink-0 ${
-                    activeTab === "inbox" ? "text-accent" : ""
-                  }`}
-                />
-                <span>{t("待处理", "Inbox")}</span>
-              </span>
-              {inboxSummary.inboxCount > 0 &&
-                countBadge(
-                  inboxSummary.inboxCount,
-                  inboxSummary.hasBlockingRequest ? "collide" : "wait",
-                  activeTab === "inbox",
-                )}
+              {isCompactRail ? (
+                <>
+                  <Inbox
+                    className={`h-4 w-4 shrink-0 ${
+                      activeTab === "inbox" ? "text-accent" : ""
+                    }`}
+                  />
+                  {inboxSummary.inboxCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
+                        inboxSummary.hasBlockingRequest ? "bg-collide" : "bg-wait"
+                      }`}
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-2.5">
+                    <Inbox
+                      className={`h-4 w-4 shrink-0 ${
+                        activeTab === "inbox" ? "text-accent" : ""
+                      }`}
+                    />
+                    <span>{t("待处理", "Inbox")}</span>
+                  </span>
+                  {inboxSummary.inboxCount > 0 &&
+                    countBadge(
+                      inboxSummary.inboxCount,
+                      inboxSummary.hasBlockingRequest ? "collide" : "wait",
+                      activeTab === "inbox",
+                    )}
+                </>
+              )}
             </button>
 
             <button
               type="button"
-              title={t("分支和冲突（G B）", "Branches & Conflicts (G B)")}
+              title={
+                inboxSummary.conflictCount > 0
+                  ? t(`分支和冲突 · ${inboxSummary.conflictCount} 处（G B）`, `Branches & Conflicts · ${inboxSummary.conflictCount} (G B)`)
+                  : t("分支和冲突（G B）", "Branches & Conflicts (G B)")
+              }
+              aria-label={t("分支和冲突", "Branches & Conflicts")}
               onClick={() => {
                 setActiveTab("worktrees");
                 closeNarrowSidebar();
               }}
               className={sideRow(activeTab === "worktrees")}
             >
-              <span className="inline-flex items-center gap-2.5">
-                <GitBranch
-                  className={`h-4 w-4 shrink-0 ${
-                    activeTab === "worktrees" ? "text-accent" : ""
-                  }`}
-                />
-                <span>{t("分支和冲突", "Branches & Conflicts")}</span>
-              </span>
-              {inboxSummary.conflictCount > 0 &&
-                countBadge(inboxSummary.conflictCount, "collide", activeTab === "worktrees")}
+              {isCompactRail ? (
+                <>
+                  <GitBranch
+                    className={`h-4 w-4 shrink-0 ${
+                      activeTab === "worktrees" ? "text-accent" : ""
+                    }`}
+                  />
+                  {inboxSummary.conflictCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-collide"
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-2.5">
+                    <GitBranch
+                      className={`h-4 w-4 shrink-0 ${
+                        activeTab === "worktrees" ? "text-accent" : ""
+                      }`}
+                    />
+                    <span>{t("分支和冲突", "Branches & Conflicts")}</span>
+                  </span>
+                  {inboxSummary.conflictCount > 0 &&
+                    countBadge(inboxSummary.conflictCount, "collide", activeTab === "worktrees")}
+                </>
+              )}
             </button>
 
             {/* Hairline divider separating primary views from Atelier memory, metrics & reports */}
-            <div aria-hidden className="my-2 w-full border-t border-rule" />
+            <div
+              aria-hidden
+              className={
+                isCompactRail
+                  ? "my-1.5 w-6 border-t border-rule"
+                  : "my-2 w-full border-t border-rule"
+              }
+            />
 
             <button
               type="button"
               data-testid="rail-team-lore-btn"
               title={t("团队记忆（Team Lore）", "Team Lore & Decision Memory")}
+              aria-label={t("团队记忆", "Team Lore")}
               onClick={() => {
                 setShowTeamLoreModal(true);
                 closeNarrowSidebar();
               }}
               className={sideRow(showTeamLoreModal)}
             >
-              <span className="inline-flex items-center gap-2.5">
+              {isCompactRail ? (
                 <BookOpen className="h-4 w-4 shrink-0" />
-                <span>{t("团队记忆", "Team Lore")}</span>
-              </span>
-              {activeLoreCount > 0 && countBadge(activeLoreCount, "none")}
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-2.5">
+                    <BookOpen className="h-4 w-4 shrink-0" />
+                    <span>{t("团队记忆", "Team Lore")}</span>
+                  </span>
+                  {activeLoreCount > 0 && countBadge(activeLoreCount, "none")}
+                </>
+              )}
             </button>
 
             <button
               type="button"
               data-testid="rail-efficiency-btn"
               title={t("效能指标看板", "Collaboration Metrics")}
+              aria-label={t("效能", "Metrics")}
               onClick={() => {
                 setShowEfficiencyModal(true);
                 closeNarrowSidebar();
               }}
               className={sideRow(showEfficiencyModal)}
             >
-              <span className="inline-flex items-center gap-2.5">
+              {isCompactRail ? (
                 <BarChart3 className="h-4 w-4 shrink-0" />
-                <span>{t("效能", "Metrics")}</span>
-              </span>
+              ) : (
+                <span className="inline-flex items-center gap-2.5">
+                  <BarChart3 className="h-4 w-4 shrink-0" />
+                  <span>{t("效能", "Metrics")}</span>
+                </span>
+              )}
             </button>
 
             <button
               type="button"
               data-testid="rail-weekly-report-btn"
               title={t("结构化周报", "Weekly Report")}
+              aria-label={t("周报", "Weekly Report")}
               onClick={() => {
                 setShowWeeklyReportModal(true);
                 closeNarrowSidebar();
               }}
               className={sideRow(showWeeklyReportModal)}
             >
-              <span className="inline-flex items-center gap-2.5">
+              {isCompactRail ? (
                 <FileText className="h-4 w-4 shrink-0" />
-                <span>{t("周报", "Weekly Report")}</span>
-              </span>
+              ) : (
+                <span className="inline-flex items-center gap-2.5">
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span>{t("周报", "Weekly Report")}</span>
+                </span>
+              )}
             </button>
 
             <button
               type="button"
               title={t("成员与权限", "Members & Access")}
+              aria-label={t("成员与权限", "Members & Access")}
               onClick={() => {
                 setSettingsSection("members_invites");
                 closeNarrowSidebar();
               }}
               className={sideRow(false)}
             >
-              <span className="inline-flex items-center gap-2.5">
+              {isCompactRail ? (
                 <Users className="h-4 w-4 shrink-0" />
-                <span>{t("成员与权限", "Members & Access")}</span>
-              </span>
-              {snapshot && countBadge(snapshot.members.length, "none")}
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-2.5">
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span>{t("成员与权限", "Members & Access")}</span>
+                  </span>
+                  {snapshot && countBadge(snapshot.members.length, "none")}
+                </>
+              )}
             </button>
           </nav>
 
-          {/* Zone 3: Saved Views — Peer Groups */}
-          {snapshot ? (
+          {/* Zone 3: Saved Views — Peer Groups (hidden in compact icon-rail mode to keep rail clean) */}
+          {!isCompactRail && snapshot ? (
             <div className="mt-3.5 flex-1 overflow-y-auto border-t border-rule pt-3">
               <div className="mb-1.5 flex items-center justify-between px-2">
                 <h3 className="text-caption font-semibold text-ink-3">{t("协作小组", "Groups")}</h3>
@@ -2833,42 +3089,121 @@ export function App() {
           )}
 
           {/* Zone 4: Live Agents, Theme Switcher, Settings & Account */}
-          <div className="relative mt-3 w-full space-y-2 border-t border-rule pt-2.5">
-            {/* Personal Agent live status card */}
-            <button
-              type="button"
-              onClick={() => {
-                if (personalAgentStatus.state === "unconfigured") {
-                  setOnboardingWelcomeMode(false);
-                  setOnboardingModalStage("connect");
-                } else {
-                  setSettingsSection("my_agents");
-                }
-                closeNarrowSidebar();
-              }}
-              title={personalAgentStatus.tooltip}
-              data-testid="sidebar-agent-status"
-              className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
-            >
-              <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
+          <div
+            className={
+              isCompactRail
+                ? "relative mt-2 flex w-full flex-col items-center gap-2 border-t border-rule pt-2.5"
+                : "relative mt-3 w-full space-y-2 border-t border-rule pt-2.5"
+            }
+          >
+            {outdatedPersonalAgents.length > 0 &&
+              (isCompactRail ? (
+                <button
+                  type="button"
+                  data-testid="sidebar-plugin-upgrade-banner"
+                  onClick={() => {
+                    setSettingsSection("my_agents");
+                    closeNarrowSidebar();
+                  }}
+                  title={t(
+                    `插件可升至 v${targetPluginVersion}，点击前往更新`,
+                    `Plugin update v${targetPluginVersion} available`,
+                  )}
+                  aria-label={t(`插件可升至 v${targetPluginVersion}`, `Update v${targetPluginVersion}`)}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-card border border-wait/40 bg-wait-soft text-wait transition-colors hover:border-wait"
+                >
+                  <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="sidebar-plugin-upgrade-banner"
+                  onClick={() => {
+                    setSettingsSection("my_agents");
+                    closeNarrowSidebar();
+                  }}
+                  title={t(
+                    `检测到旧版本地插件，升级至 v${targetPluginVersion} 可获得请答复/请接手意图区分、改版统一收口与最新协作能力（支持 --upgrade 无损升级）`,
+                    `Outdated local plugin detected. Upgrade to v${targetPluginVersion} for request intents, unified drift/impact cards, and --upgrade support.`,
+                  )}
+                  className="flex w-full items-center justify-between gap-2 rounded-btn border border-wait/40 bg-wait-soft px-2.5 py-1.5 text-left text-caption text-wait transition-colors hover:border-wait"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                    <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {t(`插件可升至 v${targetPluginVersion}`, `Update v${targetPluginVersion}`)}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-medium">{t("去更新", "Update")}</span>
+                </button>
+              ))}
+
+            {/* Personal Agent live status card / icon */}
+            {isCompactRail ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (personalAgentStatus.state === "unconfigured") {
+                    setOnboardingWelcomeMode(false);
+                    setOnboardingModalStage("connect");
+                  } else {
+                    setSettingsSection("my_agents");
+                  }
+                  closeNarrowSidebar();
+                }}
+                title={`${personalAgentStatus.label} · ${serverOnline ? realtimeLabel : t("已断开", "Offline")}`}
+                aria-label={personalAgentStatus.label}
+                data-testid="sidebar-agent-status"
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-card border border-transparent text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              >
+                <Bot className="h-4 w-4 shrink-0" />
                 <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
+                  aria-hidden="true"
+                  className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
                     personalAgentStatus.state === "active"
                       ? "bg-done"
                       : personalAgentStatus.state === "standby"
                         ? "bg-ink-3"
-                        : "border border-ink-3 bg-transparent"
+                        : "border border-ink-3 bg-sunken"
                   }`}
                 />
-                <span className="truncate">{personalAgentStatus.label}</span>
-              </span>
-              <span className="shrink-0 text-ink-3">
-                {serverOnline ? realtimeLabel : t("已断开", "Offline")}
-              </span>
-            </button>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (personalAgentStatus.state === "unconfigured") {
+                    setOnboardingWelcomeMode(false);
+                    setOnboardingModalStage("connect");
+                  } else {
+                    setSettingsSection("my_agents");
+                  }
+                  closeNarrowSidebar();
+                }}
+                title={personalAgentStatus.tooltip}
+                data-testid="sidebar-agent-status"
+                className="flex w-full items-center justify-between gap-2 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-caption transition-colors hover:border-rule-strong"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      personalAgentStatus.state === "active"
+                        ? "bg-done"
+                        : personalAgentStatus.state === "standby"
+                          ? "bg-ink-3"
+                          : "border border-ink-3 bg-transparent"
+                    }`}
+                  />
+                  <span className="truncate">{personalAgentStatus.label}</span>
+                </span>
+                <span className="shrink-0 text-ink-3">
+                  {serverOnline ? realtimeLabel : t("已断开", "Offline")}
+                </span>
+              </button>
+            )}
 
             {/* Compact Online Teammate Presence Cluster */}
-            {livePresence.filter((p) => p.memberId !== currentMemberId).length > 0 && (
+            {!isCompactRail && livePresence.filter((p) => p.memberId !== currentMemberId).length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 {livePresence
                   .filter((p) => p.memberId !== currentMemberId)
@@ -2916,7 +3251,11 @@ export function App() {
             )}
 
             {showAccountMenu && (
-              <div className="absolute bottom-[50px] left-0 z-50 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop">
+              <div
+                className={`absolute z-50 w-[236px] rounded-card border border-rule bg-surface p-1.5 shadow-pop ${
+                  isCompactRail ? "bottom-0 left-12" : "bottom-[50px] left-0"
+                }`}
+              >
                 {/* Quick 3-way theme switcher & language toggle inside account popover */}
                 <div className="mb-1 border-b border-rule px-1.5 pb-2 pt-1">
                   <div className="mb-1.5 flex items-center justify-between">
@@ -3062,51 +3401,89 @@ export function App() {
               </div>
             )}
 
-            <div className="flex w-full items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setShowAccountMenu((v) => !v)}
-                aria-expanded={showAccountMenu}
-                title={t("个人设置、主题、语言与切换账号", "Profile, theme, language & switch account")}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
-              >
-                <Avatar
-                  memberId={currentMemberId}
-                  name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
-                  size={28}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1 text-body font-medium text-ink">
-                    <span className="truncate">
-                      {currentMember?.displayName ?? activeProfile.displayName}
-                    </span>
-                    <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
-                  </div>
-                  <div className="truncate text-caption text-ink-3">
-                    {snapshot?.workspace?.name ?? activeProfile.workspaceName}
-                  </div>
-                </div>
-              </button>
+            {isCompactRail ? (
+              <div className="flex flex-col items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleQuickTheme}
+                  title={
+                    resolvedTheme === "dark"
+                      ? t("切换暖纸浅色", "Switch to Light")
+                      : t("切换曜石深色", "Switch to Dark")
+                  }
+                  aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
+                  data-testid="expanded-theme-toggle"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-card text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
 
-              <button
-                type="button"
-                onClick={handleToggleQuickTheme}
-                title={
-                  resolvedTheme === "dark"
-                    ? t("切换暖纸浅色", "Switch to Light")
-                    : t("切换曜石深色", "Switch to Dark")
-                }
-                aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
-                data-testid="expanded-theme-toggle"
-                className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-              >
-                {resolvedTheme === "dark" ? (
-                  <Sun className="h-4 w-4" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAccountMenu((v) => !v)}
+                  aria-expanded={showAccountMenu}
+                  title={t("个人设置、主题、语言与切换账号", "Profile, theme, language & switch account")}
+                  aria-label={t("账号与设置", "Account and settings")}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-hover"
+                >
+                  <Avatar
+                    memberId={currentMemberId}
+                    name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
+                    size={28}
+                  />
+                </button>
+              </div>
+            ) : (
+              <div className="flex w-full items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAccountMenu((v) => !v)}
+                  aria-expanded={showAccountMenu}
+                  title={t("个人设置、主题、语言与切换账号", "Profile, theme, language & switch account")}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-btn px-1.5 py-1 text-left hover:bg-hover"
+                >
+                  <Avatar
+                    memberId={currentMemberId}
+                    name={currentMember?.displayName ?? activeProfile.displayName ?? avatarChar}
+                    size={28}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1 text-body font-medium text-ink">
+                      <span className="truncate">
+                        {currentMember?.displayName ?? activeProfile.displayName}
+                      </span>
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+                    </div>
+                    <div className="truncate text-caption text-ink-3">
+                      {snapshot?.workspace?.name ?? activeProfile.workspaceName}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleQuickTheme}
+                  title={
+                    resolvedTheme === "dark"
+                      ? t("切换暖纸浅色", "Switch to Light")
+                      : t("切换曜石深色", "Switch to Dark")
+                  }
+                  aria-label={t("快速切换浅色或深色主题", "Toggle theme")}
+                  data-testid="expanded-theme-toggle"
+                  className="shrink-0 rounded-btn p-1.5 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <Sun className="h-4 w-4" />
+                  ) : (
+                    <Moon className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            )}
           </div>
           </div>
         </aside>
@@ -3203,7 +3580,8 @@ export function App() {
         <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {/* Center column */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <header className="shrink-0 border-b border-rule bg-surface px-3.5">
+            <header className="workflow-header shrink-0 border-b border-rule bg-surface px-3.5"
+              data-compact={estimatedCenterWidth < 840}>
               <div className="flex h-12 items-center justify-between gap-3">
                 {/* 1. Left: Sidebar Toggle + Back/Forward + Editorial Project Title + Compact Group Switcher */}
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -3264,7 +3642,7 @@ export function App() {
                         className="-ml-1.5 w-[220px] shrink-0 rounded-btn border border-ink bg-surface px-1.5 py-0.5 text-title font-semibold tracking-tight text-ink outline-none disabled:opacity-60"
                       />
                     ) : (
-                      <h1 className="-ml-1.5 flex min-w-0 max-w-[240px] shrink-0 items-center">
+                      <h1 className="-ml-1.5 flex min-w-0 max-w-[240px] items-center">
                         <button
                           type="button"
                           onClick={startEditingProjectName}
@@ -3279,7 +3657,7 @@ export function App() {
                       </h1>
                     )
                   ) : (
-                    <h1 className="max-w-[220px] shrink-0 truncate text-title font-semibold tracking-tight text-ink">
+                    <h1 className="min-w-0 max-w-[220px] truncate text-title font-semibold tracking-tight text-ink">
                       {activeTab === "workflow"
                         ? snapshot.project.name
                         : activeTab === "inbox"
@@ -3288,6 +3666,9 @@ export function App() {
                     </h1>
                   )}
 
+                  {activeProfile?.authMode === "demo" && <span className="shrink-0 rounded-tag border border-rule bg-surface px-1.5 py-1 text-caption text-ink-2"
+                title={t("当前为演示环境，示例操作不会计入真实协作","Demo data is excluded from live collaboration")}>
+                {t("演示","Demo")}</span>}
                   {/* Compact Inline Group Switcher (max 2 pills + add) */}
                   {activeTab === "workflow" && maxHeaderGroups > 0 && (
                     <div
@@ -3349,10 +3730,10 @@ export function App() {
                 </div>
 
                 {/* 2-6. Center-Right Live Relay Pill + ⌘K + Filter + Canvas/List + New */}
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="workflow-controls flex shrink-0 items-center gap-2">
                   {/* 2. Compact Live Relay Pill (single highest-priority human/agent signal) */}
                   {(() => {
-                    if (pendingConsentDispatches.length > 0) {
+                    if (!inOverview && pendingConsentDispatches.length > 0) {
                       const top = pendingConsentDispatches[0]!;
                       return (
                         <button
@@ -3449,6 +3830,7 @@ export function App() {
                   <button
                     type="button"
                     data-testid="header-command-palette-btn"
+                    aria-label={t("全局搜索与命令", "Command Palette")}
                     onClick={() => setShowCommandPalette(true)}
                     title={t(`全局搜索与命令（${SHORTCUTS.search} 或 /）`, `Command Palette (${SHORTCUTS.search} or /)`)}
                     className="inline-flex h-7 items-center gap-1.5 rounded-btn border border-rule bg-paper px-2 text-caption font-medium text-ink-2 transition-colors hover:border-rule-strong hover:text-ink"
@@ -3466,6 +3848,7 @@ export function App() {
                           onClick={() => setShowFilterPopover((v) => !v)}
                           aria-expanded={showFilterPopover}
                           data-testid="header-filter-btn"
+                          aria-label={t("筛选", "Filter")}
                           className={`inline-flex h-7 items-center gap-1.5 rounded-btn border px-2.5 text-caption font-medium transition-colors ${
                             showFilterPopover || popoverFilterCount > 0
                               ? "border-ink bg-surface text-ink"
@@ -3482,7 +3865,7 @@ export function App() {
                         </button>
 
                         {showFilterPopover && (
-                          <div className="absolute right-0 top-9 z-40 w-[308px] space-y-3 rounded-card border border-rule bg-elevated p-3.5 shadow-pop">
+                          <div className="workflow-filter-menu absolute right-0 top-9 z-40 w-[308px] space-y-3 rounded-card border border-rule bg-elevated p-3.5 shadow-pop">
                             <div className="flex items-center justify-between">
                               <span className="text-body font-semibold text-ink">
                                 {t("多维度筛选", "Filter Nodes")}
@@ -3645,16 +4028,31 @@ export function App() {
                         )}
                       </div>
 
-                      {/* 5. Hairline Canvas | List Segmented Switch */}
+                      {/* 5. Workflow view */}
                       <div
                         role="tablist"
+                        aria-label={t("工作流视图", "Workflow view")}
                         className="inline-flex h-7 items-center rounded-btn border border-rule bg-sunken p-0.5 text-caption font-medium"
                       >
                         <button
                           type="button"
                           role="tab"
+                          aria-selected={workflowViewMode === "overview"}
+                          onClick={() => setAndPersistWorkflowViewMode("overview")}
+                          className={`inline-flex h-6 items-center gap-1 rounded-tag px-2 transition-colors ${
+                            workflowViewMode === "overview"
+                              ? "bg-surface text-ink ring-1 ring-rule"
+                              : "text-ink-2 hover:text-ink"
+                          }`}
+                        >
+                          <Network className="h-3.5 w-3.5" />
+                          {t("总览", "Overview")}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
                           aria-selected={workflowViewMode === "map"}
-                          onClick={() => setWorkflowViewMode("map")}
+                          onClick={() => { if (isDrawerInspector) setInspectorCollapsed(true); setAndPersistWorkflowViewMode("map"); }}
                           className={`inline-flex h-6 items-center gap-1 rounded-tag px-2 transition-colors ${
                             workflowViewMode === "map"
                               ? "bg-surface text-ink ring-1 ring-rule"
@@ -3668,7 +4066,7 @@ export function App() {
                           type="button"
                           role="tab"
                           aria-selected={workflowViewMode === "list"}
-                          onClick={() => setWorkflowViewMode("list")}
+                          onClick={() => { if (isDrawerInspector) setInspectorCollapsed(true); setAndPersistWorkflowViewMode("list"); }}
                           className={`inline-flex h-6 items-center gap-1 rounded-tag px-2 transition-colors ${
                             workflowViewMode === "list"
                               ? "bg-surface text-ink ring-1 ring-rule"
@@ -3690,6 +4088,7 @@ export function App() {
                       setShowNewNodeModal(true);
                     }}
                     title={t("新建节点（快捷键 N）", "New node (Shortcut N)")}
+                    aria-label={t("新建", "New")}
                     className="inline-flex h-7 items-center gap-1.5 rounded-btn bg-ink pl-1.5 pr-2.5 text-caption font-medium text-ink-fg transition-colors hover:bg-ink-hover"
                   >
                     <span className="inline-flex h-5 w-5 items-center justify-center rounded-tag bg-paper text-ink">
@@ -3698,7 +4097,7 @@ export function App() {
                     <span>{t("新建", "New")}</span>
                   </button>
 
-                  {inspectorCollapsed && (
+                  {inspectorCollapsed && !inOverview && (
                     <button
                       type="button"
                       onClick={() => setInspectorCollapsed(false)}
@@ -3760,12 +4159,73 @@ export function App() {
               />
             )}
 
+            {activeTab === "workflow" && workflowViewMode === "map" && showTryOverviewPill && (
+              <div
+                data-testid="try-overview-pill"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2 text-caption"
+              >
+                <div className="flex min-w-0 items-center gap-2 text-ink-2">
+                  <Network className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="truncate">
+                    {t(
+                      "已保留你熟悉的画布视图，可随时切到新版“项目概览”集中查看交接、版本与验收。",
+                      "Kept your familiar Canvas view. Try the new Project Overview anytime for handoffs, versions, and acceptance.",
+                    )}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="try-overview-switch-btn"
+                    onClick={() => setAndPersistWorkflowViewMode("overview")}
+                    className="inline-flex h-6 items-center gap-1 rounded-btn border border-accent/35 bg-accent-soft px-2 font-medium text-accent transition-colors hover:bg-accent hover:text-accent-fg"
+                  >
+                    <span>{t("试试项目概览", "Try Project Overview")}</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("关闭提示", "Dismiss")}
+                    onClick={handleDismissTryOverviewPill}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-tag text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Keep-Alive main viewport */}
             <div className="relative flex-1 overflow-hidden">
               <Suspense fallback={<div className="flex h-full items-center justify-center bg-paper text-body text-ink-3">Loading...</div>}>
                 <div className={activeTab === "workflow" ? "h-full" : "hidden"}>
-                  {workflowViewMode === "map" ? (
+                  {workflowViewMode === "overview" ? (
+                    <ProjectOverview
+                      actionQueue={inboxSummary}
+                      openInbox={() => setActiveTab("inbox")}
+                      active={activeTab === "workflow"}
+                      selectedNodeId={selectedNodeId}
+                      panel={overviewPanel}
+                      onPanelChange={(p) => { setOverviewPanel(p); setSelectedNodeId(p.node); }}
+                      key={`${snapshot.project.id}:${currentMemberId}`}
+                      snapshot={snapshot}
+                      currentMemberId={currentMemberId}
+                      filteredNodeIds={hasActiveFilter ? filteredNodeIds : undefined}
+                      hideUnmatched={filter.unmatchedDisplay === "hide"}
+                      onClearFilter={() => setFilter(INITIAL_FILTER)}
+                      onInspectNode={handleSelectNode}
+                      onRefresh={refreshWorkspace}
+                      onToast={showToast}
+                      pendingGraphChangeSets={snapshot.pendingGraphChangeSets ?? []}
+                      onOpenChangeSetReview={handleOpenChangeSetReview}
+                      onCreateNode={() => {
+                        setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
+                        setShowNewNodeModal(true);
+                      }}
+                    />
+                  ) : workflowViewMode === "map" ? (
                     <WorkflowGraph
+                      key={`${snapshot.project.id}:${currentMemberId}`}
                       snapshot={snapshot}
                       currentMemberId={currentMemberId}
                       selectedNodeId={selectedNodeId}
@@ -3803,12 +4263,18 @@ export function App() {
                         setCollisionLensOverride((prev) => !(prev ?? (snapshot.conflicts.length > 0)))
                       }
                       onOpenWorktrees={() => setActiveTab("worktrees")}
+                      onCreateFirstNode={() => {
+                        setNewNodePreset(activeGroupId ? { groupIds: [activeGroupId] } : null);
+                        setShowNewNodeModal(true);
+                      }}
                       {...(deviceSettings.canvasOverlays
                         ? { canvasOverlays: deviceSettings.canvasOverlays }
                         : {})}
                     />
                   ) : (
                     <MultiFacetSearchView
+                      selectedNodeId={selectedNodeId}
+                      onShowInOverview={locateInOverview}
                       snapshot={snapshot}
                       filteredNodes={filteredNodes}
                       currentMemberId={currentMemberId}
@@ -3844,7 +4310,7 @@ export function App() {
                           try {
                             await rossyApi.approveAgentDispatch(dispatchId);
                             showToast(
-                              "已同意并推给个人 Agent，回到你的 AI 对话框发一句话即可体验零复制直读",
+                              "已授权演示交接，可在所选 Agent 中发起对话并等待回执",
                             );
                             await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
                           } catch (err) {
@@ -3866,6 +4332,7 @@ export function App() {
                 {activeTab === "inbox" && (
                   <div className="h-full">
                     <InboxView
+                      actionQueue={inboxSummary}
                       snapshot={snapshot}
                       currentMemberId={currentMemberId}
                       selectedNodeId={selectedNodeId}
@@ -3874,7 +4341,7 @@ export function App() {
                       isItemRead={isItemRead}
                       onMarkItemRead={handleMarkItemRead}
                       onToggleItemRead={handleToggleItemRead}
-                      onSelectNode={handleSelectNode}
+                      onSelectNode={locateInOverview}
                       onOpenChangeSetReview={handleOpenChangeSetReview}
                       onRefresh={refreshWorkspace}
                       onToast={showToast}
@@ -4149,9 +4616,21 @@ export function App() {
               setSimulationGuideActive(false);
             }}
             onDisplayNameUpdated={(nextName) => {
-              updateProfileMemberMetadata(activeProfile.id, { displayName: nextName });
+              const oldName = activeProfile.displayName.trim();
+              const nextWsName =
+                activeProfile.workspaceName === `${oldName} 的空间`
+                  ? `${nextName} 的空间`
+                  : activeProfile.workspaceName === `${oldName}'s Workspace`
+                    ? `${nextName}'s Workspace`
+                    : activeProfile.workspaceName;
+              updateProfileMemberMetadata(activeProfile.id, {
+                displayName: nextName,
+                workspaceName: nextWsName,
+              });
               setSavedProfiles(listSavedProfiles());
-              setActiveProfile((prev) => (prev ? { ...prev, displayName: nextName } : prev));
+              setActiveProfile((prev) =>
+                prev ? { ...prev, displayName: nextName, workspaceName: nextWsName } : prev,
+              );
               refreshWorkspace();
             }}
             onRefresh={refreshWorkspace}
@@ -4409,7 +4888,7 @@ export function App() {
                 case "approve_dispatch":
                   try {
                     await rossyApi.approveAgentDispatch(action.dispatchId);
-                    showToast(`已同意并推给个人 Agent: ${action.title}`);
+                    showToast(`已授权，等待所选 Agent 领取 · ${action.title}`);
                     await loadProjectsAndSnapshot(activeProjectId, currentMemberId);
                   } catch (err) {
                     showToast(trError(err instanceof Error ? err.message : String(err)));
@@ -4429,7 +4908,7 @@ export function App() {
                 case "switch_workflow_mode":
                   setSettingsSection(null);
                   setActiveTab("workflow");
-                  setWorkflowViewMode(action.mode);
+                  setAndPersistWorkflowViewMode(action.mode);
                   break;
                 case "new_node":
                   setSettingsSection(null);
@@ -4481,6 +4960,14 @@ export function App() {
       )}
 
       {/* Bottom-right Toast Stack with Undo support */}
+      {snapshot && (
+        <DispatchConsent
+          key={snapshot.project.id + currentMemberId}
+          snapshot={snapshot}
+          memberId={currentMemberId}
+          onOpenAgentSettings={() => setSettingsSection("my_agents")}
+        />
+      )}
       <ToastStack
         items={toasts}
         onDismiss={dismissToast}

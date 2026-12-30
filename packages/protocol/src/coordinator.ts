@@ -203,12 +203,30 @@ export interface CoordinationRoundSnapshot {
   closedAt: string;
 }
 
+export type HandoffDriftRole = "session_steering" | "unknown_scope_assist";
+
+export interface CoordinatorScopeSuggestion {
+  impactReviewId: string;
+  nodeId: string;
+  outputId?: string;
+  suggestedDecision: "review" | "keep";
+  suggestedRuleIds?: string[];
+  rationale: string;
+  quote: string;
+}
+
 export interface CoordinatorProposalActionPayload {
   conflictKind?: CoordinatorConflictKind;
   sourceNodeId?: string;
   artifactId?: string;
   artifactVersion?: number;
   logicalKey?: string;
+  /** Distinguishes Steward's advisory role in handoff_drift: active session steering vs publisher unknown-scope assist. */
+  driftRole?: HandoffDriftRole;
+  /** Linked ImpactReview IDs for bidirectional lifecycle synchronization and UI folding. */
+  linkedImpactReviewIds?: string[];
+  /** Publisher-only diff-backed suggestions for unresolved unknown ImpactReview rows. */
+  scopeSuggestions?: CoordinatorScopeSuggestion[];
   steeringTargets?: CoordinatorSteeringTarget[];
   suggestedCommentNodeId?: string;
   suggestedCommentBody?: string;

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { aggregateOwnershipVotes, detectWorktreeConflicts, evaluateActionGate, inferPriorityFromText, type FileConflictAdvisory, type Member, type OwnershipVerdict, type OwnershipVote, type PriorityLevel, type PrivateDraft, type ProposedDownstreamRequest, type RiskFlag, type ThreadItem, type UnifiedElicitation, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
+import { aggregateOwnershipVotes, canViewNode, computeOwnerFingerprint, detectWorktreeConflicts, evaluateActionGate, inferPriorityFromText, isProjectAdmin, normalizeNodeOwnership, resolveNodeAccountability, type FileConflictAdvisory, type HandoffTransferMode, type Member, type OwnershipVerdict, type OwnershipVote, type PriorityLevel, type PrivateDraft, type ProposedDownstreamRequest, type RequestIntent, type RiskFlag, type ThreadItem, type UnifiedElicitation, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredAgentIdentity, StoredWorkNode } from "../store.ts";
 import { dispatchProjectChatBots } from "../chatBots.ts";
 import { dispatchAgentWebhooks } from "../webhooks.ts";
+import type { AgentAuthContext } from "./types.ts";
 import type { RossyService } from "../service.ts";
 
 export class CollaborationService {
@@ -155,8 +156,12 @@ export class CollaborationService {
     approvedByOwner?: boolean;
     body: string;
     targetMemberIds?: string[];
+    intent?: RequestIntent;
+    handoffMode?: HandoffTransferMode;
+    retainPreviousOwner?: boolean;
     priority?: PriorityLevel;
     blocking?: boolean;
+    requiresBusinessAcceptance?: boolean;
     acceptanceCriteria?: string[];
     primaryParentRequestId?: string;
     linkedParentRequestIds?: string[];
@@ -185,8 +190,40 @@ export class CollaborationService {
 
     const now = new Date().toISOString();
     const requestId = `req_${randomUUID().slice(0, 8)}`;
-    const targets = input.targetMemberIds ?? [];
-    // v1.2 P0 fix: snapshot original owners BEFORE merging targets into node.ownerMemberIds!
+    const targets = Array.from(new Set((input.targetMemberIds ?? []).filter(Boolean)));
+    const effectiveIntent: RequestIntent =
+      input.intent ?? (input.requiresBusinessAcceptance ? "accept" : "ask");
+    const handoffMode: HandoffTransferMode | undefined =
+      effectiveIntent === "handoff" ? (input.handoffMode ?? "replace_primary") : undefined;
+
+    // Permission boundary: asking or handing off MUST NOT implicitly grant access to a group_only node.
+    if (reqProject && targets.length > 0) {
+      const groups = this.store.listGroupsForProject(node.projectId);
+      for (const targetId of targets) {
+        const viewer = this.store.getMember(targetId);
+        if (!viewer || !canViewNode({ node, project: reqProject, groups, viewer })) {
+          throw this.host.access.httpError(
+            "目标成员无权查看该节点（可能为私密小组节点），请先将其加入协作范围后再发起请求",
+            403,
+          );
+        }
+      }
+    }
+
+    if (effectiveIntent === "handoff") {
+      if (handoffMode === "replace_primary" && targets.length > 1) {
+        throw this.host.access.httpError("移交唯一主责人时只能指定 1 位目标成员", 400);
+      }
+      if (
+        handoffMode === "replace_primary" &&
+        targets.length === 1 &&
+        node.primaryOwnerMemberId === targets[0] &&
+        node.ownerMemberIds.length === 1
+      ) {
+        throw this.host.access.httpError("目标成员已是当前节点的唯一主责人", 400);
+      }
+    }
+
     const originalOwnerIds = [...node.ownerMemberIds];
 
     const item: ThreadItem = {
@@ -202,9 +239,21 @@ export class CollaborationService {
       idempotencyKey: key,
       request: {
         requestId,
+        intent: effectiveIntent,
+        ...(handoffMode ? { handoffMode } : {}),
+        ...(effectiveIntent === "handoff" && input.retainPreviousOwner === true
+          ? { retainPreviousOwner: true }
+          : {}),
+        ...(effectiveIntent === "handoff"
+          ? {
+              handoffDecision: "pending" as const,
+              baseOwnerFingerprint: computeOwnerFingerprint(node),
+            }
+          : {}),
         targetMemberIds: targets,
         priority: input.priority ?? inferPriorityFromText(input.body),
         blocking: Boolean(input.blocking),
+        ...(input.requiresBusinessAcceptance ? { requiresBusinessAcceptance: true } : {}),
         acceptanceCriteria: input.acceptanceCriteria ?? [],
         status: targets.length > 0 ? "assigned" : "triaging",
         ...(input.primaryParentRequestId
@@ -223,14 +272,9 @@ export class CollaborationService {
     this.store.insertThreadItem(item);
     this.store.bumpThreadVersion(node.id, now);
 
-    // If explicitly targeted, ensure target members are listed on node owners as well.
-    if (targets.length > 0) {
-      // S12: re-read the node AFTER bumpThreadVersion, otherwise the stale threadVersion would be
-      // written back and the stale-context guard would stop working.
-      const fresh = this.store.getNode(node.id) ?? node;
-      const mergedOwners = Array.from(new Set([...fresh.ownerMemberIds, ...targets]));
-      this.store.upsertNode({ ...fresh, ownerMemberIds: mergedOwners, updatedAt: now });
-    } else if (input.autoScheduleTriage !== false) {
+    // P0 accountability separation: creating a request NEVER mutates node.ownerMemberIds directly.
+    // 'ask' / 'accept' never transfer ownership; 'handoff' only takes effect after explicit recipient acceptance.
+    if (targets.length === 0 && input.autoScheduleTriage !== false) {
       // Open persistent silent triage window for unassigned request (survives server restarts).
       this.scheduleTriageTimer(requestId, node.id, node.projectId);
     }
@@ -297,11 +341,181 @@ export class CollaborationService {
       );
     }
 
-    if (targets.length > 0) {
+    if (targets.length > 0 && effectiveIntent === "deliver") {
       this.host.graph.onRequestTargetsKnown(requestId, targets, input.authorMemberId, originalOwnerIds);
     }
 
     return item;
+  }
+
+  /**
+   * Explicit human decision flow for `intent === "handoff"` invitations.
+   * Decision 1A: accepting `replace_primary` transfers primary ownership and removes the previous
+   * primary owner from `ownerMemberIds` unless `retainPreviousOwner === true`.
+   * Accepting business ownership NEVER implicitly authorizes the recipient's personal Agent to read artifacts.
+   */
+  respondHandoffRequest(input: {
+    auth: AgentAuthContext;
+    requestId: string;
+    decision: "accept" | "decline" | "cancel";
+    reason?: string;
+  }): { node: StoredWorkNode; requestItem: ThreadItem } {
+    if (input.auth.agentId || input.auth.principalKind === "agent_token") {
+      throw this.host.access.httpError("接手或拒绝移交必须由本人亲自确认，Agent 不可代签", 403);
+    }
+    const reqItem = this.store.findRequestThreadItem(input.requestId);
+    if (!reqItem || !reqItem.request) {
+      throw this.host.access.httpError(`请求不存在：${input.requestId}`, 404);
+    }
+    const req = reqItem.request;
+    if (req.intent !== "handoff") {
+      throw this.host.access.httpError("该请求不是接手邀请，无需执行接手确认", 400);
+    }
+    if (req.status === "resolved" || (req.handoffDecision && req.handoffDecision !== "pending")) {
+      throw this.host.access.httpError("这条接手邀请已处理，不能重复操作", 409);
+    }
+
+    const node = this.host.access.assertCanAccessNode(
+      { memberId: input.auth.memberId, principalKind: "user_session" },
+      reqItem.nodeId,
+    );
+    const project = this.store.getProject(node.projectId)!;
+    const actor = this.store.getMember(input.auth.memberId)!;
+
+    if (input.decision === "cancel") {
+      const accountability = resolveNodeAccountability(node);
+      const canCancel =
+        reqItem.authorMemberId === actor.id ||
+        accountability.primaryOwnerId === actor.id ||
+        node.ownerMemberIds.includes(actor.id) ||
+        isProjectAdmin(project, actor);
+      if (!canCancel) {
+        throw this.host.access.httpError("仅发起人、当前负责人或项目管理员可撤回接手邀请", 403);
+      }
+    } else {
+      if (!req.targetMemberIds.includes(actor.id)) {
+        throw this.host.access.httpError("仅受邀接手的成员本人可接受或拒绝此次移交", 403);
+      }
+      if (input.decision === "decline" && !(input.reason ?? "").trim()) {
+        throw this.host.access.httpError("拒绝接手时请填写简短原因，方便原负责人安排", 400);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const reasonClean = (input.reason ?? "").trim().slice(0, 320);
+
+    const updatedNode = this.store.transaction(() => {
+      const fresh = this.store.getNode(node.id) ?? node;
+      let nextNode = fresh;
+
+      if (input.decision === "accept") {
+        if (
+          req.baseOwnerFingerprint &&
+          req.baseOwnerFingerprint !== computeOwnerFingerprint(fresh)
+        ) {
+          throw this.host.access.httpError(
+            "当前节点负责人在此期间已发生变化，请刷新后重新核对再决定是否接手",
+            409,
+          );
+        }
+        const mode: HandoffTransferMode = req.handoffMode ?? "replace_primary";
+        const accountability = resolveNodeAccountability(fresh);
+        let nextOwnerIds = [...fresh.ownerMemberIds];
+        let nextPrimary: string | null | undefined = fresh.primaryOwnerMemberId;
+
+        if (mode === "replace_primary") {
+          const prevPrimary = accountability.primaryOwnerId;
+          if (!req.retainPreviousOwner) {
+            if (prevPrimary && prevPrimary !== actor.id) {
+              nextOwnerIds = nextOwnerIds.filter((id) => id !== prevPrimary);
+            } else if (!prevPrimary && reqItem.authorMemberId !== actor.id) {
+              nextOwnerIds = nextOwnerIds.filter((id) => id !== reqItem.authorMemberId);
+            }
+          }
+          if (!nextOwnerIds.includes(actor.id)) nextOwnerIds.unshift(actor.id);
+          nextPrimary = actor.id;
+        } else {
+          if (!nextOwnerIds.includes(actor.id)) nextOwnerIds.push(actor.id);
+          nextPrimary = fresh.primaryOwnerMemberId ?? (nextOwnerIds.length === 1 ? actor.id : null);
+        }
+
+        const normalized = normalizeNodeOwnership({
+          ownerMemberIds: nextOwnerIds,
+          primaryOwnerMemberId: nextPrimary,
+        });
+        nextNode = {
+          ...fresh,
+          ownerMemberIds: normalized.ownerMemberIds,
+          ...(normalized.primaryOwnerMemberId
+            ? { primaryOwnerMemberId: normalized.primaryOwnerMemberId }
+            : {}),
+          pendingOwnerMemberIds: (fresh.pendingOwnerMemberIds ?? []).filter((id) => id !== actor.id),
+          updatedAt: now,
+        };
+        if (!normalized.primaryOwnerMemberId) {
+          delete nextNode.primaryOwnerMemberId;
+        }
+        this.store.upsertNode(nextNode);
+      }
+
+      const decisionState =
+        input.decision === "accept"
+          ? "accepted"
+          : input.decision === "decline"
+            ? "declined"
+            : "cancelled";
+
+      this.store.updateRequestHandoffMetadata(input.requestId, {
+        handoffDecision: decisionState,
+        handoffDecidedBy: actor.id,
+        handoffDecidedAt: now,
+        ...(reasonClean ? { handoffDeclineReason: reasonClean } : {}),
+      });
+      this.host.graph.setRequestStatus(input.requestId, "resolved", undefined, actor.id);
+      this.clearTriageTimer(input.requestId);
+
+      const modeLabel =
+        (req.handoffMode ?? "replace_primary") === "replace_primary" ? "接任主责" : "加入共同交付";
+      const auditBody =
+        input.decision === "accept"
+          ? `${actor.displayName} 已确认${modeLabel}${reasonClean ? `（备注：${reasonClean}）` : ""}`
+          : input.decision === "decline"
+            ? `${actor.displayName} 婉拒了接手邀请：${reasonClean}`
+            : `${actor.displayName} 撤回了接手邀请${reasonClean ? `（${reasonClean}）` : ""}`;
+
+      this.store.insertThreadItem({
+        id: `ti_${randomUUID().slice(0, 8)}`,
+        nodeId: fresh.id,
+        kind: input.decision === "accept" ? "claim" : "comment",
+        visibility: "public",
+        authorMemberId: actor.id,
+        approvedByOwner: true,
+        body: auditBody,
+        chainDepth: reqItem.chainDepth,
+        idempotencyKey: `handoff_${decisionState}_${input.requestId}_${actor.id}`,
+        ...(input.decision === "accept"
+          ? { claim: { requestId: input.requestId, claimedByMemberId: actor.id, scope: modeLabel } }
+          : {}),
+        createdAt: now,
+      });
+      this.store.bumpThreadVersion(fresh.id, now);
+      return this.store.getNode(fresh.id) ?? nextNode;
+    });
+
+    this.realtime.broadcast({
+      event: "snapshot.changed",
+      projectId: node.projectId,
+      data: {
+        reason: `handoff.${input.decision}`,
+        requestId: input.requestId,
+        nodeId: node.id,
+      },
+    });
+
+    return {
+      node: updatedNode,
+      requestItem: this.store.findRequestThreadItem(input.requestId) ?? reqItem,
+    };
   }
 
 
@@ -408,10 +622,29 @@ export class CollaborationService {
 
     if (outcome.decision === "auto_assigned") {
       const originalOwnerIds = [...node.ownerMemberIds];
-      const mergedOwners = Array.from(
-        new Set([...node.ownerMemberIds, ...outcome.assignedMemberIds]),
-      );
-      this.store.upsertNode({ ...node, ownerMemberIds: mergedOwners, updatedAt: now });
+      const shouldMutateOwners =
+        reqItem.request.intent === "handoff" ||
+        (reqItem.request.intent === undefined && node.ownerMemberIds.length === 0);
+      if (shouldMutateOwners) {
+        const merged = normalizeNodeOwnership({
+          ownerMemberIds: [...node.ownerMemberIds, ...outcome.assignedMemberIds],
+          primaryOwnerMemberId:
+            node.primaryOwnerMemberId ??
+            (outcome.assignedMemberIds.length === 1 && node.ownerMemberIds.length === 0
+              ? (outcome.assignedMemberIds[0] ?? null)
+              : null),
+        });
+        const nextNode: StoredWorkNode = {
+          ...node,
+          ownerMemberIds: merged.ownerMemberIds,
+          ...(merged.primaryOwnerMemberId
+            ? { primaryOwnerMemberId: merged.primaryOwnerMemberId }
+            : {}),
+          updatedAt: now,
+        };
+        if (!merged.primaryOwnerMemberId) delete nextNode.primaryOwnerMemberId;
+        this.store.upsertNode(nextNode);
+      }
       this.host.graph.setRequestStatus(
         requestId,
         "assigned",
@@ -502,9 +735,31 @@ export class CollaborationService {
 
     const originalOwnerIds = [...node.ownerMemberIds];
     const isMultiSplit = Boolean(input.splitPlan && input.splitPlan.length > 1);
+    const sourceReq = this.store.findRequestThreadItem(el.requestId)?.request;
+    const shouldMutateOwners =
+      sourceReq?.intent === "handoff" ||
+      (sourceReq?.intent === undefined && node.ownerMemberIds.length === 0);
     if (assignedIds.length > 0) {
-      const mergedOwners = Array.from(new Set([...node.ownerMemberIds, ...assignedIds]));
-      this.store.upsertNode({ ...node, ownerMemberIds: mergedOwners, updatedAt: now });
+      if (shouldMutateOwners) {
+        const merged = normalizeNodeOwnership({
+          ownerMemberIds: [...node.ownerMemberIds, ...assignedIds],
+          primaryOwnerMemberId:
+            node.primaryOwnerMemberId ??
+            (assignedIds.length === 1 && node.ownerMemberIds.length === 0
+              ? (assignedIds[0] ?? null)
+              : null),
+        });
+        const nextNode: StoredWorkNode = {
+          ...node,
+          ownerMemberIds: merged.ownerMemberIds,
+          ...(merged.primaryOwnerMemberId
+            ? { primaryOwnerMemberId: merged.primaryOwnerMemberId }
+            : {}),
+          updatedAt: now,
+        };
+        if (!merged.primaryOwnerMemberId) delete nextNode.primaryOwnerMemberId;
+        this.store.upsertNode(nextNode);
+      }
       this.host.graph.setRequestStatus(el.requestId, "assigned", assignedIds, input.resolvedByMemberId, {
         originalNodeOwnerIds: originalOwnerIds,
         skipBlockingGraphHook: isMultiSplit,
@@ -793,6 +1048,11 @@ export class CollaborationService {
         approvedByOwner: input.approvedByOwner,
         body: req.title ? `${req.title}：${req.body}` : req.body,
         targetMemberIds: req.targetMemberIds,
+        ...(req.intent ? { intent: req.intent } : {}),
+        ...(req.handoffMode ? { handoffMode: req.handoffMode } : {}),
+        ...(req.retainPreviousOwner !== undefined
+          ? { retainPreviousOwner: req.retainPreviousOwner }
+          : {}),
         blocking: req.blocking,
         acceptanceCriteria: req.acceptanceCriteria,
         chainDepth: input.chainDepth,

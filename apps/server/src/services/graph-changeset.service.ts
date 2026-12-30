@@ -176,6 +176,7 @@ export class GraphChangeSetService {
     if (!node) return { removedOrigins };
     const now = new Date().toISOString();
     if (p.kind === "blocks" && node.dependsOn.includes(p.depNodeId)) {
+      this.store.detachDeliveryEdge(node.projectId, node.id, p.depNodeId, now);
       this.store.upsertNode({
         ...node,
         dependsOn: node.dependsOn.filter((id) => id !== p.depNodeId),
@@ -219,6 +220,7 @@ export class GraphChangeSetService {
     if (!node) return "not_found";
     const now = new Date().toISOString();
     const nextDepends = node.dependsOn.filter((id) => id !== p.depNodeId);
+    this.store.detachDeliveryEdge(node.projectId, node.id, p.depNodeId, now);
     const nextRelated = Array.from(new Set([...(node.relatedTo ?? []), p.depNodeId]));
     this.store.upsertNode({
       ...node,
@@ -456,9 +458,11 @@ export class GraphChangeSetService {
     options?: {
       originalNodeOwnerIds?: string[];
       skipBlockingGraphHook?: boolean;
+      businessAccepted?: boolean;
     },
   ): void {
     const before = this.store.findRequestThreadItem(requestId);
+    if (status === "resolved" && before?.request?.requiresBusinessAcceptance && !options?.businessAccepted) return;
     this.store.updateRequestStatus(requestId, status, assignedMemberIds);
     if (status === "assigned" && assignedMemberIds?.length && !options?.skipBlockingGraphHook) {
       this.onRequestTargetsKnown(
@@ -483,6 +487,8 @@ export class GraphChangeSetService {
     if (!this.isGraphChangeSetsEnabled()) return;
     const reqItem = this.store.findRequestThreadItem(requestId);
     if (!reqItem || !reqItem.request) return;
+    // Decision 3A: only explicit cross-node deliverable requests ('deliver') trigger Scheme B auto-graphing.
+    if (reqItem.request.intent !== "deliver") return;
     const node = this.store.getNode(reqItem.nodeId);
     if (!node) return;
     const project = this.store.getProject(node.projectId);
@@ -941,14 +947,15 @@ export class GraphChangeSetService {
    * reaches completed directly (completion reply, status override, or merged PR), close the
    * originating blocking request on the downstream node so it never stays stuck open.
    */
-  onOriginRequestNodeCompleted(nodeId: string, actorMemberId: string): void {
+  onOriginRequestNodeCompleted(nodeId: string, actorMemberId: string, businessAccepted = false): void {
     const node = this.store.getNode(nodeId);
     if (!node || !node.originRequestId) return;
     const originReq = this.store.findRequestThreadItem(node.originRequestId);
     if (!originReq || !originReq.request || originReq.request.status === "resolved") return;
 
     const now = new Date().toISOString();
-    this.setRequestStatus(node.originRequestId, "resolved", undefined, actorMemberId);
+    if (originReq.request.requiresBusinessAcceptance && !businessAccepted) return;
+    this.setRequestStatus(node.originRequestId, "resolved", undefined, actorMemberId, { businessAccepted });
     this.store.insertThreadItem({
       id: `ti_${randomUUID().slice(0, 8)}`,
       nodeId: originReq.nodeId,

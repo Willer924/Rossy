@@ -1,4 +1,4 @@
-import { canViewNode, canViewProject, deriveNodeStatus, detectWorktreeConflicts, findSimilarNodes, getAllParentIds, isProjectAdmin, recommendMembersForNode, type DerivedNodeState, type InferredNodeStatus, type MemberAssignRecommendation, type PriorityLevel, type PrivateDraft, type ProjectTrack, type SimilarItemMatch, type ThreadItem, type UnifiedElicitation, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
+import { CURRENT_ROSSY_PLUGIN_VERSION, canViewNode, canViewProject, deriveNodeStatus, detectWorktreeConflicts, findSimilarNodes, getAllParentIds, isProjectAdmin, recommendMembersForNode, type DerivedNodeState, type InferredNodeStatus, type MemberAssignRecommendation, type PriorityLevel, type PrivateDraft, type ProjectTrack, type SimilarItemMatch, type ThreadItem, type UnifiedElicitation, type WorktreeSnapshot } from "../../../../packages/protocol/src/index.ts";
 import type { RealtimeHub } from "../realtime.ts";
 import type { RossyStore, StoredWorkNode } from "../store.ts";
 import type { EnrichedWorkNode, ProjectSnapshot, ProjectChangeEvent, ProjectChangesResponse, AgentAuthContext } from "./types.ts";
@@ -160,7 +160,7 @@ export class SnapshotService {
 
     const wsId = project.workspaceId ?? this.store.listWorkspaces()[0]?.id ?? "ws_default";
     const workspace = this.store.getWorkspace(wsId);
-    const members = this.store.listMembersForWorkspace(wsId);
+    const allWorkspaceMembers = this.store.listMembersForWorkspace(wsId);
     const includeArchived = Boolean(viewer && isProjectAdmin(project, viewer));
     const groups = this.store.listGroupsForProject(projectId, includeArchived);
     const activeGroups = groups.filter((g) => !g.archivedAt);
@@ -176,6 +176,14 @@ export class SnapshotService {
         return rest;
       });
     const allRawNodes = this.store.listNodes(projectId);
+    const hasSimulatedNodesInProject = allRawNodes.some(
+      (n) =>
+        n.id.startsWith("node_sim_") ||
+        n.ownerMemberIds.some((id) => id.startsWith("m_sim_")),
+    );
+    const members = hasSimulatedNodesInProject
+      ? allWorkspaceMembers
+      : allWorkspaceMembers.filter((m) => !m.id.startsWith("m_sim_"));
     const rawNodes = allRawNodes.filter((n) =>
       canViewNode({ node: n, project, groups: activeGroups, ...(viewer ? { viewer } : {}) }),
     );
@@ -218,7 +226,11 @@ export class SnapshotService {
     // Pre-index thread items, children, elicitations, drafts, and worktrees by nodeId in O(N + M)
     // to avoid O(passes * N * M) and O(passes * N^2) quadratic scans inside the derivation loop.
     const itemsByNode = new Map<string, ThreadItem[]>();
+    const pendingBusinessRequests = new Set<string>();
     for (const ti of allPublicThreadItems) {
+      if (ti.request?.requiresBusinessAcceptance && ti.request.status !== "resolved") {
+        pendingBusinessRequests.add(ti.request.requestId);
+      }
       let arr = itemsByNode.get(ti.nodeId);
       if (!arr) {
         arr = [];
@@ -294,6 +306,7 @@ export class SnapshotService {
           : [];
         const derived = deriveNodeStatus({
           node,
+          originBusinessPending: !!node.originRequestId && pendingBusinessRequests.has(node.originRequestId),
           dependencyStatuses: statusRecord,
           threadItems: nodeItems,
           elicitations: elicitationsByNode.get(node.id) ?? [],
@@ -325,6 +338,12 @@ export class SnapshotService {
         ? new RegExp(sortedIds.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
         : null;
 
+    const simulatedChanges = new Map<string, boolean>();
+    const isDrill = (id: string) => {
+      if (!simulatedChanges.has(id)) simulatedChanges.set(id,
+        this.store.getGraphChangeSet(id)?.proposedByMemberId.startsWith("m_sim_") ?? false);
+      return simulatedChanges.get(id);
+    };
     const nodes: EnrichedWorkNode[] = rawNodes.map((n) => {
       const derived = derivedMap.get(n.id)!;
       const readableReasons = idRegex
@@ -332,6 +351,8 @@ export class SnapshotService {
         : derived.reasons;
       return {
         ...n,
+        ...(n.id.startsWith("node_sim_") || n.ownerMemberIds.some(id => id.startsWith("m_sim_")) ||
+          (hasSimulatedNodesInProject && n.createdByChangeSetId && isDrill(n.createdByChangeSetId)) ? { demo:true } : {}),
         derivedState: {
           ...derived,
           reasons: readableReasons,
@@ -401,7 +422,16 @@ export class SnapshotService {
     const projectLore = this.host.intel.listProjectLore(projectId, viewerMemberId, {
       includeArchived: true,
     });
-    const agentSessions = this.host.intel.listProjectAgentSessions(projectId, viewerMemberId);
+    // Only the session owner sees the routing state. Notes only leave through the private endpoint.
+    const continuations = new Map(viewerMemberId
+      ? this.store.listMemberContinuations(viewerMemberId).map(c => [c.sessionId, c])
+      : []);
+    const agentSessions = this.host.intel.listProjectAgentSessions(projectId, viewerMemberId).map(session => {
+      const record = session.memberId === viewerMemberId && continuations.get(session.id);
+      if (!record || record.savedAt < session.startedAt) return session;
+      if (!visibleNodeIds.has(session.nodeId) || record.nodeId !== session.nodeId) return session;
+      return { ...session, continuation: this.host.delivery.continuationState(record) };
+    });
     const steeringDirectives = this.host.intel.listProjectSteeringDirectives(
       projectId,
       viewerMemberId,
@@ -412,10 +442,18 @@ export class SnapshotService {
     });
     const coordinatorStatus = this.host.coordinator.getStatusSummary(projectId, viewerMemberId);
 
+    const hasSimulatedArtifacts =
+      hasSimulatedNodesInProject ||
+      pendingGraphChangeSets.some((cs) => cs.proposedByMemberId.startsWith("m_sim_"));
+    const finalMembers = hasSimulatedArtifacts
+      ? allWorkspaceMembers
+      : members;
+
     return {
       ...(workspace ? { workspace } : {}),
+      serverPluginVersion: CURRENT_ROSSY_PLUGIN_VERSION,
       project,
-      members,
+      members: finalMembers,
       groups,
       agents,
       nodes,
@@ -428,6 +466,11 @@ export class SnapshotService {
       recentAuditLogs,
       agentRuns,
       agentDispatches,
+      deliveryReferences: this.store.listDeliveryReferences(projectId).filter(
+        r => visibleNodeIds.has(r.sourceNodeId) && visibleNodeIds.has(r.nodeId)),
+      impactReviews: this.store.listImpactReviews(projectId).filter(
+        r => visibleNodeIds.has(r.sourceNodeId) && visibleNodeIds.has(r.nodeId) &&
+          (r.decision !== "unknown" || r.createdBy === viewerMemberId)),
       chatBotChannels,
       imIntegrations,
       imIdentityBindings,

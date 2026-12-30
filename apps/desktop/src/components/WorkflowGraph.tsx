@@ -1,3 +1,4 @@
+import { viewKey, saveCamera, readCamera } from "../utils/overviewState";
 import {
   Background,
   BackgroundVariant,
@@ -135,7 +136,7 @@ interface RossyFlowNodeData extends Record<string, unknown> {
   activeSession?: AgentSession;
   pendingConsentCount?: number;
   pendingPrivateDraftCount?: number;
-  acceptanceProgress?: { passed: number; total: number; status: string } | null;
+  acceptanceProgress?: { passed: number; total: number; status: string; decisionMode?: "overall" | "verified" } | null;
   pendingSteeringCount?: number;
   pendingStewardCount?: number;
   presentMembers?: ProjectPresenceMember[];
@@ -685,6 +686,10 @@ const RossyMainNodeCard = memo(function RossyMainNodeCard({
                     <span className="font-mono">{conflictFile.split("/").slice(-1)[0]}</span>
                   </span>
                 </div>
+              ) : derivedState.businessAcceptance ? (
+                <div className="truncate text-caption font-medium text-wait">
+                  {derivedState.businessAcceptance === "merged" ? t("工程已合并，业务待验收", "Merged · business review pending") : t("业务待验收", "Business review pending")}
+                </div>
               ) : pendingConsentCount > 0 ? (
                 <div className="flex items-center gap-1.5 text-caption font-medium text-accent">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
@@ -843,7 +848,9 @@ const RossyMainNodeCard = memo(function RossyMainNodeCard({
                         : "text-ink-2"
                   }`}
                 >
-                  {acceptanceProgress.passed}/{acceptanceProgress.total} {t("验收", "chk")}
+                  {acceptanceProgress.status === "accepted" && acceptanceProgress.decisionMode !== "verified"
+                    ? acceptanceProgress.decisionMode === "overall" ? t("整体通过", "Overall approval") : t("历史整体通过", "Legacy approval")
+                    : <>{acceptanceProgress.passed}/{acceptanceProgress.total} {t("通过", "passed")}</>}
                 </span>
               ) : (
                 <span className="shrink-0 font-mono text-ink-3 tabular-nums">
@@ -1149,6 +1156,7 @@ function SpatialWorkflowCanvas({
   collisionLensActive,
   onToggleCollisionLens,
   onOpenWorktrees,
+  onCreateFirstNode,
 }: {
   snapshot: ProjectSnapshot;
   currentMemberId: string;
@@ -1188,9 +1196,12 @@ function SpatialWorkflowCanvas({
   collisionLensActive?: boolean;
   onToggleCollisionLens?: () => void;
   onOpenWorktrees?: () => void;
+  onCreateFirstNode?: () => void;
 }) {
   const { isEn, t } = useI18n();
   const reactFlow = useReactFlow();
+  const cameraKey = viewKey(snapshot, currentMemberId, "canvas:" + (activeGroupId ?? "all") + ":" + (selectedNodeId ?? "all"));
+  const [initialCamera] = useState(() => readCamera(cameraKey));
   const containerRef = useRef<HTMLDivElement | null>(null);
   const lastPaneClickAtRef = useRef(0);
   const [canvasWidth, setCanvasWidth] = useState(1000);
@@ -1668,8 +1679,8 @@ function SpatialWorkflowCanvas({
     }
   }
 
-  const prevFocusedRef = useRef<string | null>(null);
-  const prevGroupRef = useRef<string | null>(null);
+  const prevFocusedRef = useRef<string | null>(initialCamera ? selectedNodeId : null);
+  const prevGroupRef = useRef<string | null>(initialCamera ? activeGroupId : null);
   const prevProjectRef = useRef<string>(snapshot.project.id);
   const prevReviewIdRef = useRef<string | null>(null);
   // F9: positions the user dragged locally that the snapshot hasn't caught up with yet,
@@ -1890,6 +1901,7 @@ function SpatialWorkflowCanvas({
             passed: relatedBrief.checklist.filter((item) => item.status === "passed").length,
             total: relatedBrief.checklist.length,
             status: relatedBrief.status,
+            decisionMode: relatedBrief.decisionMode,
           }
         : null;
       const pendingSteeringCount = (snapshot.steeringDirectives ?? []).filter(
@@ -2574,19 +2586,36 @@ function SpatialWorkflowCanvas({
     if (prevFocusedRef.current === selectedNodeId) return;
     prevFocusedRef.current = selectedNodeId;
 
+    const connectedGhostIds = selectedNodeId
+      ? Array.from(
+          new Set(
+            edges
+              .filter(
+                (e) =>
+                  (e.source === selectedNodeId && e.target.startsWith("ghost_")) ||
+                  (e.target === selectedNodeId && e.source.startsWith("ghost_")),
+              )
+              .map((e) => (e.source.startsWith("ghost_") ? e.source : e.target)),
+          ),
+        )
+      : [];
+    const hasGhostTarget = connectedGhostIds.length > 0;
+
     const timer = setTimeout(() => {
       if (selectedNodeId) {
         const focusedNode = snapshot.nodes.find((n) => n.id === selectedNodeId);
         if (focusedNode) {
           // Smoothly zoom IN on the focused node & its immediate neighborhood so details stay crisp!
-          const focusTargets = Array.from(contextIds).map((id) => ({ id }));
-          if (focusTargets.length <= 3) {
+          const focusTargets = Array.from(
+            new Set([...contextIds, ...connectedGhostIds]),
+          ).map((id) => ({ id }));
+          if (focusTargets.length <= 3 || (hasGhostTarget && focusTargets.length <= 4)) {
             void reactFlow.fitView({
               nodes: focusTargets,
-              padding: 0.2,
+              padding: hasGhostTarget ? 0.16 : 0.2,
               duration: 420,
-              minZoom: 0.88,
-              maxZoom: 1.15,
+              minZoom: hasGhostTarget ? 0.52 : 0.88,
+              maxZoom: hasGhostTarget ? 0.92 : 1.15,
             });
           } else {
             const targetZoom = 0.92;
@@ -2604,9 +2633,9 @@ function SpatialWorkflowCanvas({
           maxZoom: 0.96,
         });
       }
-    }, 45);
+    }, hasGhostTarget ? 85 : 45);
     return () => clearTimeout(timer);
-  }, [selectedNodeId, contextIds, reactFlow, snapshot.nodes]);
+  }, [selectedNodeId, contextIds, edges, reactFlow, snapshot.nodes]);
 
   // Re-fit camera cleanly when switching projects & restore saved project layout mode
   useEffect(() => {
@@ -2937,7 +2966,9 @@ function SpatialWorkflowCanvas({
         minZoom={0.35}
         maxZoom={1.75}
         proOptions={{ hideAttribution: true }}
-        fitView
+        defaultViewport={initialCamera}
+        onMoveEnd={(_, camera) => saveCamera(cameraKey, camera)}
+        fitView={!initialCamera}
         fitViewOptions={{ padding: 0.14, maxZoom: 0.96 }}
       >
         <Background
@@ -3016,10 +3047,10 @@ function SpatialWorkflowCanvas({
         visiblePendingChangeSets.length > 0 && (
           <div
             data-testid="pending-ghost-floating-bar"
-            className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-btn border border-rule-strong bg-surface/95 px-3 py-1.5 text-caption shadow-pop backdrop-blur-sm"
+            className="absolute left-1/2 top-3 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 overflow-x-auto whitespace-nowrap rounded-btn border border-rule-strong bg-surface/95 px-3 py-1.5 text-caption shadow-pop backdrop-blur-sm"
           >
             <Layers className="h-3.5 w-3.5 shrink-0 text-ghost" />
-            <span className="font-medium text-ink">
+            <span className="shrink-0 font-medium text-ink">
               {ghostNodeIds.length > 0
                 ? t(
                     `画布上有 ${ghostNodeIds.length} 个 AI 待确认节点`,
@@ -3033,9 +3064,9 @@ function SpatialWorkflowCanvas({
             <button
               type="button"
               onClick={handleFocusGhostNodes}
-              className="inline-flex items-center gap-1 rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink transition-colors hover:bg-sunken"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-btn border border-rule bg-paper px-2 py-0.5 font-medium text-ink transition-colors hover:bg-sunken"
             >
-              <Crosshair className="h-3 w-3" />
+              <Crosshair className="h-3 w-3 shrink-0" />
               {t("定位查看", "Locate")}
             </button>
             {totalActionableChangeSetOps > 0 && (
@@ -3044,12 +3075,12 @@ function SpatialWorkflowCanvas({
                 disabled={busyGhostKey !== null}
                 data-testid="confirm-all-ghost-btn"
                 onClick={() => void handleConfirmAllPending()}
-                className="inline-flex items-center gap-1 rounded-btn bg-ink px-2.5 py-0.5 font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-btn bg-ink px-2.5 py-0.5 font-semibold text-ink-fg transition-colors hover:bg-ink-hover disabled:opacity-50"
               >
                 {busyGhostKey === "__all__" ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                 ) : (
-                  <Check className="h-3 w-3" />
+                  <Check className="h-3 w-3 shrink-0" />
                 )}
                 {t("全部确认", "Confirm All")}
               </button>
@@ -3058,13 +3089,75 @@ function SpatialWorkflowCanvas({
               <button
                 type="button"
                 onClick={() => onOpenChangeSetReview(visiblePendingChangeSets[0]!.id)}
-                className="rounded-btn px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
+                className="shrink-0 whitespace-nowrap rounded-btn px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-sunken hover:text-ink"
               >
                 {t("详情", "Details")}
               </button>
             )}
           </div>
         )}
+
+      {/* Empty Project Cold-Start Plate */}
+      {snapshot.nodes.length === 0 && visiblePendingChangeSets.length === 0 && (
+        <div
+          data-testid="empty-canvas-quickstart"
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6"
+        >
+          <div className="surface-plate pointer-events-auto w-full max-w-md space-y-4 rounded-card p-6 text-center shadow-paper">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-btn border border-rule bg-paper text-accent">
+              <Compass className="h-5 w-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-section font-semibold tracking-tight text-ink">
+                {t("画布已就绪，开始拆解第一个事项", "Canvas ready — start your first workflow")}
+              </h3>
+              <p className="text-body leading-relaxed text-ink-2">
+                {t(
+                  "手动新建首个研发或非研发节点，或直接让你的个人 AI 阅读 PRD 自动生成待确认的虚线工作流草图。",
+                  "Create your first node manually, or ask your personal AI to read a PRD and propose a draft workflow graph.",
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {onCreateFirstNode && (
+                <button
+                  type="button"
+                  data-testid="empty-canvas-create-btn"
+                  onClick={onCreateFirstNode}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-btn bg-ink px-4 text-body font-semibold text-ink-fg transition-colors hover:bg-ink-hover"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{t("新建首个事项节点", "Create First Node")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="empty-canvas-copy-ai-prompt-btn"
+                onClick={() => {
+                  const promptText = isEn
+                    ? `Please read our current requirements/PRD and call rossy_get_graph_context(projectId="${snapshot.project.id}") followed by rossy_propose_graph_changes(projectId="${snapshot.project.id}", planFromDocument=true) to propose initial workflow nodes and dependencies on Rossy.`
+                    : `请阅读当前需求文档，先调用 rossy_get_graph_context(projectId="${snapshot.project.id}")，再调用 rossy_propose_graph_changes(projectId="${snapshot.project.id}", planFromDocument=true) 为项目 ${snapshot.project.name} 生成首批研发与非研发双轨虚线节点提案。`;
+                  void navigator.clipboard
+                    ?.writeText(promptText)
+                    .then(() =>
+                      onToast(
+                        t(
+                          "已复制 AI 自动建图提示词，直接发给你的个人 AI 即可生成画布草图",
+                          "Copied AI graph-planning prompt — send it to your personal AI.",
+                        ),
+                      ),
+                    )
+                    .catch(() => onToast(promptText));
+                }}
+                className="inline-flex h-10 items-center gap-1.5 rounded-btn border border-rule-strong bg-surface px-3.5 text-body font-medium text-ink transition-colors hover:bg-sunken"
+              >
+                <Bot className="h-4 w-4 text-ink-2" />
+                <span>{t("复制 AI 自动建图指令", "Copy AI Plan Prompt")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Selected dependency edge disconnect + flag-wrong-edge pill */}
       {selectedDepEdge && (

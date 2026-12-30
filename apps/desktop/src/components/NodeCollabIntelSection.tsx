@@ -1,3 +1,4 @@
+import { Continuation } from "./delivery/Continuation";
 import {
   AlertTriangle,
   Check,
@@ -284,6 +285,9 @@ export function NodeCollabIntelSection({
                       {t(meta.zh, meta.en)}
                     </span>
                   </div>
+                  {sess.memberId === currentMemberId && sess.state !== "complete" && <Continuation
+                    key={sess.id} session={sess} snapshot={snapshot} onRefresh={onRefresh} onToast={onToast} />}
+                  {sess.memberId !== currentMemberId && sess.blockerReason && <p className="rd-muted">{sess.blockerReason}</p>}
                   {sess.currentStep && (
                     <div className="text-body text-ink-2">{sess.currentStep}</div>
                   )}

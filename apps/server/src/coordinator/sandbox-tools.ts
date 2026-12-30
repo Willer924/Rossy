@@ -1,5 +1,6 @@
 import {
   deriveAgentSessionState,
+  normalizeArtifactLogicalKey,
   selectRelevantProjectLore,
   type ArtifactRef,
   type CoordinatorConflictKind,
@@ -8,6 +9,7 @@ import {
   type CoordinatorScenario,
   type CoordinatorSeverity,
   type CoordinatorSteeringTarget,
+  type HandoffDriftRole,
 } from "../../../../packages/protocol/src/index.ts";
 import type { RossyStore, StoredWorkNode } from "../store.ts";
 import type { CoordinatorToolExecutor, ToolExecutionOutcome } from "./agent-loop.ts";
@@ -30,6 +32,9 @@ export interface CoordinatorSandboxInput {
     artifactId?: string;
     artifactVersion?: number;
     logicalKey?: string;
+    driftRole?: HandoffDriftRole;
+    linkedImpactReviewIds?: string[];
+    publisherMemberId?: string;
   };
   /** Pre-compiled trusted corpora (e.g. Task Chain Dossier) so verbatim quotes from it pass grounding. */
   initialCorpora?: string[];
@@ -454,7 +459,8 @@ export function createCoordinatorSandboxExecutor(
   const execute = (name: string, args: Record<string, unknown>): ToolExecutionOutcome => {
     if (name === "inspect_artifact_diff") {
       const sourceNodeId = String(args.sourceNodeId ?? "").trim();
-      const logicalKey = String(args.logicalKey ?? "").trim().toLowerCase();
+      const rawKey = String(args.logicalKey ?? "").trim();
+      const logicalKey = normalizeArtifactLogicalKey(rawKey);
       const fromVersion = Number(args.fromVersion ?? 1);
       const toVersion = Number(args.toVersion ?? 2);
       const node = nodeMap.get(sourceNodeId);
@@ -469,8 +475,9 @@ export function createCoordinatorSandboxExecutor(
       markTouched(node);
       const matching = node.artifactRefs.filter((a) => {
         if (a.role === "working_draft" || a.status === "draft") return false;
-        const k = (a.logicalKey ?? a.title).trim().toLowerCase();
-        return k === logicalKey || a.title.trim().toLowerCase() === logicalKey;
+        const k = normalizeArtifactLogicalKey(a.logicalKey, a.title);
+        const titleNorm = normalizeArtifactLogicalKey(a.title);
+        return k === logicalKey || titleNorm === logicalKey;
       });
       const oldArt = matching.find((a) => (a.version ?? 1) === fromVersion);
       const newArt = matching.find((a) => (a.version ?? 1) === toVersion);
@@ -703,7 +710,7 @@ export function createCoordinatorSandboxExecutor(
       return {
         ok: true,
         outputText: recordCorpus(wrapUntrustedWorkspaceData(`node_context:${node.id}`, payload)),
-        outputSummary: `读取节点「${node.title.slice(0, 20)}」(${sessions.length} 会话, ${leases.length} 租约)`,
+        outputSummary: `读取节点“${node.title.slice(0, 20)}”(${sessions.length} 会话, ${leases.length} 租约)`,
         isTerminal: false,
       };
     }
@@ -873,7 +880,11 @@ export function createCoordinatorSandboxExecutor(
         if (n) markTouched(n);
       }
 
-      const targetMemberIds = Array.from(new Set(targets.map((t) => t.targetMemberId)));
+      const isPublisherScopeAssist =
+        triggerMeta?.driftRole === "unknown_scope_assist" && Boolean(triggerMeta.publisherMemberId);
+      const targetMemberIds = isPublisherScopeAssist
+        ? [triggerMeta!.publisherMemberId!]
+        : Array.from(new Set(targets.map((t) => t.targetMemberId)));
 
       return {
         ok: true,
@@ -901,9 +912,13 @@ export function createCoordinatorSandboxExecutor(
                 ? { artifactVersion: triggerMeta.artifactVersion }
                 : {}),
               ...(triggerMeta?.logicalKey ? { logicalKey: triggerMeta.logicalKey } : {}),
+              ...(triggerMeta?.driftRole ? { driftRole: triggerMeta.driftRole } : {}),
+              ...(triggerMeta?.linkedImpactReviewIds && triggerMeta.linkedImpactReviewIds.length > 0
+                ? { linkedImpactReviewIds: triggerMeta.linkedImpactReviewIds }
+                : {}),
               ...(args.needsLocalVerification === true ? { needsLocalVerification: true } : {}),
-              steeringTargets: targets,
-              ...(targets[0]
+              steeringTargets: isPublisherScopeAssist ? [] : targets,
+              ...(targets[0] && !isPublisherScopeAssist
                 ? {
                     suggestedCommentNodeId: targets[0].targetNodeId,
                     suggestedCommentBody: `【协调提醒】${title}\n${rationale}`,
