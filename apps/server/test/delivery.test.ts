@@ -353,4 +353,3 @@ test("a merged PR and a public completion reply do not release dependencies befo
   assert.equal(state(source.id).businessAcceptance, undefined);
   assert.equal(state(api.id).unmetDependencyIds.includes(source.id), false);
 });
-

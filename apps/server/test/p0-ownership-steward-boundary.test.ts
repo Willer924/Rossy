@@ -12,7 +12,10 @@ import {
   ROSSY_HOOK_PLUGIN_VERSION,
 } from "../../../packages/mcp-server/src/hook.ts";
 import { ROSSY_PLUGIN_VERSION } from "../../../packages/mcp-server/src/index.ts";
-import { evaluateHandoffDriftWakeup } from "../src/coordinator/rules-engine.ts";
+import {
+  evaluateHandoffDriftWakeup,
+  evaluateHandoffDriftWakeups,
+} from "../src/coordinator/rules-engine.ts";
 import { RealtimeHub } from "../src/realtime.ts";
 import { RossyService } from "../src/service.ts";
 import { RossyStore } from "../src/store.ts";
@@ -640,4 +643,420 @@ test("Case 8: Plugin v0.7.0 single-source version parity & Hook intent labels + 
     new Set(first.newlyRemindedIds),
   );
   assert.equal(second.text, "", "Same-day plugin upgrade notice must be deduplicated");
+});
+
+test("R2: unassigned handoff triage / manual elicitation / assignNode(triage) never mutates owners prematurely and accepts cleanly", () => {
+  const fx = setupFixture();
+  try {
+    const node = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "邀请规则主节点",
+      description: "需要找人接手",
+      track: "general",
+      ownerMemberIds: [fx.alice.memberId],
+      primaryOwnerMemberId: fx.alice.memberId,
+    });
+
+    // Path A: Unassigned handoff + single high-confidence vote -> finalizeTriage auto-assigns candidate ONLY
+    const rAuto = fx.service.createRequest({
+      nodeId: node.id,
+      authorMemberId: fx.alice.memberId,
+      body: "请帮我找人接手邀请规则主节点",
+      targetMemberIds: [],
+      intent: "handoff",
+      handoffMode: "replace_primary",
+      autoScheduleTriage: false,
+    });
+    const reqAutoId = rAuto.request!.requestId;
+    fx.service.submitOwnershipVote({
+      requestId: reqAutoId,
+      agentId: fx.bobAgent.id,
+      ownerMemberId: fx.bob.memberId,
+      verdict: "mine",
+      confidence: 0.96,
+      reason: "Bob 负责该模块",
+    });
+    const autoOutcome = fx.service.finalizeTriage(reqAutoId);
+    assert.equal(autoOutcome.decision, "auto_assigned");
+    assert.deepEqual(fx.store.getNode(node.id)!.ownerMemberIds, [fx.alice.memberId]);
+    assert.equal(fx.store.getNode(node.id)!.primaryOwnerMemberId, fx.alice.memberId);
+
+    // Bob can now accept without 409 ownerFingerprint conflict!
+    const afterAutoAccept = fx.service.respondHandoffRequest({
+      auth: fx.bob,
+      requestId: reqAutoId,
+      decision: "accept",
+    }).node;
+    assert.deepEqual(afterAutoAccept.ownerMemberIds, [fx.bob.memberId]);
+    assert.equal(afterAutoAccept.primaryOwnerMemberId, fx.bob.memberId);
+
+    // Path B: Unassigned handoff -> manual elicitation -> Bob still sole owner until Chen explicitly accepts
+    const rManual = fx.service.createRequest({
+      nodeId: node.id,
+      authorMemberId: fx.bob.memberId,
+      body: "继续找下一位负责人接手",
+      targetMemberIds: [],
+      intent: "handoff",
+      handoffMode: "replace_primary",
+      autoScheduleTriage: false,
+    });
+    const reqManualId = rManual.request!.requestId;
+    const manualOutcome = fx.service.finalizeTriage(reqManualId);
+    assert.equal(manualOutcome.decision, "needs_unified_elicitation");
+    fx.service.resolveElicitation({
+      elicitationId: manualOutcome.elicitation.id,
+      resolvedByMemberId: fx.bob.memberId,
+      assignedMemberIds: [fx.chen.memberId],
+    });
+    assert.deepEqual(fx.store.getNode(node.id)!.ownerMemberIds, [fx.bob.memberId]);
+    assert.equal(fx.store.getNode(node.id)!.primaryOwnerMemberId, fx.bob.memberId);
+
+    // Chen accepts cleanly (no 409!)
+    const afterManualAccept = fx.service.respondHandoffRequest({
+      auth: fx.chen,
+      requestId: reqManualId,
+      decision: "accept",
+    }).node;
+    assert.deepEqual(afterManualAccept.ownerMemberIds, [fx.chen.memberId]);
+    assert.equal(afterManualAccept.primaryOwnerMemberId, fx.chen.memberId);
+
+    // Path C: assignNode(mode: "triage") must NOT wipe current owner Chen before someone accepts
+    const triaged = fx.service.assignNode({
+      nodeId: node.id,
+      memberIds: [],
+      actorMemberId: fx.chen.memberId,
+      mode: "triage",
+    });
+    assert.deepEqual(triaged.node.ownerMemberIds, [fx.chen.memberId]);
+    assert.equal(triaged.node.primaryOwnerMemberId, fx.chen.memberId);
+  } finally {
+    fx.close();
+  }
+});
+
+test("R3: ordinary Agent reply or approved draft reply never closes a pending handoff invite or hides it from openRequestIds", () => {
+  const fx = setupFixture();
+  try {
+    const node = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "运营落地页",
+      description: "非研发轨节点",
+      track: "general",
+      ownerMemberIds: [fx.alice.memberId],
+      primaryOwnerMemberId: fx.alice.memberId,
+    });
+    const handoff = fx.service.createRequest({
+      nodeId: node.id,
+      authorMemberId: fx.alice.memberId,
+      body: "请 Bob 接手运营落地页",
+      targetMemberIds: [fx.bob.memberId],
+      intent: "handoff",
+      handoffMode: "replace_primary",
+    });
+    const reqId = handoff.request!.requestId;
+
+    // General-track Agent posts an auto-published reply to the handoff request
+    const res = fx.service.submitAgentAction({
+      nodeId: node.id,
+      agentId: fx.bobAgent.id,
+      ownerMemberId: fx.bob.memberId,
+      actionType: "reply",
+      inReplyToRequestId: reqId,
+      replyBody: "好的，稍后确认",
+      confidence: 0.96,
+      baseThreadVersion: fx.store.getNode(node.id)!.threadVersion,
+      idempotencyKey: "r3_auto_reply",
+    });
+    assert.equal(res.status, "auto_published");
+
+    // Request MUST remain open/assigned with handoffDecision=pending and stay in derivedState.openRequestIds!
+    const storedReq = fx.store.findRequestThreadItem(reqId)!;
+    assert.equal(storedReq.request!.status, "assigned");
+    assert.equal(storedReq.request!.handoffDecision, "pending");
+    const snap = fx.service.getProjectSnapshot(fx.projectId, fx.bob.memberId);
+    const derived = snap.nodes.find((n) => n.id === node.id)!.derivedState;
+    assert.ok(derived.openRequestIds.includes(reqId), "Pending handoff must remain in openRequestIds after normal reply");
+
+    // Bob can still accept the handoff cleanly
+    const accepted = fx.service.respondHandoffRequest({
+      auth: fx.bob,
+      requestId: reqId,
+      decision: "accept",
+    }).node;
+    assert.equal(accepted.primaryOwnerMemberId, fx.bob.memberId);
+    assert.equal(fx.store.findRequestThreadItem(reqId)!.request!.status, "resolved");
+  } finally {
+    fx.close();
+  }
+});
+
+test("R4 + R5 + R6 + R7 + R8 + metadata parity regression matrix", async () => {
+  const fx = setupFixture();
+  try {
+    // --- R6 & R7: conflicting intent + requiresBusinessAcceptance rejected; intent=accept auto-sets flag; multi-target handoff rejected ---
+    const core = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "核心接口节点",
+      description: "测试多请求与验收",
+      track: "engineering",
+      ownerMemberIds: [fx.alice.memberId],
+      primaryOwnerMemberId: fx.alice.memberId,
+    });
+    assert.throws(
+      () =>
+        fx.service.createRequest({
+          nodeId: core.id,
+          authorMemberId: fx.alice.memberId,
+          body: "冲突组合",
+          targetMemberIds: [fx.bob.memberId],
+          intent: "handoff",
+          requiresBusinessAcceptance: true,
+        }),
+      /不能与/,
+    );
+    assert.throws(
+      () =>
+        fx.service.createRequest({
+          nodeId: core.id,
+          authorMemberId: fx.alice.memberId,
+          body: "多人共同交付单卡",
+          targetMemberIds: [fx.bob.memberId, fx.chen.memberId],
+          intent: "handoff",
+          handoffMode: "add_co_owner",
+        }),
+      /只面向 1 位/,
+    );
+    const acceptOnly = fx.service.createRequest({
+      nodeId: core.id,
+      authorMemberId: fx.bob.memberId,
+      body: "邀请有效期验收",
+      targetMemberIds: [fx.alice.memberId],
+      intent: "accept",
+    });
+    assert.equal(acceptOnly.request!.requiresBusinessAcceptance, true);
+    assert.throws(
+      () =>
+        fx.service.resolveRequest({
+          requestId: acceptOnly.request!.requestId,
+          actorMemberId: fx.alice.memberId,
+          replyBody: "口头确认",
+        }),
+      /业务验收/,
+    );
+
+    // --- R5: Two independent business acceptance requests on same node do not lock each other's retest ---
+    const acceptSecond = fx.service.createRequest({
+      nodeId: core.id,
+      authorMemberId: fx.chen.memberId,
+      body: "访客角色验收",
+      targetMemberIds: [fx.alice.memberId],
+      intent: "accept",
+    });
+    const b1 = fx.service.acceptance.createAcceptanceBrief(fx.alice, core.id, {
+      businessRequestId: acceptOnly.request!.requestId,
+      humanSummary: "邀请有效期清单 v1",
+      checklist: [{ title: "72小时有效", expectedBehavior: "链接 72h 内有效" }],
+    });
+    fx.service.acceptance.sendAcceptanceBrief(fx.alice, b1.id, { reviewerMemberIds: [fx.bob.memberId] });
+    fx.service.acceptance.updateCheckItem(fx.bob, b1.id, b1.checklist[0]!.id, {
+      status: "failed",
+      note: "仍然是 24h",
+    });
+    fx.service.acceptance.decideAcceptanceBrief(fx.bob, b1.id, {
+      decision: "request_changes",
+      note: "请改为 72h",
+    });
+
+    // Second independent request creates v2 on the same node
+    const b2 = fx.service.acceptance.createAcceptanceBrief(fx.alice, core.id, {
+      businessRequestId: acceptSecond.request!.requestId,
+      humanSummary: "访客角色清单 v2",
+      checklist: [{ title: "访客只读", expectedBehavior: "不能编辑" }],
+    });
+    assert.equal(b2.version, 2);
+
+    // Retesting b1 MUST succeed with unique version 3!
+    const b1Retest = fx.service.acceptance.createRetest(fx.alice, b1.id, {
+      target: "build-72h-fix",
+      itemIds: [b1.checklist[0]!.id],
+    });
+    assert.equal(b1Retest.version, 3);
+    assert.equal(b1Retest.businessRequestId, acceptOnly.request!.requestId);
+    // Retesting b1 a second time MUST still fail with 409 because b1Retest (v3) is now latest in b1's scope
+    assert.throws(
+      () =>
+        fx.service.acceptance.createRetest(fx.alice, b1.id, {
+          target: "build-dup",
+          itemIds: [b1.checklist[0]!.id],
+        }),
+      /新版清单/,
+    );
+
+    // --- R4 & R8: publisher-only unknown_scope_assist isolation + mixed unknown/active-review + multi-output steering preservation ---
+    const specNode = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "邀请规则说明",
+      description: "上游规则文档",
+      track: "general",
+      ownerMemberIds: [fx.alice.memberId],
+      primaryOwnerMemberId: fx.alice.memberId,
+    });
+    const apiNode = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "后端接口改造",
+      description: "下游接口",
+      track: "engineering",
+      dependsOn: [specNode.id],
+      ownerMemberIds: [fx.bob.memberId],
+      primaryOwnerMemberId: fx.bob.memberId,
+    });
+    const mailNode = fx.service.createNode({
+      projectId: fx.projectId,
+      title: "邮件文案模板",
+      description: "下游邮件",
+      track: "general",
+      dependsOn: [specNode.id],
+      ownerMemberIds: [fx.chen.memberId],
+      primaryOwnerMemberId: fx.chen.memberId,
+    });
+
+    const v1 = fx.service.addNodeArtifact({
+      nodeId: specNode.id,
+      mode: "markdown",
+      title: "邀请规则.md",
+      content: "有效期 24 小时",
+      uploadedByMemberId: fx.alice.memberId,
+    }).artifact;
+    const [ruleTtl] = fx.service.delivery.setRules(fx.alice, specNode.id, v1.id, [
+      { label: "有效期 24 小时" },
+    ]);
+    // Register TWO outputs on apiNode referencing v1 + ruleTtl
+    const out1 = fx.service.addNodeArtifact({
+      nodeId: apiNode.id,
+      mode: "markdown",
+      title: "API 合约.md",
+      content: "api v1",
+      uploadedByMemberId: fx.bob.memberId,
+    }).artifact;
+    const out2 = fx.service.addNodeArtifact({
+      nodeId: apiNode.id,
+      mode: "markdown",
+      title: "Webhook 契约.md",
+      content: "hook v1",
+      uploadedByMemberId: fx.bob.memberId,
+    }).artifact;
+    fx.service.delivery.link(fx.bob, apiNode.id, {
+      outputId: out1.id,
+      sourceNodeId: specNode.id,
+      artifactId: v1.id,
+      ruleIds: [ruleTtl!.id],
+    });
+    fx.service.delivery.link(fx.bob, apiNode.id, {
+      outputId: out2.id,
+      sourceNodeId: specNode.id,
+      artifactId: v1.id,
+      ruleIds: [ruleTtl!.id],
+    });
+    // Start active AgentSession on apiNode
+    fx.service.upsertAgentSession({
+      auth: { memberId: fx.bob.memberId, agentId: fx.bobAgent.id, principalKind: "agent_token" },
+      nodeId: apiNode.id,
+      state: "active",
+      currentStep: "Implementing invite API",
+    });
+
+    // Publish v2 with rule preview changing ruleTtl -> creates 2 `review` rows on apiNode AND 1 `unknown` row on mailNode!
+    const plan = fx.service.delivery.preview(fx.alice, specNode.id, {
+      baseId: v1.id,
+      changedRuleIds: [ruleTtl!.id],
+    });
+    const prepared = fx.service.delivery.prepare(fx.alice, specNode.id, {
+      baseId: v1.id,
+      changedRuleIds: [ruleTtl!.id],
+      revision: plan.revision,
+    });
+    const v2 = fx.service.handoff.addNodeArtifact({
+      nodeId: specNode.id,
+      mode: "markdown",
+      title: "邀请规则.md",
+      content: "有效期改为 72 小时",
+      uploadedByMemberId: fx.alice.memberId,
+      publication: prepared,
+    }).artifact;
+
+    // R8a: Mixed release produces BOTH unknown_scope_assist (for Alice) AND session_steering (for Bob)!
+    const wakeups = evaluateHandoffDriftWakeups(fx.store, fx.projectId, specNode.id, v2.id);
+    assert.equal(wakeups.length, 2);
+    assert.ok(wakeups.some((w) => w.driftRole === "unknown_scope_assist"));
+    assert.ok(wakeups.some((w) => w.driftRole === "session_steering"));
+
+    // Run Steward job in rules_only mode
+    fx.service.coordinator.updateSettings(fx.alice, fx.projectId, { enabled: true, mode: "rules_only" });
+    await fx.service.coordinator.triggerManualCheck(fx.alice, fx.projectId, {
+      scenario: "handoff_drift",
+      nodeId: specNode.id,
+      artifactId: v2.id,
+      bypassRateLimit: true,
+    });
+
+    // R4: unknown_scope_assist ONLY visible to publisher Alice; invisible to Bob & Chen; Bob cannot dismiss it (403)
+    const aliceProposals = fx.service.coordinator.listProposals(fx.projectId, fx.alice.memberId);
+    const bobProposals = fx.service.coordinator.listProposals(fx.projectId, fx.bob.memberId);
+    const chenProposals = fx.service.coordinator.listProposals(fx.projectId, fx.chen.memberId);
+    const scopeProp = aliceProposals.find((p) => p.actionPayload.driftRole === "unknown_scope_assist");
+    const steerProp = bobProposals.find((p) => p.actionPayload.driftRole === "session_steering");
+    assert.ok(scopeProp, "Publisher Alice must see unknown_scope_assist");
+    assert.ok(steerProp, "Active downstream Bob must see session_steering");
+    assert.equal(
+      bobProposals.some((p) => p.id === scopeProp.id),
+      false,
+      "Downstream Bob must NOT see publisher's unknown_scope_assist",
+    );
+    assert.equal(
+      chenProposals.some((p) => p.id === scopeProp.id),
+      false,
+      "Downstream/bystander Chen must NOT see publisher's unknown_scope_assist",
+    );
+    assert.throws(
+      () =>
+        fx.service.coordinator.resolveProposal(fx.bob, scopeProp.id, {
+          decision: "dismiss",
+        }),
+      /发布人/,
+    );
+
+    // R8b: Resolving ONLY the 1st of Bob's 2 output reviews on apiNode MUST keep steerProp alive!
+    const apiReviews = fx.store
+      .listImpactReviews(fx.projectId)
+      .filter((r) => r.artifactId === v2.id && r.nodeId === apiNode.id && r.decision === "review");
+    assert.equal(apiReviews.length, 2);
+    fx.service.delivery.resolve(fx.bob, fx.projectId, apiReviews[0]!.id, {
+      action: "unaffected",
+      note: "API 合约无需修改",
+    });
+    assert.equal(
+      fx.store.getCoordinatorProposal(steerProp.id)?.status,
+      "pending",
+      "Steering proposal must stay pending while 2nd review on same node is still open",
+    );
+    // Resolving the 2nd review finally auto-dismisses steerProp!
+    fx.service.delivery.resolve(fx.bob, fx.projectId, apiReviews[1]!.id, {
+      action: "unaffected",
+      note: "Webhook 契约无需修改",
+    });
+    assert.equal(fx.store.getCoordinatorProposal(steerProp.id)?.status, "dismissed");
+
+    // --- §4 Metadata parity check ---
+    const repoRoot = resolve(import.meta.dirname, "../../..");
+    const lockJson = JSON.parse(readFileSync(resolve(repoRoot, "package-lock.json"), "utf8"));
+    assert.equal(lockJson.packages["packages/mcp-server"].version, CURRENT_ROSSY_PLUGIN_VERSION);
+    const readmeZh = readFileSync(resolve(repoRoot, "README.md"), "utf8");
+    const readmeEn = readFileSync(resolve(repoRoot, "README_EN.md"), "utf8");
+    assert.ok(readmeZh.includes("MCP-v0.7"));
+    assert.ok(readmeEn.includes("MCP-v0.7"));
+    const tauriLib = readFileSync(resolve(repoRoot, "apps/desktop/src-tauri/src/lib.rs"), "utf8");
+    assert.ok(tauriLib.includes(`const ROSSY_PLUGIN_VERSION: &str = "${CURRENT_ROSSY_PLUGIN_VERSION}";`));
+  } finally {
+    fx.close();
+  }
 });

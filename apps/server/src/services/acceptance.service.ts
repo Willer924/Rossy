@@ -684,8 +684,8 @@ export class AcceptanceBriefService {
       throw this.host.access.httpError("请由交付负责人发起复验", 403);
     }
     if (!["accepted", "changes_requested"].includes(prior.status) ||
-      this.store.getMaxAcceptanceBriefVersionForNode(node.id) !== prior.version) {
-      throw this.host.access.httpError("请使用最新的已结束清单，避免重复送验", 409);
+      this.store.getMaxAcceptanceBriefVersionForScope(node.id, prior.businessRequestId) !== prior.version) {
+      throw this.host.access.httpError("该验收请求已有新版清单，请使用最新清单继续或发起复验", 409);
     }
     const target = typeof input.target === "string" ? input.target.trim().slice(0, 200) : "";
     const selected = new Set(Array.isArray(input.itemIds) ? input.itemIds.map(String) : []);
@@ -706,10 +706,11 @@ export class AcceptanceBriefService {
     }).sort((a, b) => Number(b.previous?.status === "failed") - Number(a.previous?.status === "failed"));
     const now = new Date().toISOString();
     const business = prior.businessRequestId && this.store.findRequestThreadItem(prior.businessRequestId)?.request;
+    const nextVersion = this.store.getMaxAcceptanceBriefVersionForNode(node.id) + 1;
     const brief: AcceptanceBrief = {
       id: "acb_" + randomUUID().slice(0, 10), workspaceId: prior.workspaceId, projectId: prior.projectId,
       sourceNodeId: node.id, targetNodeIds: prior.targetNodeIds, reviewerMemberIds: prior.reviewerMemberIds,
-      authorMemberId: auth.memberId, version: prior.version + 1, status: "draft_dev_review",
+      authorMemberId: auth.memberId, version: nextVersion, status: "draft_dev_review",
       ...(business && business.status !== "resolved" ? { businessRequestId: business.requestId } : {}),
       humanSummary: "复验 " + target + " · 基于清单 v" + prior.version,
       checklist, regressionRisks: prior.regressionRisks, caveats: [], prRefs: [],

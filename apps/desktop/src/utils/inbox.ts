@@ -58,6 +58,7 @@ export function isElicitationRelevantToMember(
 
 export interface InboxSummary {
   incomingRequests: ThreadItem[];
+  outgoingPendingHandoffs: ThreadItem[];
   hasBlockingRequest: boolean;
   relevantElicitations: UnifiedElicitation[];
   allOpenElicitations: UnifiedElicitation[];
@@ -85,6 +86,7 @@ export function selectInboxSummary(
   if (!snapshot) {
     return {
       incomingRequests: [],
+      outgoingPendingHandoffs: [],
       hasBlockingRequest: false,
       relevantElicitations: [],
       allOpenElicitations: [],
@@ -106,6 +108,15 @@ export function selectInboxSummary(
       ti.kind === "request" &&
       ti.request?.status !== "resolved" &&
       (ti.request?.targetMemberIds ?? []).includes(currentMemberId),
+  );
+  const outgoingPendingHandoffs = snapshot.threadItems.filter(
+    (ti) =>
+      ti.kind === "request" &&
+      ti.request?.intent === "handoff" &&
+      ti.request.status !== "resolved" &&
+      (!ti.request.handoffDecision || ti.request.handoffDecision === "pending") &&
+      ti.authorMemberId === currentMemberId &&
+      !(ti.request.targetMemberIds ?? []).includes(currentMemberId),
   );
   const hasBlockingRequest = incomingRequests.some((ti) => Boolean(ti.request?.blocking));
 
@@ -143,12 +154,17 @@ export function selectInboxSummary(
       .filter((n) => n.ownerMemberIds.includes(currentMemberId))
       .map((n) => n.id),
   );
-  const pendingCoordinatorProposals = (snapshot.coordinatorProposals ?? []).filter(
-    (p) =>
-      p.status === "pending" &&
-      (p.targetMemberIds.includes(currentMemberId) ||
-        p.relatedNodeIds.some((nid) => ownedNodeIds.has(nid))),
-  );
+  const pendingCoordinatorProposals = (snapshot.coordinatorProposals ?? []).filter((p) => {
+    if (p.status !== "pending") return false;
+    // R4: unknown_scope_assist is strictly publisher-only (targetMemberIds), never downstream node owners.
+    if (p.actionPayload.driftRole === "unknown_scope_assist") {
+      return p.targetMemberIds.includes(currentMemberId);
+    }
+    return (
+      p.targetMemberIds.includes(currentMemberId) ||
+      p.relatedNodeIds.some((nid) => ownedNodeIds.has(nid))
+    );
+  });
 
   const pendingAcceptanceBriefs = (snapshot.acceptanceBriefs ?? []).filter((b) => {
     if (b.superseded) return false;
@@ -178,6 +194,7 @@ export function selectInboxSummary(
 
   return {
     incomingRequests,
+    outgoingPendingHandoffs,
     hasBlockingRequest,
     relevantElicitations,
     allOpenElicitations,

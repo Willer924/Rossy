@@ -1,6 +1,6 @@
 {
   "name": "@rossy/desktop",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.5",
   "private": true,
   "type": "module",
   "description": "Rossy Native Desktop App (Tauri 2 + React + Vite + React Flow)",

@@ -665,3 +665,102 @@ test("install-rossy-plugin.mjs supports Antigravity tokenless upgrade (plugin mc
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("R1: install-rossy-plugin.mjs preserves commented/quoted Codex TOML sections, writes versioned backups, and aborts on invalid TOML", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+  const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const root = mkdtempSync(join(tmpdir(), "rossy-r1-codex-toml-"));
+  const installerPath = new URL("../../plugins/install-rossy-plugin.mjs", import.meta.url).pathname;
+
+  try {
+    // 1. Sibling table with trailing `#` comment + Rossy table with trailing `#` comment + quoted `#` key
+    const home1 = join(root, "commented");
+    mkdirSync(join(home1, ".codex"), { recursive: true });
+    const cfg1 = join(home1, ".codex", "config.toml");
+    writeFileSync(
+      cfg1,
+      [
+        'model = "gpt-5.4"',
+        "",
+        "[mcp_servers.rossy] # 旧配置",
+        'command = "node"',
+        'args = ["/old/rossy-mcp.mjs"]',
+        "",
+        "[mcp_servers.rossy.env] # 旧环境变量",
+        'ROSSY_SERVER_URL = "http://127.0.0.1:1"',
+        'ROSSY_AGENT_ID = "ag_codex_r1"',
+        'ROSSY_AGENT_TOKEN = "rossy_tok_r1_keep"',
+        "",
+        "[mcp_servers.calendar] # 保留日历",
+        'command = "npx"',
+        'args = ["-y", "calendar-mcp"]',
+        "",
+        '[mcp_servers."my#tool"] # 带引号井号',
+        'command = "echo"',
+        'args = ["hello # world"]',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    await execFileAsync(
+      process.execPath,
+      [installerPath, "--client", "codex", "--upgrade"],
+      { env: { ...process.env, HOME: home1, USERPROFILE: home1 }, encoding: "utf8" },
+    );
+    const after1 = readFileSync(cfg1, "utf8");
+    assert.ok(after1.includes("[mcp_servers.calendar] # 保留日历"), "Sibling commented table must survive");
+    assert.ok(after1.includes('args = ["-y", "calendar-mcp"]'), "Sibling table keys must survive");
+    assert.ok(after1.includes('[mcp_servers."my#tool"] # 带引号井号'), "Quoted `#` table must survive");
+    assert.ok(after1.includes('args = ["hello # world"]'), "Quoted `#` value must survive");
+    assert.equal((after1.match(/^\[mcp_servers\.rossy\]/gm) ?? []).length, 1, "No duplicate [mcp_servers.rossy]");
+    assert.equal((after1.match(/^\[mcp_servers\.rossy\.env\]/gm) ?? []).length, 1, "No duplicate [mcp_servers.rossy.env]");
+    assert.ok(after1.includes('ROSSY_AGENT_TOKEN = "rossy_tok_r1_keep"'));
+
+    // 2. Repeated idempotent upgrade keeps all non-Rossy entries & creates timestamped backups
+    await new Promise((r) => setTimeout(r, 15));
+    await execFileAsync(
+      process.execPath,
+      [installerPath, "--client", "codex", "--upgrade"],
+      { env: { ...process.env, HOME: home1, USERPROFILE: home1 }, encoding: "utf8" },
+    );
+    const after2 = readFileSync(cfg1, "utf8");
+    assert.equal((after2.match(/^\[mcp_servers\.rossy\]/gm) ?? []).length, 1);
+    assert.ok(after2.includes("[mcp_servers.calendar] # 保留日历"));
+    const backups = readdirSync(join(home1, ".codex")).filter((f) => f.startsWith("config.toml.rossy.bak."));
+    assert.ok(backups.length >= 2, `Expected timestamped backups >= 2, got ${backups.length}`);
+
+    // 3. Unparseable existing config.toml must fail with non-zero exit and NOT alter the file
+    const homeBad = join(root, "corrupt");
+    mkdirSync(join(homeBad, ".codex"), { recursive: true });
+    const cfgBad = join(homeBad, ".codex", "config.toml");
+    const brokenContent = '[mcp_servers.broken\ncommand = "unclosed\n';
+    writeFileSync(cfgBad, brokenContent, "utf8");
+    let failed = false;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          installerPath,
+          "--client", "codex",
+          "--server", "http://127.0.0.1:1",
+          "--agent-id", "ag_bad",
+          "--token", "rossy_tok_bad",
+        ],
+        { env: { ...process.env, HOME: homeBad, USERPROFILE: homeBad }, encoding: "utf8" },
+      );
+    } catch (err) {
+      failed = true;
+      assert.notEqual((err as { code?: number }).code, 0);
+    }
+    assert.equal(failed, true, "Invalid TOML must abort upgrade");
+    assert.equal(readFileSync(cfgBad, "utf8"), brokenContent, "Invalid config.toml must stay untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -484,3 +484,79 @@ test("actionGroups coalesces Steward handoff_drift into the canonical release/sc
   assert.ok(releaseGroup.items.some((i) => i.kind === "steward"));
   assert.equal(groups.filter((g) => g.items.some((i) => i.kind === "steward")).length, 1);
 });
+
+test("R4 + R7: unknown_scope_assist stays publisher-only in inbox/overview and outgoing handoff appears in sender waiting queue", () => {
+  const { snapshot } = queueSnapshot();
+  snapshot.coordinatorProposals = [
+    {
+      id: "cprop_scope_pub",
+      workspaceId: "ws",
+      projectId: "project",
+      runId: "crun_scope",
+      scenario: "handoff_drift",
+      kind: "steering_suggestion",
+      severity: "info",
+      title: "范围预判",
+      rationale: "仅发布人确认",
+      confidence: 0.85,
+      engine: "rules",
+      status: "pending",
+      targetMemberIds: ["sender"],
+      relatedNodeIds: ["source", "api"],
+      evidence: [],
+      groupVisibility: "project",
+      groupIds: [],
+      actionPayload: {
+        sourceNodeId: "source",
+        artifactId: "v3",
+        artifactVersion: 3,
+        logicalKey: "doc",
+        driftRole: "unknown_scope_assist",
+      },
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-30T00:00:00.000Z",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+    },
+  ];
+  // Downstream node owner ("me") MUST NOT see or review publisher's unknown_scope_assist
+  const meSummary = selectInboxSummary(snapshot, "me");
+  assert.equal(meSummary.pendingCoordinatorProposals.length, 0);
+  assert.equal(overviewData(snapshot, snapshot.nodes, "me").proposals.length, 0);
+  // Publisher ("sender") DOES see it
+  const senderSummary = selectInboxSummary(snapshot, "sender");
+  assert.equal(senderSummary.pendingCoordinatorProposals.length, 1);
+  assert.equal(overviewData(snapshot, snapshot.nodes, "sender").proposals.length, 1);
+
+  // R7: Outgoing pending handoff invite sent by "sender" to "me" appears in sender's waiting queue without inflating inboxCount
+  const baseCount = senderSummary.inboxCount;
+  snapshot.threadItems.push({
+    id: "ti_handoff_out",
+    nodeId: "source",
+    kind: "request",
+    visibility: "public",
+    authorMemberId: "sender",
+    approvedByOwner: true,
+    body: "请接手源节点主责",
+    chainDepth: 0,
+    idempotencyKey: "k_handoff_out",
+    createdAt: "2026-12-30T01:00:00.000Z",
+    request: {
+      requestId: "req_handoff_out",
+      intent: "handoff",
+      handoffMode: "replace_primary",
+      handoffDecision: "pending",
+      targetMemberIds: ["me"],
+      priority: "P1",
+      blocking: false,
+      acceptanceCriteria: [],
+      status: "assigned",
+    },
+  });
+  const senderAfter = selectInboxSummary(snapshot, "sender");
+  assert.equal(senderAfter.inboxCount, baseCount, "Outgoing waiting handoff must not inflate inboxCount");
+  assert.equal(senderAfter.outgoingPendingHandoffs.length, 1);
+  const senderGroups = actionGroups(snapshot, "sender", senderAfter);
+  const waitingInvite = senderGroups.find((g) => g.id === "request:req_handoff_out");
+  assert.ok(waitingInvite, "Sender must see outgoing handoff invite to cancel it");
+  assert.equal(waitingInvite.primary.queue, "waiting");
+});

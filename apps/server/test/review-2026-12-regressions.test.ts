@@ -730,6 +730,15 @@ test("S13 + S14: triage timer is cleared by manual decisions; drafts / elicitati
 
     await sleep(300); // well past the triage window
     assert.equal(srv.store.getElicitation(elId)?.status, "resolved", "timer must not reopen it");
+    // R2 invariant: resolving a handoff elicitation selects the candidate without transferring ownership until accepted.
+    assert.deepEqual(srv.store.getNode(n.id)?.ownerMemberIds, []);
+    const acceptHandoff = await srv.api(
+      t.bobToken,
+      "POST",
+      `/api/v1/requests/${requestId}/handoff-response`,
+      { decision: "accept" },
+    );
+    assert.equal(acceptHandoff.status, 200);
     assert.deepEqual(srv.store.getNode(n.id)?.ownerMemberIds, [t.bobId]);
 
     const again = await srv.api(t.aliceToken, "POST", `/api/v1/requests/${requestId}/finalize-triage`, {});

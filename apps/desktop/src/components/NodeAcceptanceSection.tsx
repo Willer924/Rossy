@@ -354,8 +354,24 @@ export function NodeAcceptanceSection({
             const strict = !!brief.businessRequestId || brief.checklist.some(i=>i.previous);
             const waiting = strict && pendingCount>0;
             const source = snapshot.nodes.find(n=>n.id===brief.sourceNodeId);
-            const canRetest = (brief.status==="accepted"||brief.status==="changes_requested") &&
-              (source?.ownerMemberIds.includes(currentMemberId)||brief.authorMemberId===currentMemberId||isProjectAdmin);
+            const scopeBriefs = (snapshot.acceptanceBriefs ?? []).filter(
+              (b) =>
+                b.sourceNodeId === brief.sourceNodeId &&
+                (b.businessRequestId ?? null) === (brief.businessRequestId ?? null),
+            );
+            const latestScopeBrief = scopeBriefs.reduce<AcceptanceBrief | undefined>(
+              (best, cur) => (!best || cur.version > best.version ? cur : best),
+              undefined,
+            );
+            const isLatestInScope = !latestScopeBrief || latestScopeBrief.id === brief.id;
+            const canRetestRole =
+              source?.ownerMemberIds.includes(currentMemberId) ||
+              brief.authorMemberId === currentMemberId ||
+              isProjectAdmin;
+            const canRetest =
+              (brief.status === "accepted" || brief.status === "changes_requested") &&
+              isLatestInScope &&
+              Boolean(canRetestRole);
             const totalCount = brief.checklist.length;
             const passedCount = brief.checklist.filter((i) => i.status === "passed").length;
             const failedCount = brief.checklist.filter((i) => i.status === "failed").length;
@@ -421,6 +437,36 @@ export function NodeAcceptanceSection({
                     {pendingCount} {t("项未核验","unchecked")}{strict?"":t(" · 整体通过后仍保留原记录"," · Overall approval preserves unchecked items")}
                   </p>}
                   {canRetest && <Retest onCreated={onOpenBrief} snapshot={snapshot} brief={brief} onRefresh={onRefresh} onToast={onToast}/>}
+                  {!canRetest &&
+                    !isLatestInScope &&
+                    latestScopeBrief &&
+                    Boolean(canRetestRole) &&
+                    (brief.status === "accepted" || brief.status === "changes_requested") && (
+                      <div className="flex flex-wrap items-center gap-2 text-caption text-ink-2">
+                        <span>
+                          {latestScopeBrief.status === "draft_dev_review"
+                            ? t(
+                                `该验收请求已有复验草稿 v${latestScopeBrief.version}`,
+                                `Retest draft v${latestScopeBrief.version} already exists`,
+                              )
+                            : t(
+                                `该验收请求已有新版清单 v${latestScopeBrief.version}`,
+                                `Newer checklist v${latestScopeBrief.version} already exists`,
+                              )}
+                        </span>
+                        {onOpenBrief && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenBrief(latestScopeBrief.id)}
+                            className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
+                          >
+                            {latestScopeBrief.status === "draft_dev_review"
+                              ? t("继续已有复验", "Continue retest")
+                              : t(`查看 v${latestScopeBrief.version}`, `Open v${latestScopeBrief.version}`)}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   {/* Plain-language editorial summary */}
                   <p className="text-body leading-relaxed text-ink">{brief.humanSummary}</p>
 

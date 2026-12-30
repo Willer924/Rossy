@@ -64,6 +64,7 @@ import { wrapUntrustedWorkspaceData } from "../coordinator/prompts.ts";
 import {
   evaluateBlockerCascadePatrol,
   evaluateHandoffDriftWakeup,
+  evaluateHandoffDriftWakeups,
   evaluatePlanAlignmentWakeup,
 } from "../coordinator/rules-engine.ts";
 import { createCoordinatorSandboxExecutor } from "../coordinator/sandbox-tools.ts";
@@ -773,6 +774,25 @@ export class CoordinatorService {
       return;
     }
 
+    // 1b) Publisher confirmed unknown impact scope -> re-evaluate active review branches for session_steering (R8)
+    if (msg.event === "snapshot.changed" && msg.data.reason === "delivery.scope_confirmed") {
+      const nodeId = typeof msg.data.nodeId === "string" ? msg.data.nodeId : "";
+      const artifactId = typeof msg.data.artifactId === "string" ? msg.data.artifactId : "";
+      if (!nodeId || !artifactId) return;
+      const node = this.store.getNode(nodeId);
+      const art = node?.artifactRefs.find((a) => a.id === artifactId);
+      if (!node || !art || (art.version ?? 1) < 2) return;
+      const logicalKey = normalizeArtifactLogicalKey(art.logicalKey, art.title);
+      this.scheduleDebouncedJob({
+        projectId,
+        scenario: "handoff_drift",
+        dedupeKey: `handoff_drift_steer:${projectId}:${nodeId}:${logicalKey}`,
+        triggerEvent: "delivery.scope_confirmed",
+        payload: { sourceNodeId: nodeId, artifactId, roleFilter: "session_steering" },
+      });
+      return;
+    }
+
     // 2) AgentSession updated with new plan/plannedFiles -> plan_alignment
     if (msg.event === "agent_session.updated") {
       const nodeId = typeof msg.data.nodeId === "string" ? msg.data.nodeId : "";
@@ -1133,51 +1153,84 @@ export class CoordinatorService {
   ): Promise<CoordinatorRun | null> {
     const sourceNodeId = String(job.payload.sourceNodeId ?? "");
     const artifactId = String(job.payload.artifactId ?? "");
-    const wakeup = evaluateHandoffDriftWakeup(this.store, project.id, sourceNodeId, artifactId);
-    if (!wakeup) return null;
+    const roleFilter =
+      job.payload.roleFilter === "unknown_scope_assist" ||
+      job.payload.roleFilter === "session_steering"
+        ? job.payload.roleFilter
+        : undefined;
+    const wakeups = roleFilter
+      ? (() => {
+          const one = evaluateHandoffDriftWakeup(this.store, project.id, sourceNodeId, artifactId, {
+            roleFilter,
+          });
+          return one ? [one] : [];
+        })()
+      : evaluateHandoffDriftWakeups(this.store, project.id, sourceNodeId, artifactId);
+    if (wakeups.length === 0) return null;
 
     const workspaceId = project.workspaceId ?? "ws_default";
-    const focusNodeIds = [wakeup.sourceNode.id, ...wakeup.impactedDownstreamNodes.map((n) => n.id)];
     const policy = normalizeProjectCollabPolicy(project.collabPolicy);
-    const dossier = buildTaskChainDossier({
-      store: this.store,
-      projectId: project.id,
-      workspaceId,
-      focusNodeIds,
-      allowedNodeIds: wakeup.allowedNodeIds,
-      maxUpHops: policy.dossierMaxHops,
-      maxDownHops: policy.dossierMaxHops,
-      maxNodes: policy.dossierMaxNodes,
-      maxChars: policy.dossierMaxChars,
-    });
-    const requestedMemberIds = wakeup.requestedMemberIds;
+    let lastRun: CoordinatorRun | null = null;
+    const combinedProposalIds: string[] = [];
 
-    return this.executeAgentOrFallback({
-      project,
-      settings,
-      jobId: job.id,
-      dedupeKey: job.dedupeKey,
-      scenario: "handoff_drift",
-      triggerSummary: wakeup.triggerSummary,
-      initialPrompt: wakeup.initialPrompt,
-      chainDossierText: dossier.text,
-      allowedNodeIds: wakeup.allowedNodeIds,
-      initialTouchedNodes: [wakeup.sourceNode, ...wakeup.impactedDownstreamNodes],
-      requestedMemberIds,
-      defaultVisibilityScope: wakeup.visibilityScope,
-      triggerMeta: {
-        sourceNodeId: wakeup.sourceNode.id,
-        artifactId: wakeup.nextArtifact.id,
-        artifactVersion: wakeup.nextArtifact.version ?? 2,
-        logicalKey: wakeup.logicalKey,
-        driftRole: wakeup.driftRole,
-        ...(wakeup.linkedImpactReviewIds.length > 0
-          ? { linkedImpactReviewIds: wakeup.linkedImpactReviewIds }
-          : {}),
-        ...(wakeup.publisherMemberId ? { publisherMemberId: wakeup.publisherMemberId } : {}),
-      },
-      ...(wakeup.fallbackDraft ? { fallbackDraft: wakeup.fallbackDraft } : {}),
-    });
+    for (const wakeup of wakeups) {
+      const focusNodeIds = [wakeup.sourceNode.id, ...wakeup.impactedDownstreamNodes.map((n) => n.id)];
+      const dossier = buildTaskChainDossier({
+        store: this.store,
+        projectId: project.id,
+        workspaceId,
+        focusNodeIds,
+        allowedNodeIds: wakeup.allowedNodeIds,
+        maxUpHops: policy.dossierMaxHops,
+        maxDownHops: policy.dossierMaxHops,
+        maxNodes: policy.dossierMaxNodes,
+        maxChars: policy.dossierMaxChars,
+      });
+      const requestedMemberIds = wakeup.requestedMemberIds;
+      const scopedDedupeKey =
+        wakeups.length > 1 || roleFilter
+          ? `${job.dedupeKey}:${wakeup.driftRole}`
+          : job.dedupeKey;
+
+      const run = await this.executeAgentOrFallback({
+        project,
+        settings,
+        jobId: job.id,
+        dedupeKey: scopedDedupeKey,
+        scenario: "handoff_drift",
+        triggerSummary: wakeup.triggerSummary,
+        initialPrompt: wakeup.initialPrompt,
+        chainDossierText: dossier.text,
+        allowedNodeIds: wakeup.allowedNodeIds,
+        initialTouchedNodes: [wakeup.sourceNode, ...wakeup.impactedDownstreamNodes],
+        requestedMemberIds,
+        defaultVisibilityScope: wakeup.visibilityScope,
+        triggerMeta: {
+          sourceNodeId: wakeup.sourceNode.id,
+          artifactId: wakeup.nextArtifact.id,
+          artifactVersion: wakeup.nextArtifact.version ?? 2,
+          logicalKey: wakeup.logicalKey,
+          driftRole: wakeup.driftRole,
+          ...(wakeup.linkedImpactReviewIds.length > 0
+            ? { linkedImpactReviewIds: wakeup.linkedImpactReviewIds }
+            : {}),
+          ...(wakeup.publisherMemberId ? { publisherMemberId: wakeup.publisherMemberId } : {}),
+        },
+        ...(wakeup.fallbackDraft ? { fallbackDraft: wakeup.fallbackDraft } : {}),
+      });
+      if (run) {
+        lastRun = run;
+        combinedProposalIds.push(...run.proposalIds);
+      }
+    }
+
+    if (lastRun && combinedProposalIds.length > lastRun.proposalIds.length) {
+      return {
+        ...lastRun,
+        proposalIds: Array.from(new Set(combinedProposalIds)),
+      };
+    }
+    return lastRun;
   }
 
   private async runPlanAlignmentJob(
@@ -1739,10 +1792,14 @@ export class CoordinatorService {
 
     this.store.insertCoordinatorProposal(proposal);
 
-    const onlyMemberIds = this.resolveVisibilityBroadcastRecipients(input.projectId, {
-      groupVisibility: proposal.groupVisibility,
-      groupIds: proposal.groupIds,
-    });
+    const isPublisherScopeAssist =
+      proposal.actionPayload.driftRole === "unknown_scope_assist";
+    const onlyMemberIds = isPublisherScopeAssist
+      ? proposal.targetMemberIds
+      : this.resolveVisibilityBroadcastRecipients(input.projectId, {
+          groupVisibility: proposal.groupVisibility,
+          groupIds: proposal.groupIds,
+        });
 
     this.realtime.broadcast({
       event: "coordinator.proposal_created",
@@ -1760,7 +1817,7 @@ export class CoordinatorService {
       },
     });
 
-    if (proposal.groupVisibility !== "group_only") {
+    if (proposal.groupVisibility !== "group_only" && !isPublisherScopeAssist) {
       const proj = this.store.getProject(proposal.projectId);
       if (proj) {
         const firstNodeId = proposal.relatedNodeIds[0];
@@ -3213,12 +3270,18 @@ export class CoordinatorService {
       throw this.host.access.httpError(`该协调建议已处理（当前状态：${proposal.status}）`, 409);
     }
 
+    const isPublisherScopeAssist =
+      proposal.actionPayload.driftRole === "unknown_scope_assist";
     const isAdmin = Boolean(viewer && isProjectAdmin(project, viewer));
     const isTarget = proposal.targetMemberIds.includes(auth.memberId);
     const ownsRelatedNode = proposal.relatedNodeIds.some((nid) =>
       this.store.getNode(nid)?.ownerMemberIds.includes(auth.memberId),
     );
-    if (!isAdmin && !isTarget && !ownsRelatedNode) {
+    if (isPublisherScopeAssist) {
+      if (!isTarget) {
+        throw this.host.access.httpError("仅该版本的发布人可查看或处理此影响范围建议", 403);
+      }
+    } else if (!isAdmin && !isTarget && !ownsRelatedNode) {
       throw this.host.access.httpError("仅涉事节点负责人、目标成员或项目管理员可处理此协调建议", 403);
     }
 
@@ -3242,6 +3305,7 @@ export class CoordinatorService {
         event: "coordinator.proposal_resolved",
         workspaceId: proposal.workspaceId,
         projectId: proposal.projectId,
+        ...(isPublisherScopeAssist ? { onlyMemberIds: proposal.targetMemberIds } : {}),
         data: { proposalId: proposal.id, status: updated.status },
       });
       return { proposal: updated, createdSteerings: [] };
@@ -3486,6 +3550,14 @@ export class CoordinatorService {
             groups,
             viewer,
           )
+        ) {
+          return false;
+        }
+        // R4: publisher-only unknown_scope_assist proposals are strictly restricted to targetMemberIds.
+        if (
+          viewerMemberId &&
+          p.actionPayload.driftRole === "unknown_scope_assist" &&
+          !p.targetMemberIds.includes(viewerMemberId)
         ) {
           return false;
         }

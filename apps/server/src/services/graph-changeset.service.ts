@@ -459,10 +459,12 @@ export class GraphChangeSetService {
       originalNodeOwnerIds?: string[];
       skipBlockingGraphHook?: boolean;
       businessAccepted?: boolean;
+      handoffDecided?: boolean;
     },
   ): void {
     const before = this.store.findRequestThreadItem(requestId);
     if (status === "resolved" && before?.request?.requiresBusinessAcceptance && !options?.businessAccepted) return;
+    if (status === "resolved" && before?.request?.intent === "handoff" && !options?.handoffDecided) return;
     this.store.updateRequestStatus(requestId, status, assignedMemberIds);
     if (status === "assigned" && assignedMemberIds?.length && !options?.skipBlockingGraphHook) {
       this.onRequestTargetsKnown(

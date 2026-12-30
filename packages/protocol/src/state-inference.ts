@@ -126,9 +126,14 @@ export function deriveNodeStatus(input: NodeStatusInput): DerivedNodeState {
 
   for (const item of publicItems) {
     if (item.kind === "request" && item.request) {
-      const isResolved =
-        item.request.status === "resolved" ||
-        (!item.request.requiresBusinessAcceptance && resolvedRequestIds.has(item.request.requestId));
+      const isPendingHandoff =
+        item.request.intent === "handoff" &&
+        (!item.request.handoffDecision || item.request.handoffDecision === "pending");
+      const isResolved = isPendingHandoff
+        ? false
+        : item.request.status === "resolved" ||
+          (!item.request.requiresBusinessAcceptance &&
+            resolvedRequestIds.has(item.request.requestId));
       if (!isResolved) {
         openRequests.push(item);
         if (item.request.blocking) {

@@ -11,9 +11,9 @@
   <p>
     <a href="https://getrossy.me/?lang=en"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
-    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.4"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.4-3b6fd4.svg" alt="Release v0.1.0-beta.4" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.5"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.5-3b6fd4.svg" alt="Release v0.1.0-beta.5" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/MCP-v0.6%20(27%20Tools)-c4452b.svg" alt="MCP v0.6 (27 Tools)" />
+    <img src="https://img.shields.io/badge/MCP-v0.7%20(27%20Tools)-c4452b.svg" alt="MCP v0.7 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
     <img src="https://img.shields.io/badge/Plugins-Antigravity%20%7C%20Codex%20%7C%20WorkBuddy%20%7C%20Claude-3b6fd4.svg" alt="Multi-Client Plugins" />
     <img src="https://img.shields.io/badge/Desktop-macOS%20%2B%20Windows%20(Tauri%202)%20%2B%20Web-1a1816.svg" alt="Tauri 2 + Web" />
@@ -75,13 +75,12 @@ Rossy **never replaces your favorite personal AI agent** and never locks your te
 
 ---
 
-## What's New in `v0.1.0-beta.4`
+## What's New in `v0.1.0-beta.5`
 
-- **Bidirectional Enterprise IM Bridge &amp; Feishu Cloud Doc Snapshots**: Interactive cards and `@Rossy` intake across Feishu, DingTalk, and WeCom, versioned Feishu `/docx/` &amp; `/wiki/` Markdown snapshots, plus full security hardening (anti-downgrade encryption, anti-replay, SSRF protection, binding IDOR fix, and `group_only` isolation).
-- **Engineering → Non-Dev Acceptance Checklist Loop**: `AcceptanceBrief` lifecycle, MCP Tool #27 `rossy_publish_acceptance_brief`, PR-merge auto-drafts, L2 dev pre-flight isolation, Desktop &amp; IM 1-on-1 acceptance cards, and reject-to-blocking-rework automation.
-- **Bounded 3-Round Multi-Agent Negotiation Loop**: Deterministic `R1 → R2 → R3` state machine with `contractHash` stagnation breaker, R3 halting guard, Consensus Sign-Off with Save-to-Team-Lore, and Option A vs B Decision Matrix cards.
-- **Opt-In Local Read-Only Proactive Responder**: Default-OFF Tauri Rust read-only sandbox runner with dirty-workspace circuit breaker, multi-device 90s atomic eval leases, execution audit log, and Level-B Codex session hot injection.
-- **`⌘K` Command Palette &amp; Calm Grouped List View**: Global fuzzy command palette paired with grouped list views and saved view presets.
+- **Project Overview &amp; Deliverable Impact Ledger**: Adds Project Overview alongside DAG Canvas and Grouped List views, document rule tagging, explicit delivery references, pre-release impact preview, automatic unknown-scope ledger continuation on direct revisions, and unified action-queue coalescing by release/request.
+- **Primary Owner, Co-Delivery &amp; Explicit Request Intents**: Introduces `primaryOwnerMemberId` and mutually exclusive `ask / handoff / accept / deliver` intents. Ordinary questions no longer pollute owners; handoffs require explicit human consent (never auto-closed by ordinary agent replies and never auto-granting agent read access), with IM handoff cards and sender cancellation.
+- **Unified Steward vs. ImpactReview Boundary**: Hard-mutes `keep` branches at 0 tokens, scopes `unknown_scope_assist` strictly to the publisher, wakes `session_steering` only for active downstream `AgentSession` branches, and keeps Steward proposals bidirectionally converged with `ImpactReview` resolutions.
+- **Plugin `v0.7.0` Atomic Upgrade &amp; Atelier UI Polish**: Upgrades MCP / Hook / Skill bundles to `v0.7.0` with comment-aware atomic Codex TOML merging, lossless `--upgrade` support, and Atelier Instrument 4px/8px design-token alignment.
 
 ---
 
