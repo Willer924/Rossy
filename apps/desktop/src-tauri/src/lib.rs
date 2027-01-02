@@ -100,6 +100,39 @@ fn merge_codex_config_toml_content(
     Ok(next)
 }
 
+const MAX_CONFIG_BACKUPS: usize = 5;
+
+fn prune_versioned_backups(dir: &Path, prefix: &OsStr, keep_path: &Path, keep: usize) {
+    let prefix_str = prefix.to_string_lossy();
+    let keep_name = keep_path.file_name();
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name();
+        if Some(name.as_os_str()) == keep_name {
+            continue;
+        }
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with(prefix_str.as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_file() {
+                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                entries.push((modified, name_str.into_owned(), path));
+            }
+        }
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let max_others = keep.saturating_sub(1);
+    for (_, _, stale) in entries.into_iter().skip(max_others) {
+        let _ = fs::remove_file(stale);
+    }
+}
+
 // Keep config replacement on the same filesystem and retain a recoverable
 // snapshot even when updating the most recent backup fails.
 fn write_shared_config(path: &Path, existing: Option<&str>, next: &str) -> Result<(), String> {
@@ -131,12 +164,13 @@ fn write_shared_config(path: &Path, existing: Option<&str>, next: &str) -> Resul
             .map_err(|e| e.to_string())?;
         let (_, versioned) = backup.keep().map_err(|e| e.to_string())?;
         let latest = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        fs::copy(versioned, latest.path()).map_err(|e| e.to_string())?;
+        fs::copy(&versioned, latest.path()).map_err(|e| e.to_string())?;
         latest
-            .persist(dir.join(backup_name))
+            .persist(dir.join(&backup_name))
             .map_err(|e| format!("备份配置失败，已中止升级：{e}"))?;
         check_original()?;
         temp.persist(path).map_err(|e| e.to_string())?;
+        prune_versioned_backups(dir, &prefix, &versioned, MAX_CONFIG_BACKUPS);
     } else {
         temp.persist_noclobber(path).map_err(|e| e.to_string())?;
     }
@@ -3419,5 +3453,37 @@ mod tests {
         assert_eq!(updated_again.matches("[mcp_servers.rossy.env]").count(), 1);
         assert!(updated_again.contains("[mcp_servers.other]"));
         assert_eq!(ROSSY_PLUGIN_VERSION, "0.7.0");
+    }
+
+    #[test]
+    fn write_shared_config_rotates_versioned_backups_to_five() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        let unrelated = dir.path().join("notes.txt");
+        fs::write(&unrelated, "keep me").unwrap();
+        fs::write(&cfg, "v = 0\n").unwrap();
+
+        for i in 1..=8 {
+            let before = fs::read_to_string(&cfg).unwrap();
+            write_shared_config(&cfg, Some(&before), &format!("v = {i}\n")).unwrap();
+        }
+
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "v = 8\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.toml.rossy.bak")).unwrap(),
+            "v = 7\n"
+        );
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep me");
+
+        let versioned: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.toml.rossy.bak.")
+            })
+            .collect();
+        assert_eq!(versioned.len(), MAX_CONFIG_BACKUPS);
     }
 }

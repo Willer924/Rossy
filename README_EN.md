@@ -11,7 +11,7 @@
   <p>
     <a href="https://getrossy.me/?lang=en"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
-    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.5"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.5-3b6fd4.svg" alt="Release v0.1.0-beta.5" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.6"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.6-3b6fd4.svg" alt="Release v0.1.0-beta.6" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
     <img src="https://img.shields.io/badge/MCP-v0.7%20(27%20Tools)-c4452b.svg" alt="MCP v0.7 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
@@ -75,12 +75,12 @@ Rossy **never replaces your favorite personal AI agent** and never locks your te
 
 ---
 
-## What's New in `v0.1.0-beta.5`
+## What's New in `v0.1.0-beta.6`
 
-- **Project Overview &amp; Deliverable Impact Ledger**: Adds Project Overview alongside DAG Canvas and Grouped List views, document rule tagging, explicit delivery references, pre-release impact preview, automatic unknown-scope ledger continuation on direct revisions, and unified action-queue coalescing by release/request.
-- **Primary Owner, Co-Delivery &amp; Explicit Request Intents**: Introduces `primaryOwnerMemberId` and mutually exclusive `ask / handoff / accept / deliver` intents. Ordinary questions no longer pollute owners; handoffs require explicit human consent (never auto-closed by ordinary agent replies and never auto-granting agent read access), with IM handoff cards and sender cancellation.
-- **Unified Steward vs. ImpactReview Boundary**: Hard-mutes `keep` branches at 0 tokens, scopes `unknown_scope_assist` strictly to the publisher, wakes `session_steering` only for active downstream `AgentSession` branches, and keeps Steward proposals bidirectionally converged with `ImpactReview` resolutions.
-- **Plugin `v0.7.0` Atomic Upgrade &amp; Atelier UI Polish**: Upgrades MCP / Hook / Skill bundles to `v0.7.0` with comment-aware atomic Codex TOML merging, lossless `--upgrade` support, and Atelier Instrument 4px/8px design-token alignment.
+- **Atomic AST Config Upgrades &amp; 5-Snapshot Backup Rotation**: Both the standalone CLI installer (`smol-toml` bundle) and Tauri Rust installer (`toml_edit` + `tempfile`) perform lossless AST merges with concurrency checks, fsynced atomic replacement, and automatic rotation keeping the 5 most recent `.rossy.bak.*` backups; also switches worktree scanning to `git status --porcelain=v1 -z` for safe rename/Unicode path handling.
+- **Co-Owner Batch Handoffs &amp; Independent Multi-Request Retests**: Adds `handoffBatchId` fingerprint advancement so co-owners invited together can each accept independently without false `409` conflicts, transactional retest version reservation with recursive legacy scope recovery, and auto-focus navigation between checklist revisions.
+- **In-Place Steward Refresh &amp; Stable Queue Focus**: Scope confirmations refresh live `session_steering` cards in place without duplicate cards; Inbox tracks focus by `groupId + itemKey` across live reorders; multi-project URLs persist across reloads; Chinese natural-language graph parsing fixes false sequential edges on “后端/后台”.
+- **Builds on `v0.1.0-beta.5`**: Project Overview &amp; Delivery Impact Ledger, Primary Owner / 4-way Request Intent separation, unified Steward–ImpactReview boundary, and Plugin `v0.7.0`.
 
 ---
 

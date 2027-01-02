@@ -11,7 +11,7 @@
   <p>
     <a href="https://getrossy.me"><img src="https://img.shields.io/badge/Live%20Cloud-https%3A%2F%2Fgetrossy.me-247a52.svg" alt="Live Cloud" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1a1816.svg" alt="MIT License" /></a>
-    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.5"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.5-3b6fd4.svg" alt="Release v0.1.0-beta.5" /></a>
+    <a href="https://github.com/Willer924/Rossy/releases/tag/v0.1.0-beta.6"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.6-3b6fd4.svg" alt="Release v0.1.0-beta.6" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.0-247a52.svg" alt="Node 24+" />
     <img src="https://img.shields.io/badge/MCP-v0.7%20(27%20Tools)-c4452b.svg" alt="MCP v0.7 (27 Tools)" />
     <img src="https://img.shields.io/badge/IM%20Bridge-Feishu%20%7C%20DingTalk%20%7C%20WeCom-247a52.svg" alt="Bidirectional IM Bridge" />
@@ -76,12 +76,12 @@ Rossy **不替代你顺手的个人 Agent**，也不把团队绑死在单一模�
 
 ---
 
-## 最新版本动态（`v0.1.0-beta.5`）
+## 最新版本动态（`v0.1.0-beta.6`）
 
-- **项目总览与按成果版本复核（Project Overview + Delivery Ledger）**：新增项目总览、DAG 画布与分组列表三视图，支持文档规则标记、引用版本登记、发布前影响预览、直接升版自动延续未知范围复核台账以及个人待处理队列合并（按成果版本 / 请求聚合与“上次访问以来变化”提示）。
-- **主责人、共同交付与请求意图分离（P0 治理闭环）**：引入 `primaryOwnerMemberId` 与 `ask / handoff / accept / deliver` 四态互斥意图；普通答疑不再污染负责人名单，跨人接手强制经由本人显式确认（`replace_primary` 默认移出原主责，支持 `retainPreviousOwner`），并打通 IM 接手卡片、发起方撤回与 Agent 普通回复防误关保护。
-- **Steward 与 ImpactReview 统一边界**：`keep` 分支 0-Token 硬静音，`unknown` 分支仅向发布人展示范围预判辅助（严格隔离下游与旁观者），`review` 分支仅在下游存在活跃 `AgentSession` 时提供运行中会话纠偏并与复核闭环双向同步。
-- **插件 v0.7.0 原子安全升级 & Atelier UI 焕新**：MCP / Hook / Skill 全面升至 `v0.7.0`（支持 `--upgrade` 复用本机配置、Codex TOML 注释感知解析与原子校验替换），同步完成 Atelier Instrument 视觉与 4px/8px 设计令牌对齐。
+- **配置升级原子安全加固 + 自动备份轮转**：CLI 插件安装器（独立打包 `smol-toml`）与桌面端原生 Rust（`toml_edit` + `tempfile`）全面升级为真 AST 解析与并发安全原子落盘，自动保留最近 5 份 `.rossy.bak.*` 历史备份，杜绝覆盖其他 MCP/Hook 配置或堆积冗余备份；同步修复 `git status -z` 含空格/中文/重命名路径扫描。
+- **多共同交付批次接手 & 多请求独立复验**：引入 `handoffBatchId` 解决多位共同交付人并发接手撞 `409` 的问题；验收复验改为 SQLite 写事务原子分配版本号，递归兼容历史复验作用域，并在点击新版/草稿时自动聚焦定位。
+- **Steward 范围确认原地刷新 & 待办焦点稳态**：发布人确认未知范围后原地刷新已有会话纠偏卡（不重复发卡）；收件箱按 `groupId + itemKey` 锁定焦点防实时重排打断输入；多项目 URL 持久同步并修正中文自然语言建图“后端/后台”误判。
+- **完整延续 `v0.1.0-beta.5` 核心架构**：项目总览与规则级影响复核台账、主责/共同交付/四态互斥请求意图分离、Steward-ImpactReview 统一边界及插件 `v0.7.0`。
 
 ---
 

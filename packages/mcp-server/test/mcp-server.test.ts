@@ -834,6 +834,37 @@ test("R1: install-rossy-plugin.mjs preserves commented/quoted Codex TOML section
       await assert.rejects(execFileAsync(process.execPath, [installerPath, "--upgrade"], { env }));
       assert.equal(readFileSync(path, "utf8"), invalid);
     }
+
+    // 4. Backup rotation keeps at most 5 versioned .rossy.bak.* snapshots + latest .rossy.bak
+    const homeRot = join(root, "rotate");
+    mkdirSync(join(homeRot, ".codex"), { recursive: true });
+    const cfgRot = join(homeRot, ".codex", "config.toml");
+    const keepUnrelated = join(homeRot, ".codex", "keep.txt");
+    writeFileSync(keepUnrelated, "do not touch", "utf8");
+    writeFileSync(
+      cfgRot,
+      [
+        "[mcp_servers.rossy]",
+        'command = "node"',
+        'args = ["/old/rossy-mcp.mjs"]',
+        "[mcp_servers.rossy.env]",
+        'ROSSY_SERVER_URL = "http://127.0.0.1:1"',
+        'ROSSY_AGENT_ID = "ag_rot"',
+        'ROSSY_AGENT_TOKEN = "rossy_tok_rot"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const rotEnv = { PATH: process.env.PATH, HOME: homeRot, USERPROFILE: homeRot };
+    for (let i = 0; i < 7; i += 1) {
+      await execFileAsync(process.execPath, [installerPath, "--client", "codex", "--upgrade"], { env: rotEnv });
+    }
+    const rotBackups = readdirSync(join(homeRot, ".codex")).filter((f) =>
+      f.startsWith("config.toml.rossy.bak."),
+    );
+    assert.equal(rotBackups.length, 5, `Expected rotated backups to cap at 5, got ${rotBackups.length}`);
+    assert.ok(readdirSync(join(homeRot, ".codex")).includes("config.toml.rossy.bak"));
+    assert.equal(readFileSync(keepUnrelated, "utf8"), "do not touch");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

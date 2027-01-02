@@ -18,6 +18,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -27,11 +28,12 @@ import { randomUUID } from "node:crypto";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_VERSION = "0.7.0";
+const MAX_CONFIG_BACKUPS = 5;
 
 function parseArgs(argv) {
   const out = { client: "", serverUrl: "", agentId: "", agentToken: "", agentName: "", upgrade: false };
@@ -56,10 +58,38 @@ function quoteArg(raw) {
   return raw;
 }
 
+function pruneVersionedBackups(filePath, keepPath, keep = MAX_CONFIG_BACKUPS) {
+  try {
+    const dir = dirname(filePath);
+    const prefix = `${basename(filePath)}.rossy.bak.`;
+    const keepName = keepPath ? basename(keepPath) : "";
+    const entries = readdirSync(dir)
+      .filter((name) => name.startsWith(prefix) && name !== keepName)
+      .map((name) => {
+        const full = join(dir, name);
+        const info = lstatSync(full, { throwIfNoEntry: false });
+        return info?.isFile() ? { name, full, mtimeMs: info.mtimeMs } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+    const maxOthers = Math.max(0, keep - (keepName ? 1 : 0));
+    for (const stale of entries.slice(maxOthers)) {
+      try {
+        unlinkSync(stale.full);
+      } catch {
+        // best-effort cleanup after successful replacement
+      }
+    }
+  } catch {
+    // best-effort cleanup after successful replacement
+  }
+}
+
 function replaceConfig(filePath, original, next) {
+  let versioned = "";
   if (original !== null) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const versioned = `${filePath}.rossy.bak.${stamp}`;
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 6)}`;
+    versioned = `${filePath}.rossy.bak.${stamp}`;
     try {
       writeFileSync(versioned, original, { flag: "wx", mode: 0o600 });
       writeFileAtomically(`${filePath}.rossy.bak`, original);
@@ -69,6 +99,9 @@ function replaceConfig(filePath, original, next) {
     }
   }
   writeFileAtomically(filePath, next, original);
+  if (versioned) {
+    pruneVersionedBackups(filePath, versioned, MAX_CONFIG_BACKUPS);
+  }
 }
 
 function parseCodexConfig(text) {
