@@ -11,14 +11,21 @@
  */
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,47 +56,52 @@ function quoteArg(raw) {
   return raw;
 }
 
-function escapeToml(raw) {
-  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-function backupFile(filePath, options = {}) {
-  if (!existsSync(filePath)) return null;
-  const strict = Boolean(options.strict);
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const versioned = `${filePath}.rossy.bak.${stamp}`;
-  const latest = `${filePath}.rossy.bak`;
-  try {
-    copyFileSync(filePath, versioned);
-    copyFileSync(filePath, latest);
-    return versioned;
-  } catch (err) {
-    if (strict) {
+function replaceConfig(filePath, original, next) {
+  if (original !== null) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const versioned = `${filePath}.rossy.bak.${stamp}`;
+    try {
+      writeFileSync(versioned, original, { flag: "wx", mode: 0o600 });
+      writeFileAtomically(`${filePath}.rossy.bak`, original);
+    } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`无法备份现有配置文件（${filePath}），已中止写入：${msg}`);
     }
-    return null;
+  }
+  writeFileAtomically(filePath, next, original);
+}
+
+function parseCodexConfig(text) {
+  try {
+    return parseToml(text, { integersAsBigInt: true });
+  } catch {
+    // Parser messages may include the entire line, e.g. a credential.
+    throw new Error("Codex config.toml 无法安全解析，请检查语法和重复键。已保留原文件。");
+  }
+}
+
+function readConfigText(path) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isFile()) throw new Error("配置不是普通文件，已保留原路径。");
+  const bytes = readFileSync(path);
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error("配置不是有效的 UTF-8，已保留原文件。");
   }
 }
 
 function readCodexTomlCreds(tomlPath) {
-  if (!existsSync(tomlPath)) return null;
-  try {
-    const txt = readFileSync(tomlPath, "utf8");
-    const urlM = /ROSSY_SERVER_URL\s*=\s*"([^"]+)"/.exec(txt);
-    const idM = /ROSSY_AGENT_ID\s*=\s*"([^"]+)"/.exec(txt);
-    const tokM = /ROSSY_AGENT_TOKEN\s*=\s*"([^"]+)"/.exec(txt);
-    if (urlM?.[1] || tokM?.[1]) {
-      return {
-        serverUrl: urlM?.[1] ?? "",
-        agentId: idM?.[1] ?? "",
-        agentToken: tokM?.[1] ?? "",
-      };
-    }
-  } catch {
-    // ignore unreadable toml
-  }
-  return null;
+  const text = readConfigText(tomlPath);
+  if (text === null) return null;
+  const env = parseCodexConfig(text).mcp_servers?.rossy?.env;
+  if (!env || (!env.ROSSY_SERVER_URL && !env.ROSSY_AGENT_TOKEN)) return null;
+  return {
+    serverUrl: String(env.ROSSY_SERVER_URL ?? ""),
+    agentId: String(env.ROSSY_AGENT_ID ?? ""),
+    agentToken: String(env.ROSSY_AGENT_TOKEN ?? ""),
+  };
 }
 
 function readJsonMcpCreds(jsonPath) {
@@ -202,19 +214,29 @@ async function ensureAsset(home, serverUrl, fileName, localCandidates, remotePat
   return target;
 }
 
+function readJsonSection(path, key) {
+  const original = readConfigText(path);
+  let doc;
+  try {
+    doc = original === null ? {} : JSON.parse(original, (_key, value) => {
+      if (typeof value === "number" && (!Number.isFinite(value) ||
+          (Number.isInteger(value) && !Number.isSafeInteger(value)))) throw new Error();
+      return value;
+    });
+  } catch {
+    throw new Error(`无法无损解析 ${path}，已保留原文件。`);
+  }
+  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!object(doc) || (key in doc && !object(doc[key]))) {
+    throw new Error(`${path} 中的 ${key} 配置格式异常，已保留原文件。`);
+  }
+  return { original, doc, section: doc[key] ??= {} };
+}
+
 function writeJsonMcpEntry(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, agentToken) {
   mkdirSync(dirname(cfgPath), { recursive: true });
-  backupFile(cfgPath);
-  let doc = {};
-  if (existsSync(cfgPath)) {
-    try {
-      doc = JSON.parse(readFileSync(cfgPath, "utf8")) || {};
-    } catch {
-      doc = {};
-    }
-  }
-  if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
-  doc.mcpServers.rossy = {
+  const { original, doc, section } = readJsonSection(cfgPath, "mcpServers");
+  section.rossy = {
     command: nodeBin,
     args: [mcpRunner],
     env: {
@@ -223,221 +245,56 @@ function writeJsonMcpEntry(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, agen
       ROSSY_AGENT_TOKEN: agentToken,
     },
   };
-  writeFileSync(cfgPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+  replaceConfig(cfgPath, original, `${JSON.stringify(doc, null, 2)}\n`);
 }
 
-function parseTomlTableHeader(trimmed) {
-  if (!trimmed.startsWith("[")) return null;
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let endIdx = trimmed.length;
-  for (let idx = 0; idx < trimmed.length; idx += 1) {
-    const ch = trimmed[idx];
-    if (escaped) {
-      escaped = false;
+// Retain the original text of other tables. Use the TOML parser for both the
+// path and the preceding fragment: a line inside an array or multiline string
+// can itself look exactly like a valid header.
+function withoutRossyTables(text) {
+  const lines = text.split(/\r?\n/);
+  const kept = [];
+  let start = 0;
+  let omit = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trimStart().startsWith("[")) continue;
+    let header;
+    try {
+      header = parseToml(lines[i]);
+      parseToml(lines.slice(start, i).join("\n"));
+    } catch {
       continue;
     }
-    if (inDouble) {
-      if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === "#") {
-      endIdx = idx;
-      break;
-    }
+    if (!omit) kept.push(...lines.slice(start, i));
+    start = i;
+    omit = header.mcp_servers?.rossy !== undefined;
+    if (omit && kept.at(-1)?.trim() === "# --- Added by Rossy Desktop ---") kept.pop();
   }
-  if (inSingle || inDouble || escaped) return { invalid: true };
-  const header = trimmed.slice(0, endIdx).trim();
-  if (header.startsWith("[[") && header.endsWith("]]") && header.length >= 4) {
-    const name = header.slice(2, -2).trim();
-    return name ? { name, isArray: true } : { invalid: true };
-  }
-  if (header.startsWith("[") && header.endsWith("]") && header.length >= 2) {
-    const name = header.slice(1, -1).trim();
-    return name ? { name, isArray: false } : { invalid: true };
-  }
-  return { invalid: true };
+  if (!omit) kept.push(...lines.slice(start));
+  return kept.join("\n").trimEnd();
 }
 
-function isRossyCodexHeader(headerName) {
-  return headerName === "mcp_servers.rossy" || headerName === "mcp_servers.rossy.env";
-}
-
-function validateCodexTomlStructure(tomlText) {
-  const lines = tomlText.replace(/\r\n/g, "\n").split("\n");
-  let multilineDelim = null;
-  let currentHeader = "";
-  const seenTables = new Set();
-  let rossyHeaderCount = 0;
-  let rossyEnvHeaderCount = 0;
-  const nonRossyLines = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i] ?? "";
-    const trimmed = rawLine.trim();
-
-    if (multilineDelim) {
-      if (!isRossyCodexHeader(currentHeader) && trimmed) {
-        nonRossyLines.push(`${currentHeader}\0${trimmed}`);
-      }
-      let idx = 0;
-      while (idx < rawLine.length) {
-        if (multilineDelim === '"""' && rawLine[idx] === "\\") {
-          idx += 2;
-          continue;
-        }
-        if (rawLine.startsWith(multilineDelim, idx)) {
-          multilineDelim = null;
-          idx += 3;
-          break;
-        }
-        idx += 1;
-      }
-      continue;
-    }
-
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    if (trimmed.startsWith("[")) {
-      const parsed = parseTomlTableHeader(trimmed);
-      if (!parsed || parsed.invalid) {
-        return { ok: false, error: `第 ${i + 1} 行 TOML 表头语法无效：${trimmed}` };
-      }
-      currentHeader = parsed.name;
-      if (parsed.name === "mcp_servers.rossy") rossyHeaderCount += 1;
-      if (parsed.name === "mcp_servers.rossy.env") rossyEnvHeaderCount += 1;
-      if (!parsed.isArray) {
-        if (seenTables.has(parsed.name)) {
-          return { ok: false, error: `第 ${i + 1} 行出现重复的 TOML 表 [${parsed.name}]` };
-        }
-        seenTables.add(parsed.name);
-      }
-      if (!isRossyCodexHeader(parsed.name)) {
-        nonRossyLines.push(`${parsed.name}\0${trimmed}`);
-      }
-      continue;
-    }
-
-    // Validate balanced strings & detect multiline string openings on key/value or continuation lines.
-    let inSingle = false;
-    let inDouble = false;
-    let escaped = false;
-    for (let idx = 0; idx < trimmed.length; idx += 1) {
-      const ch = trimmed[idx];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (!inSingle && !inDouble) {
-        if (trimmed.startsWith('"""', idx)) {
-          multilineDelim = '"""';
-          idx += 2;
-          // Check if closed on the same line
-          const closePos = trimmed.indexOf('"""', idx + 1);
-          if (closePos >= 0) {
-            multilineDelim = null;
-            idx = closePos + 2;
-          } else {
-            break;
-          }
-          continue;
-        }
-        if (trimmed.startsWith("'''", idx)) {
-          multilineDelim = "'''";
-          idx += 2;
-          const closePos = trimmed.indexOf("'''", idx + 1);
-          if (closePos >= 0) {
-            multilineDelim = null;
-            idx = closePos + 2;
-          } else {
-            break;
-          }
-          continue;
-        }
-        if (ch === "#") break;
-        if (ch === '"') inDouble = true;
-        else if (ch === "'") inSingle = true;
-      } else if (inDouble) {
-        if (ch === "\\") escaped = true;
-        else if (ch === '"') inDouble = false;
-      } else if (inSingle) {
-        if (ch === "'") inSingle = false;
-      }
-    }
-    if (inSingle || inDouble || escaped) {
-      return { ok: false, error: `第 ${i + 1} 行 TOML 字符串未闭合：${trimmed}` };
-    }
-    if (!isRossyCodexHeader(currentHeader)) {
-      nonRossyLines.push(`${currentHeader}\0${trimmed}`);
-    }
-  }
-
-  if (multilineDelim) {
-    return { ok: false, error: `TOML 多行字符串未闭合（${multilineDelim}）` };
-  }
-
-  return {
-    ok: true,
-    rossyHeaderCount,
-    rossyEnvHeaderCount,
-    nonRossyLines,
-  };
-}
-
-function stripTomlSection(tomlText, sectionHeader) {
-  const lines = tomlText.replace(/\r\n/g, "\n").split("\n");
-  const out = [];
-  let skipping = false;
-  let multilineDelim = null;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (multilineDelim) {
-      if (!skipping) out.push(line);
-      if (trimmed.includes(multilineDelim)) multilineDelim = null;
-      continue;
-    }
-    const parsed = parseTomlTableHeader(trimmed);
-    if (parsed && !parsed.invalid) {
-      if (parsed.name === sectionHeader) {
-        skipping = true;
-        continue;
-      }
-      if (skipping) skipping = false;
-    }
-    if (!skipping) {
-      out.push(line);
-      // Track multiline strings outside stripped sections so embedded [brackets] are ignored.
-      if (!trimmed.startsWith("#")) {
-        const dq = (trimmed.match(/"""/g) ?? []).length;
-        const sq = (trimmed.match(/'''/g) ?? []).length;
-        if (dq % 2 === 1) multilineDelim = '"""';
-        else if (sq % 2 === 1) multilineDelim = "'''";
-      }
-    }
-  }
-  return out.join("\n");
-}
-
-function writeFileAtomically(filePath, content) {
-  const tmpPath = `${filePath}.rossy.tmp.${process.pid}.${Date.now()}`;
+function writeFileAtomically(filePath, content, original) {
+  const tmpPath = `${filePath}.rossy.tmp.${randomUUID()}`;
+  const fd = openSync(tmpPath, "wx", 0o600);
   try {
-    writeFileSync(tmpPath, content, "utf8");
+    try {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     const verified = readFileSync(tmpPath, "utf8");
     if (verified !== content) {
       throw new Error("临时文件校验不一致");
     }
+    if (original !== undefined && readConfigText(filePath) !== original) {
+      throw new Error("配置已被其他程序修改，请重试。");
+    }
     renameSync(tmpPath, filePath);
   } catch (err) {
     try {
-      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      unlinkSync(tmpPath);
     } catch {
       // ignore cleanup error
     }
@@ -447,126 +304,62 @@ function writeFileAtomically(filePath, content) {
 
 function mergeCodexConfigToml(cfgPath, nodeBin, mcpRunner, serverUrl, agentId, agentToken) {
   mkdirSync(dirname(cfgPath), { recursive: true });
-  const existing = existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : "";
-  const beforeCheck = existing.trim() ? validateCodexTomlStructure(existing) : {
-    ok: true,
-    rossyHeaderCount: 0,
-    rossyEnvHeaderCount: 0,
-    nonRossyLines: [],
-  };
-  if (!beforeCheck.ok) {
-    throw new Error(
-      `原有 Codex 配置文件（${cfgPath}）无法安全解析（${beforeCheck.error}），已中止升级以避免破坏现有配置。`,
-    );
-  }
-
-  const markerStart = "# --- Added by Rossy Desktop ---";
-  const markerEnd = "# --- End Rossy Desktop ---";
-  const block = `\n${markerStart}\n[mcp_servers.rossy]\ncommand = "${escapeToml(nodeBin)}"\nargs = ["${escapeToml(mcpRunner)}"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = "${escapeToml(serverUrl)}"\nROSSY_AGENT_ID = "${escapeToml(agentId)}"\nROSSY_AGENT_TOKEN = "${escapeToml(agentToken)}"\n${markerEnd}\n`;
-
-  const normalized = existing.replace(/\r\n/g, "\n");
-  let base = normalized;
-  const s = normalized.indexOf(markerStart);
-  const e = normalized.indexOf(markerEnd);
-  let next;
-  if (s >= 0 && e > s) {
-    const before = normalized.slice(0, s);
-    const after = normalized.slice(e + markerEnd.length);
-    const cleanedBefore = stripTomlSection(
-      stripTomlSection(before, "mcp_servers.rossy.env"),
-      "mcp_servers.rossy",
-    ).trimEnd();
-    const cleanedAfter = stripTomlSection(
-      stripTomlSection(after, "mcp_servers.rossy.env"),
-      "mcp_servers.rossy",
-    ).replace(/^\n+/, "");
-    next = cleanedBefore ? `${cleanedBefore}${block}` : block.trimStart();
-    if (cleanedAfter) {
-      if (!next.endsWith("\n")) next += "\n";
-      next += `\n${cleanedAfter}`;
+  const original = readConfigText(cfgPath);
+  const existing = original ?? "";
+  const expected = parseCodexConfig(existing);
+  function table(parent, key) {
+    const value = parent[key] ??= Object.create(null);
+    if (Object.getPrototypeOf(value) !== null) {
+      throw new Error("Codex 中的 Rossy 配置类型异常，已保留原文件。");
     }
-  } else {
-    const hasManualRossy = base.split("\n").some((line) => {
-      const parsed = parseTomlTableHeader(line.trim());
-      return Boolean(parsed && !parsed.invalid && isRossyCodexHeader(parsed.name));
-    });
-    if (hasManualRossy) {
-      base = stripTomlSection(
-        stripTomlSection(base, "mcp_servers.rossy.env"),
-        "mcp_servers.rossy",
-      );
-    }
-    const trimmedBase = base.trimEnd();
-    next = trimmedBase ? `${trimmedBase}${block}` : block.trimStart();
+    return value;
   }
+  const rossy = table(table(expected, "mcp_servers"), "rossy");
+  const env = table(rossy, "env");
+  rossy.command = nodeBin;
+  rossy.args = [mcpRunner];
+  Object.assign(env, { ROSSY_SERVER_URL: serverUrl, ROSSY_AGENT_ID: agentId, ROSSY_AGENT_TOKEN: agentToken });
 
-  const afterCheck = validateCodexTomlStructure(next);
-  if (!afterCheck.ok) {
-    throw new Error(`生成的 Codex 配置未通过语法校验（${afterCheck.error}），已中止写入。`);
+  const block = stringifyToml({ mcp_servers: { rossy } }, { numbersAsFloat: true });
+  const base = withoutRossyTables(existing);
+  const next = [base, "# --- Added by Rossy Desktop ---", block.trimEnd(), "# --- End Rossy Desktop ---", ""]
+    .slice(base ? 0 : 1).join("\n").replace(/\n/g, existing.includes("\r\n") ? "\r\n" : "\n");
+  if (!isDeepStrictEqual(parseCodexConfig(next), expected)) {
+    throw new Error("升级会意外改变 Codex 配置，已保留原文件。");
   }
-  if (afterCheck.rossyHeaderCount !== 1 || afterCheck.rossyEnvHeaderCount !== 1) {
-    throw new Error("生成的 Codex 配置中 Rossy 段落数量异常，已中止写入以防重复表。");
-  }
-  if (
-    beforeCheck.nonRossyLines.length !== afterCheck.nonRossyLines.length ||
-    beforeCheck.nonRossyLines.some((line, idx) => afterCheck.nonRossyLines[idx] !== line)
-  ) {
-    throw new Error("升级校验检测到非 Rossy 配置存在意外改动，已中止写入并保留原文件。");
-  }
-
-  backupFile(cfgPath, { strict: true });
-  writeFileAtomically(cfgPath, next);
+  replaceConfig(cfgPath, original, next);
 }
 
-function mergeClaudeStyleSettings(settingsPath, sessionCmd, promptCmd) {
-  mkdirSync(dirname(settingsPath), { recursive: true });
-  backupFile(settingsPath);
-  let doc = {};
-  if (existsSync(settingsPath)) {
-    try {
-      doc = JSON.parse(readFileSync(settingsPath, "utf8")) || {};
-    } catch {
-      doc = {};
-    }
-  }
-  if (!doc.hooks || typeof doc.hooks !== "object") doc.hooks = {};
+// Existing matcher groups may contain commands from several tools.
+function isRossyHook(entry) {
+  return typeof entry?.command === "string" &&
+    /(?:^|[\\/\s"'])rossy-hook\.mjs(?:["'\s]|$)/.test(entry.command);
+}
+
+function mergeHooks(path, sessionCmd, promptCmd, codex = false) {
+  mkdirSync(dirname(path), { recursive: true });
+  const { original, doc, section } = readJsonSection(path, "hooks");
   for (const [ev, cmd] of [
     ["SessionStart", sessionCmd],
     ["UserPromptSubmit", promptCmd],
   ]) {
-    const list = Array.isArray(doc.hooks[ev]) ? doc.hooks[ev] : [];
-    const filtered = list.filter((e) => !JSON.stringify(e).includes("rossy-hook"));
-    filtered.push({
+    const list = ev in section ? section[ev] : [];
+    if (!Array.isArray(list)) throw new Error(`${path} 中的 ${ev} 不是列表，已保留原文件。`);
+    const kept = list.filter(entry => {
+      if (Array.isArray(entry?.hooks)) {
+        const count = entry.hooks.length;
+        entry.hooks = entry.hooks.filter(step => !isRossyHook(step));
+        return count === 0 || entry.hooks.length > 0;
+      }
+      return !isRossyHook(entry);
+    });
+    kept.push(codex ? { command: cmd } : {
       matcher: "",
       hooks: [{ type: "command", command: cmd, timeout: 5 }],
     });
-    doc.hooks[ev] = filtered;
+    section[ev] = kept;
   }
-  writeFileSync(settingsPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
-}
-
-function mergeCodexHooks(hooksPath, sessionCmd, promptCmd) {
-  mkdirSync(dirname(hooksPath), { recursive: true });
-  backupFile(hooksPath);
-  let doc = {};
-  if (existsSync(hooksPath)) {
-    try {
-      doc = JSON.parse(readFileSync(hooksPath, "utf8")) || {};
-    } catch {
-      doc = {};
-    }
-  }
-  if (!doc.hooks || typeof doc.hooks !== "object") doc.hooks = {};
-  for (const [ev, cmd] of [
-    ["SessionStart", sessionCmd],
-    ["UserPromptSubmit", promptCmd],
-  ]) {
-    const list = Array.isArray(doc.hooks[ev]) ? doc.hooks[ev] : [];
-    const filtered = list.filter((e) => !JSON.stringify(e).includes("rossy-hook"));
-    filtered.push({ command: cmd });
-    doc.hooks[ev] = filtered;
-  }
-  writeFileSync(hooksPath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+  replaceConfig(path, original, `${JSON.stringify(doc, null, 2)}\n`);
 }
 
 function copySkill(skillSrc, dest) {
@@ -648,6 +441,10 @@ async function installForClient(client, args) {
     "/api/v1/skills/rossy-collab",
   );
 
+  const nodeBin = process.execPath;
+  if (client === "codex") {
+    mergeCodexConfigToml(join(home, ".codex", "config.toml"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
+  }
   const authCfgPath = join(home, ".rossy", "hooks", `${client}.json`);
   writeFileSync(
     authCfgPath,
@@ -660,7 +457,6 @@ async function installForClient(client, args) {
     // ignore on Windows
   }
 
-  const nodeBin = process.execPath;
   const cmdFor = (ev) =>
     `${quoteArg(nodeBin)} ${quoteArg(hookRunner)} --client ${client} --event ${ev} --config ${quoteArg(authCfgPath)}`;
 
@@ -719,14 +515,7 @@ async function installForClient(client, args) {
     writeJsonMcpEntry(join(dir, ".mcp.json"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
     copySkill(skillFile, join(dir, "skills", "rossy-collab", "SKILL.md"));
     copySkill(skillFile, join(home, ".codex", "skills", "rossy-collab", "SKILL.md"));
-    mergeCodexConfigToml(
-      join(home, ".codex", "config.toml"),
-      nodeBin,
-      mcpRunner,
-      serverUrl,
-      agentId,
-      agentToken,
-    );
+
     writeFileSync(
       join(dir, "hooks", "hooks.json"),
       `${JSON.stringify(
@@ -741,7 +530,7 @@ async function installForClient(client, args) {
       )}\n`,
       "utf8",
     );
-    mergeCodexHooks(join(home, ".codex", "hooks.json"), cmdFor("SessionStart"), cmdFor("UserPromptSubmit"));
+    mergeHooks(join(home, ".codex", "hooks.json"), cmdFor("SessionStart"), cmdFor("UserPromptSubmit"), true);
     console.log(`[rossy-plugin] 已安装 Codex Desktop/CLI 完整插件 v${PLUGIN_VERSION}（MCP + Skill + 自动注入 Hook）-> ${dir}`);
   } else if (client === "workbuddy") {
     const dir = join(home, ".workbuddy", "plugins", "rossy");
@@ -787,7 +576,7 @@ async function installForClient(client, args) {
       )}\n`,
       "utf8",
     );
-    mergeClaudeStyleSettings(
+    mergeHooks(
       join(home, ".workbuddy", "settings.json"),
       cmdFor("SessionStart"),
       cmdFor("UserPromptSubmit"),
@@ -817,7 +606,7 @@ async function installForClient(client, args) {
     writeJsonMcpEntry(join(home, ".claude.json"), nodeBin, mcpRunner, serverUrl, agentId, agentToken);
     copySkill(skillFile, join(dir, "skills", "rossy-collab", "SKILL.md"));
     copySkill(skillFile, join(home, ".claude", "skills", "rossy-collab", "SKILL.md"));
-    mergeClaudeStyleSettings(
+    mergeHooks(
       join(home, ".claude", "settings.json"),
       cmdFor("SessionStart"),
       cmdFor("UserPromptSubmit"),

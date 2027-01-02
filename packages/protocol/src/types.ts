@@ -523,6 +523,8 @@ export interface RequestPayload {
   /** Collaboration intent: 'ask' never mutates node owners; 'handoff' requires explicit recipient acceptance. */
   intent?: RequestIntent;
   handoffMode?: HandoffTransferMode;
+  /** Identifies independent co-owner invitations sent together by the same author. */
+  handoffBatchId?: string;
   retainPreviousOwner?: boolean;
   handoffDecision?: HandoffDecision;
   handoffDecidedBy?: string;

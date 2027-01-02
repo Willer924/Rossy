@@ -50,88 +50,12 @@ fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn escape_toml_string(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 8);
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn parse_toml_table_header(trimmed: &str) -> Option<&str> {
-    if !trimmed.starts_with('[') {
-        return None;
-    }
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut end_idx = trimmed.len();
-    for (idx, ch) in trimmed.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '#' => {
-                end_idx = idx;
-                break;
-            }
-            _ => {}
-        }
-    }
-    let header = trimmed[..end_idx].trim();
-    if header.starts_with("[[") && header.ends_with("]]") && header.len() >= 4 {
-        Some(header[2..header.len() - 2].trim())
-    } else if header.starts_with('[') && header.ends_with(']') && header.len() >= 2 {
-        Some(header[1..header.len() - 1].trim())
-    } else {
-        None
-    }
-}
-
-fn strip_toml_section(toml_text: &str, section_header: &str) -> String {
-    let normalized = toml_text.replace("\r\n", "\n");
-    let mut out = Vec::new();
-    let mut skipping = false;
-    for line in normalized.split('\n') {
-        let trimmed = line.trim();
-        if let Some(name) = parse_toml_table_header(trimmed) {
-            if name == section_header {
-                skipping = true;
-                continue;
-            }
-            if skipping {
-                skipping = false;
-            }
-        }
-        if !skipping {
-            out.push(line);
-        }
-    }
-    out.join("\n")
+fn has_codex_rossy_config(text: &str) -> bool {
+    text.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
+        doc.get("mcp_servers")
+            .and_then(|servers| servers.get("rossy"))
+            .is_some_and(|rossy| rossy.is_table_like())
+    })
 }
 
 fn merge_codex_config_toml_content(
@@ -141,60 +65,82 @@ fn merge_codex_config_toml_content(
     server_url: &str,
     agent_id: &str,
     agent_token: &str,
-) -> String {
-    let marker_start = "# --- Added by Rossy Desktop ---";
-    let marker_end = "# --- End Rossy Desktop ---";
-    let block = format!(
-        "\n{}\n[mcp_servers.rossy]\ncommand = \"{}\"\nargs = [\"{}\"]\n\n[mcp_servers.rossy.env]\nROSSY_SERVER_URL = \"{}\"\nROSSY_AGENT_ID = \"{}\"\nROSSY_AGENT_TOKEN = \"{}\"\n{}\n",
-        marker_start,
-        escape_toml_string(node_bin),
-        escape_toml_string(mcp_entry_str),
-        escape_toml_string(server_url),
-        escape_toml_string(agent_id),
-        escape_toml_string(agent_token),
-        marker_end
-    );
-    let normalized = existing.replace("\r\n", "\n");
-    if let (Some(s), Some(e)) = (normalized.find(marker_start), normalized.find(marker_end)) {
-        if e > s {
-            let before = normalized[..s].trim_end();
-            let after = normalized[(e + marker_end.len())..].trim_start_matches('\n');
-            let mut replaced = String::new();
-            if !before.is_empty() {
-                replaced.push_str(before);
-                replaced.push_str(&block);
-            } else {
-                replaced.push_str(block.trim_start_matches('\n'));
-            }
-            if !after.is_empty() {
-                if !replaced.ends_with('\n') {
-                    replaced.push('\n');
-                }
-                replaced.push('\n');
-                replaced.push_str(after);
-            }
-            return replaced;
-        }
+) -> Result<String, String> {
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+
+    fn table<'a>(parent: &'a mut Table, name: &str) -> Result<&'a mut Table, String> {
+        parent
+            .entry(name)
+            .or_insert_with(|| {
+                let mut child = Table::new();
+                child.set_implicit(name == "mcp_servers");
+                Item::Table(child)
+            })
+            .as_table_mut()
+            .ok_or_else(|| format!("Codex 配置中的 {name} 不是独立表，已保留原文件"))
     }
 
-    let has_manual_rossy = normalized.lines().any(|line| {
-        matches!(
-            parse_toml_table_header(line.trim()),
-            Some("mcp_servers.rossy" | "mcp_servers.rossy.env")
-        )
-    });
-    let base = if has_manual_rossy {
-        let no_env = strip_toml_section(&normalized, "mcp_servers.rossy.env");
-        strip_toml_section(&no_env, "mcp_servers.rossy")
+    // Never include the parser's line excerpt: it may contain a token.
+    let mut doc = existing
+        .parse::<DocumentMut>()
+        .map_err(|_| "Codex config.toml 无法解析，请检查语法和重复键".to_string())?;
+    let servers = table(doc.as_table_mut(), "mcp_servers")?;
+    let rossy = table(servers, "rossy")?;
+    rossy["command"] = value(node_bin);
+    let mut args = Array::new();
+    args.push(mcp_entry_str);
+    rossy["args"] = value(args);
+    let env = table(rossy, "env")?;
+    env["ROSSY_SERVER_URL"] = value(server_url);
+    env["ROSSY_AGENT_ID"] = value(agent_id);
+    env["ROSSY_AGENT_TOKEN"] = value(agent_token);
+    let next = doc.to_string();
+    next.parse::<DocumentMut>()
+        .map_err(|_| "生成的 Codex 配置无效，已保留原文件".to_string())?;
+    Ok(next)
+}
+
+// Keep config replacement on the same filesystem and retain a recoverable
+// snapshot even when updating the most recent backup fails.
+fn write_shared_config(path: &Path, existing: Option<&str>, next: &str) -> Result<(), String> {
+    use std::io::Write;
+    let dir = path.parent().ok_or("无法定位配置目录")?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(next.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    if let Some(before) = existing {
+        let check_original = || -> Result<(), String> {
+            if read_shared_config(path)?.as_deref() != Some(before) {
+                return Err("配置已被其他程序修改，请重试".into());
+            }
+            Ok(())
+        };
+        check_original()?;
+        let mut backup_name = path.file_name().ok_or("未找到配置文件名")?.to_os_string();
+        backup_name.push(".rossy.bak");
+        let mut prefix = backup_name.clone();
+        prefix.push(".");
+        let mut backup = tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempfile_in(dir)
+            .map_err(|e| e.to_string())?;
+        backup
+            .write_all(before.as_bytes())
+            .and_then(|_| backup.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        let (_, versioned) = backup.keep().map_err(|e| e.to_string())?;
+        let latest = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        fs::copy(versioned, latest.path()).map_err(|e| e.to_string())?;
+        latest
+            .persist(dir.join(backup_name))
+            .map_err(|e| format!("备份配置失败，已中止升级：{e}"))?;
+        check_original()?;
+        temp.persist(path).map_err(|e| e.to_string())?;
     } else {
-        normalized
-    };
-    let trimmed_base = base.trim_end();
-    if trimmed_base.is_empty() {
-        block.trim_start_matches('\n').to_string()
-    } else {
-        format!("{}{}", trimmed_base, block)
+        temp.persist_noclobber(path).map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 fn validate_git_repo_path(raw: &str) -> Result<PathBuf, String> {
@@ -485,7 +431,8 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
             kind: "codex".into(),
             display_name: "OpenAI Codex Desktop / CLI".into(),
             installed: home.join(".codex").exists() || resolve_binary("codex").exists(),
-            rossy_configured: file_contains(&codex_cfg, "mcp_servers.rossy")
+            rossy_configured: fs::read_to_string(&codex_cfg)
+                .is_ok_and(|text| has_codex_rossy_config(&text))
                 || home.join(".codex").join("plugins").join("rossy").exists(),
             config_path: codex_cfg.display().to_string(),
             skill_path: codex_skill.display().to_string(),
@@ -580,12 +527,31 @@ fn detect_local_agents_sync() -> Vec<DetectedLocalAgent> {
     ]
 }
 
-fn backup_if_exists(path: &Path) {
-    if path.exists() {
-        let mut bak = path.as_os_str().to_os_string();
-        bak.push(".rossy.bak");
-        let _ = fs::copy(path, PathBuf::from(bak));
+fn read_shared_config(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Ok(_) => Err(format!("{} 不是普通文件，已保留原路径", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+fn load_json_config(path: &Path) -> Result<(Option<String>, Value), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let original = read_shared_config(path)?;
+    let doc: Value = serde_json::from_str(original.as_deref().unwrap_or("{}"))
+        .map_err(|_| format!("无法解析 {}，已保留原文件", path.display()))?;
+    if !doc.is_object() {
+        return Err(format!(
+            "{} 的根节点必须为对象，已保留原文件",
+            path.display()
+        ));
+    }
+    Ok((original, doc))
 }
 
 fn resolve_mcp_cli_path(app: &AppHandle) -> PathBuf {
@@ -702,112 +668,72 @@ fn write_hook_auth_config(
     Ok(cfg_path)
 }
 
-fn merge_claude_style_hooks_settings(
-    settings_path: &Path,
+fn is_rossy_hook(entry: &Value) -> bool {
+    entry
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| {
+            cmd.split(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '"' | '\''))
+                .any(|part| part == "rossy-hook.mjs")
+        })
+}
+
+fn merge_hooks(
+    path: &Path,
     session_cmd: &str,
     prompt_cmd: &str,
+    codex: bool,
 ) -> Result<(), String> {
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    backup_if_exists(settings_path);
-
-    let mut doc: Value = if settings_path.exists() {
-        let raw = fs::read_to_string(settings_path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-    if !doc.is_object() {
-        doc = json!({});
-    }
-
-    let hooks_val = doc
+    let (original, mut doc) = load_json_config(path)?;
+    let hooks = doc
         .as_object_mut()
         .unwrap()
-        .entry("hooks".to_string())
-        .or_insert_with(|| json!({}));
-    if !hooks_val.is_object() {
-        *hooks_val = json!({});
-    }
-    let hooks_obj = hooks_val.as_object_mut().unwrap();
-
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("hooks 不是对象，已保留原文件")?;
     for (event_key, cmd) in [
         ("SessionStart", session_cmd),
         ("UserPromptSubmit", prompt_cmd),
     ] {
-        let arr_val = hooks_obj
-            .entry(event_key.to_string())
-            .or_insert_with(|| json!([]));
-        if !arr_val.is_array() {
-            *arr_val = json!([]);
-        }
-        let arr = arr_val.as_array_mut().unwrap();
-        // Idempotent: remove any previous Rossy hook entries before adding the current one.
-        arr.retain(|entry| !entry.to_string().contains("rossy-hook"));
-        arr.push(json!({
-            "matcher": "",
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": cmd,
-                    "timeout": 5
-                }
-            ]
-        }));
+        let arr = hooks
+            .entry(event_key)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("{event_key} 不是列表，已保留原文件"))?;
+        // A matcher may contain commands from several tools. Remove only our step.
+        arr.retain_mut(|entry| {
+            if let Some(steps) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+                let was_empty = steps.is_empty();
+                steps.retain(|step| !is_rossy_hook(step));
+                return was_empty || !steps.is_empty();
+            }
+            !is_rossy_hook(entry)
+        });
+        arr.push(if codex {
+            json!({ "command": cmd })
+        } else {
+            json!({ "matcher": "", "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] })
+        });
     }
-
     let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(settings_path, formatted).map_err(|e| e.to_string())?;
-    Ok(())
+    write_shared_config(path, original.as_deref(), &formatted)
+}
+
+fn merge_claude_style_hooks_settings(
+    path: &Path,
+    session_cmd: &str,
+    prompt_cmd: &str,
+) -> Result<(), String> {
+    merge_hooks(path, session_cmd, prompt_cmd, false)
 }
 
 fn merge_codex_global_hooks(
-    hooks_path: &Path,
+    path: &Path,
     session_cmd: &str,
     prompt_cmd: &str,
 ) -> Result<(), String> {
-    if let Some(parent) = hooks_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    backup_if_exists(hooks_path);
-
-    let mut doc: Value = if hooks_path.exists() {
-        let raw = fs::read_to_string(hooks_path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-    if !doc.is_object() {
-        doc = json!({});
-    }
-    let hooks_val = doc
-        .as_object_mut()
-        .unwrap()
-        .entry("hooks".to_string())
-        .or_insert_with(|| json!({}));
-    if !hooks_val.is_object() {
-        *hooks_val = json!({});
-    }
-    let hooks_obj = hooks_val.as_object_mut().unwrap();
-    for (event_key, cmd) in [
-        ("SessionStart", session_cmd),
-        ("UserPromptSubmit", prompt_cmd),
-    ] {
-        let arr_val = hooks_obj
-            .entry(event_key.to_string())
-            .or_insert_with(|| json!([]));
-        if !arr_val.is_array() {
-            *arr_val = json!([]);
-        }
-        let arr = arr_val.as_array_mut().unwrap();
-        arr.retain(|entry| !entry.to_string().contains("rossy-hook"));
-        arr.push(json!({ "command": cmd }));
-    }
-
-    let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(hooks_path, formatted).map_err(|e| e.to_string())?;
-    Ok(())
+    merge_hooks(path, session_cmd, prompt_cmd, true)
 }
 
 fn copy_rossy_skill(app: &AppHandle, dest: &Path) -> Result<(), String> {
@@ -858,30 +784,16 @@ fn merge_json_mcp_server(
     agent_id: &str,
     agent_token: &str,
 ) -> Result<(), String> {
-    if let Some(parent) = cfg_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    backup_if_exists(cfg_path);
-
-    let mut doc: Value = if cfg_path.exists() {
-        let raw = fs::read_to_string(cfg_path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-
-    if !doc.is_object() {
-        doc = json!({});
-    }
-    let obj = doc.as_object_mut().unwrap();
-    let servers = obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| json!({}));
-    if !servers.is_object() {
-        *servers = json!({});
-    }
+    let (original, mut doc) = load_json_config(cfg_path)?;
+    let servers = doc
+        .as_object_mut()
+        .unwrap()
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("mcpServers 不是对象，已保留原文件")?;
     let node_bin = resolve_binary("node").display().to_string();
-    servers.as_object_mut().unwrap().insert(
+    servers.insert(
         "rossy".to_string(),
         json!({
             "command": node_bin,
@@ -895,8 +807,7 @@ fn merge_json_mcp_server(
     );
 
     let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    fs::write(cfg_path, formatted).map_err(|e| e.to_string())?;
-    Ok(())
+    write_shared_config(cfg_path, original.as_deref(), &formatted)
 }
 
 #[tauri::command]
@@ -933,18 +844,17 @@ fn install_agent_bridge_sync(
             if let Some(parent) = cfg_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            backup_if_exists(&cfg_path);
-            let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
+            let existing = read_shared_config(&cfg_path)?;
             let mcp_entry_str = mcp_entry.display().to_string();
             let next = merge_codex_config_toml_content(
-                &existing,
+                existing.as_deref().unwrap_or(""),
                 &node_bin,
                 &mcp_entry_str,
                 &server_url,
                 &agent_id,
                 &agent_token,
-            );
-            fs::write(&cfg_path, next).map_err(|e| e.to_string())?;
+            )?;
+            write_shared_config(&cfg_path, existing.as_deref(), &next)?;
             let skill_dest = home
                 .join(".codex")
                 .join("skills")
@@ -1277,6 +1187,40 @@ async fn scan_local_worktrees(repo_path: String) -> Result<Vec<LocalWorktreeEntr
         .map_err(|e| format!("扫描仓库后台任务异常：{}", e))?
 }
 
+// Porcelain v1 with -z returns literal paths. A rename/copy has a second
+// record (the source). Only a rename also modifies the source path.
+fn changed_paths_from_status(bytes: &[u8]) -> Vec<String> {
+    let mut records = bytes.split(|&b| b == 0);
+    let mut paths = Vec::new();
+    while let Some(record) = records.next() {
+        if record.len() <= 3 || record[2] != b' ' {
+            continue;
+        }
+        paths.push(String::from_utf8_lossy(&record[3..]).into_owned());
+        let status = &record[..2];
+        if status.contains(&b'R') || status.contains(&b'C') {
+            if let Some(source) = records.next() {
+                if status.contains(&b'R') && !source.is_empty() {
+                    paths.push(String::from_utf8_lossy(source).into_owned());
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn git_changed_paths(path: &Path) -> Vec<String> {
+    new_command("git")
+        .arg("-C")
+        .arg(path)
+        .args(["status", "--porcelain=v1", "-z"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| changed_paths_from_status(&out.stdout))
+        .unwrap_or_default()
+}
+
 fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry>, String> {
     let path = validate_git_repo_path(&repo_path)?;
     let repo_str = path.to_string_lossy().to_string();
@@ -1314,24 +1258,7 @@ fn scan_local_worktrees_sync(repo_path: String) -> Result<Vec<LocalWorktreeEntry
                 .to_string();
         } else if line.trim().is_empty() {
             if let Some(wt_path) = current_path.take() {
-                let status_out = new_command("git")
-                    .args(["-C", &wt_path, "status", "--porcelain"])
-                    .output()
-                    .ok();
-                let changed_files: Vec<String> = status_out
-                    .map(|o| {
-                        String::from_utf8_lossy(&o.stdout)
-                            .lines()
-                            .filter_map(|l| {
-                                if l.len() > 3 {
-                                    Some(l[3..].trim().to_string())
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let changed_files = git_changed_paths(Path::new(&wt_path));
 
                 let commit_out = new_command("git")
                     .args(["-C", &wt_path, "log", "-1", "--oneline"])
@@ -2944,15 +2871,7 @@ async fn start_agent_execution(
         let mut changed_files: Vec<String> = Vec::new();
         let mut latest_commit = String::new();
         if mode == "engineering_worktree" {
-            if let Ok(st_out) = new_command("git")
-                .args(["-C", &work_dir.to_string_lossy(), "status", "--porcelain"])
-                .output()
-            {
-                changed_files = String::from_utf8_lossy(&st_out.stdout)
-                    .lines()
-                    .filter_map(|l| if l.len() > 3 { Some(l[3..].trim().to_string()) } else { None })
-                    .collect();
-            }
+            changed_files = git_changed_paths(&work_dir);
             if let Ok(c_out) = new_command("git")
                 .args(["-C", &work_dir.to_string_lossy(), "log", "-1", "--oneline"])
                 .output()
@@ -3241,13 +3160,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escape_toml_string_handles_windows_paths_and_quotes() {
-        let win_path = r#"C:\Program Files\nodejs\node.exe"#;
+    fn git_status_preserves_literal_names_and_both_sides_of_renames() {
+        let status = " M 邀请说明.md\0R  new title.txt\0old.txt\0C  copy.txt\0original.txt\0?? a\nb\0";
         assert_eq!(
-            escape_toml_string(win_path),
-            r#"C:\\Program Files\\nodejs\\node.exe"#
+            changed_paths_from_status(status.as_bytes()),
+            ["邀请说明.md", "new title.txt", "old.txt", "copy.txt", "a\nb"]
         );
-        assert_eq!(escape_toml_string("a\"b\nc"), "a\\\"b\\nc");
+    }
+
+    #[test]
+    fn codex_toml_roundtrips_paths_quotes_and_preserves_custom_tables() {
+        let win_path = r#"C:\Program Files\nodejs\node.exe"#;
+        let original = "[mcp_servers . \"rossy\"] # old\ncustom = true\n[mcp_servers.'rossy'.env]\nEXTRA = 'keep'\n[mcp_servers.calendar] # keep\ncommand = 'calendar'\n";
+        assert!(has_codex_rossy_config(original));
+        assert!(!has_codex_rossy_config(
+            "# [mcp_servers.rossy]\n[mcp_servers.rossy_other]"
+        ));
+        let once = merge_codex_config_toml_content(original, win_path, "a\"b\nc", "url", "id", "t")
+            .unwrap();
+        let twice =
+            merge_codex_config_toml_content(&once, win_path, "a\"b\nc", "url", "id", "t2").unwrap();
+        let parsed = twice.parse::<toml_edit::DocumentMut>().unwrap();
+        let servers = &parsed["mcp_servers"];
+        assert_eq!(servers["rossy"]["command"].as_str(), Some(win_path));
+        assert_eq!(servers["rossy"]["args"][0].as_str(), Some("a\"b\nc"));
+        assert_eq!(
+            servers["rossy"]["env"]["ROSSY_AGENT_TOKEN"].as_str(),
+            Some("t2")
+        );
+        assert_eq!(servers["rossy"]["env"]["EXTRA"].as_str(), Some("keep"));
+        assert_eq!(servers["rossy"]["custom"].as_bool(), Some(true));
+        assert_eq!(servers["calendar"]["command"].as_str(), Some("calendar"));
+        assert!(twice.contains("calendar] # keep"));
+        assert!(merge_codex_config_toml_content("a=1\na=2", "n", "r", "u", "i", "t").is_err());
+    }
+
+    #[test]
+    fn codex_atomic_write_rejects_failed_backup_and_concurrent_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let backup = path.with_extension("toml.rossy.bak");
+        write_shared_config(&path, None, "a=1").unwrap();
+        assert!(write_shared_config(&path, Some("a=0"), "a=2").is_err());
+        fs::create_dir(&backup).unwrap();
+        assert!(write_shared_config(&path, Some("a=1"), "a=2").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a=1");
+        fs::remove_dir(&backup).unwrap();
+        write_shared_config(&path, Some("a=1"), "a=2").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a=2");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "a=1");
+    }
+
+    #[test]
+    fn shared_json_preserves_invalid_files_and_other_tools_in_the_same_hook_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let merge = || {
+            merge_claude_style_hooks_settings(&path, "node rossy-hook.mjs", "node rossy-hook.mjs")
+        };
+        for raw in [
+            r#"{"invalid":"example","#,
+            "[]",
+            r#"{"hooks":{"SessionStart":1}}"#,
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert!(merge().is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+        let before = r#"{"hooks":{"SessionStart":[{"matcher":"js","hooks":[{"command":"echo keep"},{"command":"node /old/rossy-hook.mjs"}]}]}}"#;
+        let backup = dir.path().join("settings.json.rossy.bak");
+        fs::write(&path, before).unwrap();
+        fs::create_dir(&backup).unwrap();
+        assert!(merge().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        fs::remove_dir(&backup).unwrap();
+        merge().unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), before);
+        let (_, doc) = load_json_config(&path).unwrap();
+        let start = &doc["hooks"]["SessionStart"];
+        assert_eq!(start[0]["matcher"], "js");
+        assert_eq!(start[0]["hooks"], json!([{ "command": "echo keep" }]));
+        assert_eq!(start[1]["hooks"][0]["command"], "node rossy-hook.mjs");
     }
 
     #[test]
@@ -3399,7 +3392,8 @@ mod tests {
             "http://127.0.0.1:4310",
             "ag_codex_1",
             "rossy_tok_FRESH",
-        );
+        )
+        .unwrap();
 
         assert!(!updated.contains("rossy_tok_OLD"));
         assert!(!updated.contains("/old/rossy-mcp.mjs"));
@@ -3417,7 +3411,8 @@ mod tests {
             "http://127.0.0.1:4310",
             "ag_codex_1",
             "rossy_tok_V2",
-        );
+        )
+        .unwrap();
         assert!(!updated_again.contains("rossy_tok_FRESH"));
         assert!(updated_again.contains("rossy_tok_V2"));
         assert_eq!(updated_again.matches("[mcp_servers.rossy]").count(), 1);

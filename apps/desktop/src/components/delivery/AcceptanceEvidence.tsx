@@ -195,7 +195,7 @@ export function CheckEvidence({snapshot,brief,item,editable,onRefresh,onToast}:P
   </div>;
 }
 
-export function Retest({brief,onToast,onRefresh,snapshot,onCreated}:Props & {onCreated?:(id:string)=>void}) {
+export function Retest({brief,onToast,onRefresh,onCreated}:Omit<Props, "snapshot"> & {onCreated?:(id:string)=>void}) {
   const {t}=useI18n();
   const [open,setOpen]=useState(false);
   const [target,setTarget]=useState("");
@@ -206,7 +206,6 @@ export function Retest({brief,onToast,onRefresh,snapshot,onCreated}:Props & {onC
   const must=(i:AcceptanceCheckItem)=>(brief.status==="accepted"&&!brief.decisionMode)||!i.reviewedAt||
     !(i.evidence || i.verification?.target || i.reviewerNote) || (i.status!=="passed" && i.status!=="na");
   const selected=brief.checklist.filter(i=>must(i)||ids.includes(i.id)).map(i=>i.id);
-  if (snapshot.acceptanceBriefs?.some(b=>b.sourceNodeId===brief.sourceNodeId&&b.version>brief.version))return null;
   async function save(){
     setBusy(true);setError("");
     try{

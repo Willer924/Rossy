@@ -45,6 +45,7 @@ export type PostValidationDecision =
       accepted: true;
       sanitized: CandidateProposalDraft;
       visibilityScope: CoordinatorVisibilityScope;
+      refreshProposalId?: string;
     }
   | {
       accepted: false;
@@ -200,9 +201,10 @@ export function validateCoordinatorProposalDraft(
   }
 
   // Gate 4: Strictest group_only visibility inheritance across all touched & related nodes
-  const visibilityScope = mergeVisibilityScopes(ctx.touchedNodes);
+  let visibilityScope = mergeVisibilityScopes(ctx.touchedNodes);
 
   // Gate 5: Cooldown deduplication against recent pending/dismissed proposals
+  let refreshProposalId: string | undefined;
   const cutoffMs = Date.now() - cooldownHours * 60 * 60 * 1000;
   for (const prev of ctx.recentProposals) {
     if (prev.scenario !== draft.scenario) continue;
@@ -216,14 +218,32 @@ export function validateCoordinatorProposalDraft(
     ) {
       continue;
     }
-    const prevTs = Date.parse(prev.createdAt);
-    if (!Number.isFinite(prevTs) || prevTs < cutoffMs) continue;
     const sharesNode = prev.relatedNodeIds.some((nid) => relatedNodeIds.includes(nid));
     if (!sharesNode) continue;
     const sameArtifactVersion =
       draft.actionPayload.artifactId &&
       prev.actionPayload.artifactId &&
       draft.actionPayload.artifactId === prev.actionPayload.artifactId;
+    // A scope confirmation changes the set of live review rows. Reuse the
+    // pending card for that exact release. Don't resurrect a manual dismissal.
+    if (
+      sameArtifactVersion && draft.scenario === "handoff_drift" &&
+      draft.actionPayload.driftRole === "session_steering" &&
+      prev.actionPayload.driftRole === "session_steering" &&
+      prev.actionPayload.sourceNodeId === draft.actionPayload.sourceNodeId &&
+      draft.actionPayload.linkedImpactReviewIds?.some(
+        id => !prev.actionPayload.linkedImpactReviewIds?.includes(id),
+      )
+    ) {
+      if (prev.status === "pending") {
+        refreshProposalId = prev.id;
+        visibilityScope = mergeVisibilityScopes([prev, ...ctx.touchedNodes]);
+        break;
+      }
+      if (prev.resolvedActionNote === "auto_resolved_impact_review_closed") continue;
+    }
+    const prevTs = Date.parse(prev.createdAt);
+    if (!Number.isFinite(prevTs) || prevTs < cutoffMs) continue;
     const similarTitle =
       normalizeKeyText(prev.title) === normalizeKeyText(title) ||
       jaccardTokens(prev.title, title) >= 0.65;
@@ -237,7 +257,7 @@ export function validateCoordinatorProposalDraft(
   }
 
   // Gate 6: Daily attention budget
-  if (draft.severity !== "urgent" && ctx.todayCardsUsed >= ctx.maxProactiveCardsPerDay) {
+  if (!refreshProposalId && draft.severity !== "urgent" && ctx.todayCardsUsed >= ctx.maxProactiveCardsPerDay) {
     return {
       accepted: false,
       outcome: "guardrail_rejected",
@@ -272,6 +292,7 @@ export function validateCoordinatorProposalDraft(
   return {
     accepted: true,
     visibilityScope,
+    ...(refreshProposalId ? { refreshProposalId } : {}),
     sanitized: {
       scenario: draft.scenario,
       kind: draft.kind,

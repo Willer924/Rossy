@@ -674,6 +674,14 @@ export class AcceptanceBriefService {
   }
 
   createRetest(auth: AgentAuthContext, id: string, input: Record<string, unknown>): AcceptanceBrief {
+    // Test eligibility and reserve the node-wide version in one writer transaction.
+    const brief = this.store.transaction(() => this.insertRetest(auth, id, input));
+    this.realtime.broadcast({ event: "snapshot.changed", projectId: brief.projectId, onlyMemberIds: [auth.memberId],
+      data: { reason: "acceptance_brief.retest" } });
+    return brief;
+  }
+
+  private insertRetest(auth: AgentAuthContext, id: string, input: Record<string, unknown>): AcceptanceBrief {
     const prior = this.store.getAcceptanceBrief(id);
     if (!prior) throw this.host.access.httpError("验收记录不存在", 404);
     const node = this.host.access.assertCanAccessNode(auth, prior.sourceNodeId);
@@ -705,20 +713,18 @@ export class AcceptanceBriefService {
       };
     }).sort((a, b) => Number(b.previous?.status === "failed") - Number(a.previous?.status === "failed"));
     const now = new Date().toISOString();
-    const business = prior.businessRequestId && this.store.findRequestThreadItem(prior.businessRequestId)?.request;
     const nextVersion = this.store.getMaxAcceptanceBriefVersionForNode(node.id) + 1;
     const brief: AcceptanceBrief = {
       id: "acb_" + randomUUID().slice(0, 10), workspaceId: prior.workspaceId, projectId: prior.projectId,
       sourceNodeId: node.id, targetNodeIds: prior.targetNodeIds, reviewerMemberIds: prior.reviewerMemberIds,
       authorMemberId: auth.memberId, version: nextVersion, status: "draft_dev_review",
-      ...(business && business.status !== "resolved" ? { businessRequestId: business.requestId } : {}),
+      // The request is also the stable checklist scope after business sign-off.
+      ...(prior.businessRequestId ? { businessRequestId: prior.businessRequestId } : {}),
       humanSummary: "复验 " + target + " · 基于清单 v" + prior.version,
       checklist, regressionRisks: prior.regressionRisks, caveats: [], prRefs: [],
       groupVisibility: prior.groupVisibility, groupIds: prior.groupIds, createdAt: now, updatedAt: now,
     };
     this.store.upsertAcceptanceBrief(brief);
-    this.realtime.broadcast({ event: "snapshot.changed", projectId: brief.projectId, onlyMemberIds: [auth.memberId],
-      data: { reason: "acceptance_brief.retest" } });
     return brief;
   }
 
@@ -898,10 +904,13 @@ export class AcceptanceBriefService {
         body: `验收清单 v${updated.version} ${overall ? "整体通过，未核验项保持原状" : "已验收通过"}（${nextChecklist.filter((i) => i.status === "passed").length}/${nextChecklist.length} 项通过）${noteClean ? `。说明：${noteClean}` : ""}`,
       });
       // Reverse-unblock origin request and any waiting downstream flow
-      if (brief.businessRequestId && brief.businessRequestId !== sourceNode.originRequestId) {
-        this.host.graph.setRequestStatus(brief.businessRequestId, "resolved", undefined, auth.memberId, { businessAccepted: true });
-      } else {
-        this.host.graph.onOriginRequestNodeCompleted(sourceNode.id, auth.memberId, !!brief.businessRequestId);
+      const business = brief.businessRequestId && this.store.findRequestThreadItem(brief.businessRequestId)?.request;
+      if (!brief.businessRequestId || (business && business.status !== "resolved")) {
+        if (brief.businessRequestId && brief.businessRequestId !== sourceNode.originRequestId) {
+          this.host.graph.setRequestStatus(brief.businessRequestId, "resolved", undefined, auth.memberId, { businessAccepted: true });
+        } else {
+          this.host.graph.onOriginRequestNodeCompleted(sourceNode.id, auth.memberId, !!brief.businessRequestId);
+        }
       }
 
       this.realtime.broadcast({

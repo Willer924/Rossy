@@ -163,6 +163,7 @@ MCP_NEEDS_BUILD="$("$NODE_BIN" -e '
   const distFiles = [
     path.join(root, "packages", "mcp-server", "dist", "rossy-mcp.mjs"),
     path.join(root, "packages", "mcp-server", "dist", "rossy-hook.mjs"),
+    path.join(root, "packages", "mcp-server", "dist", "install-rossy-plugin.mjs"),
   ];
   if (distFiles.some((f) => !fs.existsSync(f))) { console.log("1"); process.exit(0); }
   const minDist = Math.min(...distFiles.map((f) => fs.statSync(f).mtimeMs));
@@ -178,6 +179,8 @@ MCP_NEEDS_BUILD="$("$NODE_BIN" -e '
     }
   }
   walk(path.join(root, "packages", "mcp-server", "src"));
+  walk(path.join(root, "packages", "mcp-server", "scripts"));
+  walk(path.join(root, "packages", "plugins"));
   console.log(maxSrc > minDist ? "1" : "0");
 ' "$ROOT_DIR")"
 

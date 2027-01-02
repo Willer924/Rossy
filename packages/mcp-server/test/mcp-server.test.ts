@@ -340,6 +340,50 @@ test("install-rossy-plugin.mjs writes global ~/.claude.json, merges existing ~/.
   }
 });
 
+test("Installer preserves malformed shared JSON, failed backups and adjacent hook commands", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const installer = fileURLToPath(new URL("../../plugins/install-rossy-plugin.mjs", import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), "rossy-config-"));
+  const run = (client: string, home: string) => spawnSync(process.execPath,
+    [installer, "--client", client, "--server", "http://127.0.0.1:1", "--token", "test-only"],
+    { env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+  try {
+    for (const [client, name, raw] of [
+      ["codex", ".codex/hooks.json", '{"hooks":{"SessionStart":"keep"}}'],
+      ["claude", ".claude.json", '{"secret":"redact-me",'],
+      ["workbuddy", ".workbuddy/mcp.json", '{"mcpServers":{"other":{}}}'],
+    ] as const) {
+      const home = join(root, client);
+      const path = join(home, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, raw);
+      if (client === "workbuddy") mkdirSync(path + ".rossy.bak");
+      const result = run(client, home);
+      assert.equal(result.status, 1);
+      assert.ok(!result.stderr.includes("redact-me"));
+      assert.equal(readFileSync(path, "utf8"), raw);
+    }
+    const home = join(root, "mixed");
+    const path = join(home, ".claude", "settings.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const raw = JSON.stringify({ hooks: { SessionStart: [{ matcher: "js", hooks: [
+      { command: "echo keep" }, { command: "node /old/rossy-hook.mjs" },
+    ] }] } });
+    writeFileSync(path, raw);
+    assert.equal(run("claude", home).status, 0);
+    assert.equal(readFileSync(path + ".rossy.bak", "utf8"), raw);
+    const steps = JSON.parse(readFileSync(path, "utf8")).hooks.SessionStart;
+    assert.deepEqual(steps[0], { matcher: "js", hooks: [{ command: "echo keep" }] });
+    assert.equal(steps.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("MCP initialize heartbeat calls GET /api/v1/mcp/heartbeat and never touches /agent-dispatches/pending", async () => {
   const seenRequests: Array<{
     method: string;
@@ -760,6 +804,36 @@ test("R1: install-rossy-plugin.mjs preserves commented/quoted Codex TOML section
     }
     assert.equal(failed, true, "Invalid TOML must abort upgrade");
     assert.equal(readFileSync(cfgBad, "utf8"), brokenContent, "Invalid config.toml must stay untouched");
+    const { parse } = await import("smol-toml");
+    for (const [i, header] of ['mcp_servers."rossy"', 'mcp_servers . rossy', '"mcp_servers"."rossy"'].entries()) {
+      const home = join(root, "quoted-" + i);
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      const path = join(home, ".codex", "config.toml");
+      const source = [
+        'note = """A header in a string:', "[mcp_servers.rossy]", '"""',
+        "[mcp_servers.other.env]", 'ROSSY_AGENT_ID = "unrelated"',
+        "[" + header + "] # legacy", "custom = true",
+        "[" + header + ".env]", "ROSSY_SERVER_URL = 'http://127.0.0.1:1'",
+        "ROSSY_AGENT_ID = 'local'", "ROSSY_AGENT_TOKEN = 'test-only'", "EXTRA = 'keep'",
+        '[mcp_servers."other#calendar"] # keep', 'command = "calendar"', "",
+      ].join("\n");
+      const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+      writeFileSync(path, source);
+      for (const flags of [["--client", "codex", "--upgrade"], ["--upgrade"]]) {
+        await execFileAsync(process.execPath, [installerPath, ...flags], { env });
+        const incoming = parse(readFileSync(path, "utf8"));
+        const servers = incoming.mcp_servers as Record<string, { custom?: boolean; env?: Record<string, string> }>;
+        assert.equal(servers.rossy?.env?.ROSSY_AGENT_ID, "local");
+        assert.equal(servers.rossy?.env?.EXTRA, "keep");
+        assert.equal(servers.rossy?.custom, true);
+        assert.equal(incoming.note, parse(source).note);
+        assert.deepEqual({ ...servers["other#calendar"] }, { command: "calendar" });
+      }
+      const invalid = 'model = "one"\nmodel = "duplicate"\n' + source;
+      writeFileSync(path, invalid);
+      await assert.rejects(execFileAsync(process.execPath, [installerPath, "--upgrade"], { env }));
+      assert.equal(readFileSync(path, "utf8"), invalid);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

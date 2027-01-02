@@ -1510,6 +1510,7 @@ export class CoordinatorService {
             ...(input.ticketId ? { ticketId: input.ticketId } : {}),
             needsLocalVerification: true,
             draft: val.sanitized,
+            ...(val.refreshProposalId ? { refreshProposalId: val.refreshProposalId } : {}),
             visibilityScope: val.visibilityScope,
             createdAt: nowIso,
             expiresAt,
@@ -1701,6 +1702,7 @@ export class CoordinatorService {
         ...(input.ticketId ? { ticketId: input.ticketId } : {}),
         ...(finalDraft.needsLocalVerification ? { needsLocalVerification: true } : {}),
         draft: finalDraft,
+        ...(val.refreshProposalId ? { refreshProposalId: val.refreshProposalId } : {}),
         visibilityScope: val.visibilityScope,
         createdAt: nowIso,
         expiresAt,
@@ -1736,6 +1738,7 @@ export class CoordinatorService {
   }
 
   private persistProposal(input: {
+    refreshProposalId?: string;
     workspaceId: string;
     projectId: string;
     runId: string;
@@ -1790,6 +1793,28 @@ export class CoordinatorService {
       expiresAt: input.expiresAt,
     };
 
+    if (input.refreshProposalId) {
+      // The current ledger already excludes completed or unaffected branches.
+      // Replace the active set in place, keeping the original card and its audit trail.
+      const refreshed = this.store.updateCoordinatorProposalEnrichment(input.refreshProposalId, {
+        targetMemberIds: proposal.targetMemberIds,
+        relatedNodeIds: proposal.relatedNodeIds,
+        visibilityScope: input.visibilityScope,
+        rationale: proposal.rationale,
+        actionPayload: proposal.actionPayload,
+        updatedAt: proposal.updatedAt,
+      });
+      if (!refreshed) throw new Error("待更新的复核建议已不存在");
+      const onlyMemberIds = this.resolveVisibilityBroadcastRecipients(input.projectId, input.visibilityScope);
+      this.realtime.broadcast({
+        event: "coordinator.proposal_updated",
+        workspaceId: refreshed.workspaceId,
+        projectId: refreshed.projectId,
+        ...(onlyMemberIds ? { onlyMemberIds } : {}),
+        data: { proposalId: refreshed.id, sourceTier: refreshed.sourceTier },
+      });
+      return refreshed;
+    }
     this.store.insertCoordinatorProposal(proposal);
 
     const isPublisherScopeAssist =
@@ -2362,6 +2387,7 @@ export class CoordinatorService {
       ticketId: ticket.id,
       ...(options.partialTimeout ? { needsLocalVerification: true } : {}),
       draft: val.sanitized,
+      ...(val.refreshProposalId ? { refreshProposalId: val.refreshProposalId } : {}),
       visibilityScope: val.visibilityScope,
       createdAt: nowIso,
       expiresAt,

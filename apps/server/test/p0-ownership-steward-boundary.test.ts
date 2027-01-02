@@ -916,7 +916,7 @@ test("R4 + R5 + R6 + R7 + R8 + metadata parity regression matrix", async () => {
       description: "下游邮件",
       track: "general",
       dependsOn: [specNode.id],
-      ownerMemberIds: [fx.chen.memberId],
+      ownerMemberIds: [fx.chen.memberId, fx.bob.memberId],
       primaryOwnerMemberId: fx.chen.memberId,
     });
 
@@ -1025,6 +1025,30 @@ test("R4 + R5 + R6 + R7 + R8 + metadata parity regression matrix", async () => {
       /发布人/,
     );
 
+    // R8: the publisher adds an active branch during the same release's
+    // cooldown. Update the existing card without spending a second slot.
+    fx.service.upsertAgentSession({
+      auth: { memberId: fx.chen.memberId, agentId: fx.chenAgent.id, principalKind: "agent_token" },
+      nodeId: mailNode.id, state: "active", currentStep: "Editing mail template",
+    });
+    const mail = fx.store.listImpactReviews(fx.projectId)
+      .find(r => r.nodeId === mailNode.id && r.artifactId === v2.id && r.decision === "unknown")!;
+    fx.service.delivery.resolve(fx.alice, fx.projectId, mail.id, { action: "review", note: "邮件也依赖有效期" });
+    await fx.service.coordinator.triggerManualCheck(fx.alice, fx.projectId, {
+      scenario: "handoff_drift", nodeId: specNode.id, artifactId: v2.id, bypassRateLimit: true,
+    });
+    const steering = fx.service.coordinator.listProposals(fx.projectId, fx.chen.memberId)
+      .filter(p => p.actionPayload.artifactId === v2.id && p.actionPayload.driftRole === "session_steering");
+    assert.deepEqual(steering.map(p => p.id), [steerProp.id]);
+    assert.deepEqual(new Set(steering[0]!.targetMemberIds), new Set([fx.bob.memberId, fx.chen.memberId]));
+    assert.equal(steering[0]!.actionPayload.linkedImpactReviewIds?.length, 3);
+    assert.equal(steering[0]!.actionPayload.steeringTargets?.length, 3);
+    fx.service.delivery.resolve(fx.chen, fx.projectId, mail.id, { action: "unaffected", note: "改用相对时间" });
+    const active = fx.store.getCoordinatorProposal(steerProp.id)!;
+    assert.deepEqual(active.targetMemberIds, [fx.bob.memberId]);
+    assert.deepEqual(active.actionPayload.steeringTargets?.map(t => t.targetNodeId), [apiNode.id]);
+    assert.equal(active.relatedNodeIds.includes(mailNode.id), false);
+
     // R8b: Resolving ONLY the 1st of Bob's 2 output reviews on apiNode MUST keep steerProp alive!
     const apiReviews = fx.store
       .listImpactReviews(fx.projectId)
@@ -1059,4 +1083,130 @@ test("R4 + R5 + R6 + R7 + R8 + metadata parity regression matrix", async () => {
   } finally {
     fx.close();
   }
+});
+
+test("R7: two independent co-owner invitations can be accepted in either order, but a manual edit stays guarded", t => {
+  const fx = setupFixture();
+  t.after(() => fx.close());
+  const { service, store, projectId, alice, bob, chen } = fx;
+  for (const [first, second] of [[bob, chen], [chen, bob]] as const) {
+    const node = service.createNode({
+      projectId, title: "Two owners " + first.memberId, ownerMemberIds: [alice.memberId],
+      track: "general", forceCreate: true,
+    });
+    // A pre-primary schema row still has a uniquely inferable owner.
+    const legacy = store.getNode(node.id)!;
+    delete legacy.primaryOwnerMemberId;
+    store.upsertNode(legacy);
+    const invite = (target: string, handoffBatchId = "current") => service.createRequest({
+      nodeId: node.id, authorMemberId: alice.memberId, body: "共同交付",
+      intent: "handoff", handoffMode: "add_co_owner", handoffBatchId, targetMemberIds: [target],
+    }).request!.requestId;
+    const one = invite(first.memberId);
+    const two = invite(second.memberId);
+    const otherBatch = invite(second.memberId, "unrelated");
+    const transfer = service.createRequest({
+      nodeId: node.id, authorMemberId: alice.memberId, body: "移交", intent: "handoff",
+      targetMemberIds: [second.memberId],
+    }).request!.requestId;
+    service.respondHandoffRequest({ auth: first, requestId: one, decision: "accept" });
+    assert.equal(store.findRequestThreadItem(two)?.request?.handoffDecision, "pending");
+    assert.throws(() => service.respondHandoffRequest({ auth: second, requestId: otherBatch, decision: "accept" }), /负责人/);
+    assert.throws(() => service.respondHandoffRequest({ auth: second, requestId: transfer, decision: "accept" }), /负责人/);
+    service.respondHandoffRequest({ auth: second, requestId: two, decision: "accept" });
+    const final = store.getNode(node.id)!;
+    assert.equal(final.primaryOwnerMemberId, alice.memberId);
+    assert.deepEqual(final.ownerMemberIds, [alice.memberId, first.memberId, second.memberId]);
+    assert.throws(() => service.respondHandoffRequest({ auth: second, requestId: two, decision: "accept" }));
+    const stale = invite(second.memberId);
+    service.updateNode(node.id, { ownerMemberIds: [first.memberId], primaryOwnerMemberId: first.memberId });
+    assert.throws(() => service.respondHandoffRequest({ auth: second, requestId: stale, decision: "accept" }), /负责人/);
+  }
+});
+
+test("R7: confirming the existing implicit owner does not invalidate a sibling co-owner invitation", t => {
+  const fx = setupFixture();
+  t.after(() => fx.close());
+  const { service, store, projectId, alice, bob, chen } = fx;
+  const node = service.createNode({ projectId, title: "已有交付人", ownerMemberIds: [alice.memberId], track: "general" });
+  const legacy = store.getNode(node.id)!;
+  delete legacy.primaryOwnerMemberId;
+  store.upsertNode(legacy);
+  const invite = (target: string) => service.createRequest({
+    nodeId: node.id, authorMemberId: chen.memberId, body: "共同交付",
+    intent: "handoff", handoffMode: "add_co_owner", handoffBatchId: "team", targetMemberIds: [target],
+  }).request!.requestId;
+  const one = invite(alice.memberId);
+  const two = invite(bob.memberId);
+  service.respondHandoffRequest({ auth: alice, requestId: one, decision: "accept" });
+  const result = service.respondHandoffRequest({ auth: bob, requestId: two, decision: "accept" });
+  assert.equal(result.node.primaryOwnerMemberId, alice.memberId);
+  assert.deepEqual(result.node.ownerMemberIds, [alice.memberId, bob.memberId]);
+});
+
+test("R7: a withdrawn unassigned invitation closes the pending elicitation permanently", t => {
+  const fx = setupFixture();
+  t.after(() => fx.close());
+  const { service, store, projectId, alice, bob } = fx;
+  const node = service.createNode({ projectId, title: "待确认", ownerMemberIds: [alice.memberId], track: "general" });
+  const requestId = service.createRequest({
+    nodeId: node.id, authorMemberId: alice.memberId, body: "接手", intent: "handoff",
+    targetMemberIds: [], autoScheduleTriage: false,
+  }).request!.requestId;
+  const result = service.finalizeTriage(requestId);
+  assert.ok("elicitation" in result && result.elicitation);
+  const original = result.elicitation;
+  service.respondHandoffRequest({ auth: alice, requestId, decision: "cancel" });
+  assert.equal(store.getElicitation(original.id)?.status, "resolved");
+  const assign = () => service.resolveElicitation({
+    elicitationId: original.id, resolvedByMemberId: alice.memberId, assignedMemberIds: [bob.memberId],
+  });
+  assert.throws(assign);
+  store.upsertElicitation(original); // stale state from a previous release
+  assert.equal(store.listElicitationsForProject(projectId).find(e => e.id === original.id)?.status, "resolved");
+  assert.throws(assign);
+  const request = store.findRequestThreadItem(requestId)!.request!;
+  assert.equal(request.status, "resolved");
+  assert.equal(request.handoffDecision, "cancelled");
+  assert.deepEqual(store.getNode(node.id)?.ownerMemberIds, [alice.memberId]);
+});
+
+test("R5: a closed business request keeps one retest chain, even with an old unlinked draft", t => {
+  const fx = setupFixture();
+  t.after(() => fx.close());
+  const { service, store, projectId, alice, bob } = fx;
+  const node = service.createNode({ projectId, title: "已验收", ownerMemberIds: [alice.memberId], track: "engineering" });
+  const businessRequestId = service.createRequest({
+    nodeId: node.id, authorMemberId: alice.memberId, body: "验收", intent: "accept", targetMemberIds: [bob.memberId],
+  }).request!.requestId;
+  const ac = service.acceptance;
+  const original = ac.createAcceptanceBrief(alice, node.id, {
+    businessRequestId, reviewerMemberIds: [bob.memberId], checklist: [{ title: "有效期" }], sendImmediately: true,
+  });
+  const item = original.checklist[0]!.id;
+  ac.updateCheckItem(bob, original.id, item, { status: "passed", note: "通过" });
+  ac.decideAcceptanceBrief(bob, original.id, { decision: "accept" });
+  const again = () => ac.createRetest(alice, original.id, { itemIds: [item], target: "v2" });
+  const draft = again();
+  assert.equal(draft.businessRequestId, businessRequestId);
+  assert.throws(again, /新版清单/);
+  const old = { ...draft };
+  delete old.businessRequestId;
+  store.upsertAcceptanceBrief(old);
+  assert.throws(again, /新版清单/);
+  // The upgrade must distinguish a historic retest from an unrelated,
+  // stand-alone checklist created later on this same node.
+  ac.createAcceptanceBrief(alice, node.id, {
+    reviewerMemberIds: [bob.memberId], checklist: [{ title: "独立清单" }], sendImmediately: true,
+  });
+  assert.equal(store.getAcceptanceBrief(old.id)?.businessRequestId, businessRequestId);
+  assert.ok(!store.getAcceptanceBrief(old.id)?.superseded);
+  ac.sendAcceptanceBrief(alice, draft.id);
+  ac.updateCheckItem(bob, draft.id, item, { status: "passed", note: "复验通过" });
+  ac.decideAcceptanceBrief(bob, draft.id, { decision: "accept" });
+  assert.equal(store.findRequestThreadItem(businessRequestId)?.request?.status, "resolved");
+  const next = ac.createRetest(alice, draft.id, { itemIds: [item], target: "v4" });
+  assert.equal(next.businessRequestId, businessRequestId);
+  assert.equal(next.version, 4);
+  assert.equal(store.listAcceptanceBriefsForNode(node.id).length, 4);
 });

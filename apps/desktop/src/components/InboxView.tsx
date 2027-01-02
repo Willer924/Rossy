@@ -27,7 +27,7 @@ import type {
   ThreadItem,
 } from "../types";
 import type { ActionQueue } from "../hooks/useActionQueue";
-import { relatedBranches, type FlatInboxItem, type InboxQueueTab } from "../utils/actionQueue";
+import { relatedBranches, resolveInboxFocus, type FlatInboxItem, type InboxQueueTab } from "../utils/actionQueue";
 import { ReviewItem } from "./delivery/DeliveryVersions";
 import { getShortcutHints } from "../utils/platform";
 import { formatRelativeTime } from "../utils/workflow";
@@ -74,8 +74,10 @@ export function InboxView({
   const [decliningHandoffId, setDecliningHandoffId] = useState<string | null>(null);
   const [handoffDeclineReason, setHandoffDeclineReason] = useState("");
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
-  const [focusedIndex, setFocusedIndex] = useState(() => Math.max(0, actionQueue.active.findIndex(group =>
-    group.items.some(a => a.nodeId === selectedNodeId && a.kind === "request"))));
+  const [focus, setFocus] = useState(() => resolveInboxFocus(actionQueue.active, {
+    groupId: "", itemKey: "", index: actionQueue.active.findIndex(group =>
+      group.items.some(a => a.nodeId === selectedNodeId && a.kind === "request")),
+  }));
 
   const memberName = (id: string) =>
     snapshot.members.find((m) => m.id === id)?.displayName ?? id;
@@ -99,7 +101,6 @@ export function InboxView({
     return map;
   }, [snapshot.agentDispatches, currentMemberId]);
 
-  const [detailKey, setDetailKey] = useState("");
   const { groups, active, postpone } = actionQueue;
   const queues = useMemo(() => ({
     all: active,
@@ -112,12 +113,18 @@ export function InboxView({
   const unreadGroups = queues[filterTab].filter(g => g.items.some(a => !isItemRead(a.key, a.timestamp)));
   const shown = onlyUnread ? unreadGroups : queues[filterTab];
   const visibleItems = shown.map(group => group.primary);
+  const { groupId, itemKey, index: focusedIndex } = resolveInboxFocus(shown, focus);
   const current = shown[focusedIndex];
-  const activeItem = current?.items.find(i => i.key === detailKey) ?? current?.primary;
+  const activeItem = current?.items.find(i => i.key === itemKey) ?? current?.primary;
   const branches = useMemo(() => current ? relatedBranches(snapshot, current) : [], [snapshot, current]);
   useEffect(() => {
-    if (focusedIndex >= shown.length) setFocusedIndex(Math.max(0, shown.length - 1));
-  }, [shown.length, focusedIndex]);
+    if (focus.groupId !== groupId || focus.itemKey !== itemKey || focus.index !== focusedIndex) {
+      setFocus({ groupId, itemKey, index: focusedIndex });
+    }
+  }, [focus, groupId, itemKey, focusedIndex]);
+  function focusRow(index: number) {
+    setFocus(resolveInboxFocus(shown, { groupId: "", itemKey: "", index }));
+  }
   function moveLater(minutes: number) {
     if (!current) return;
     const saved = postpone(current, minutes);
@@ -315,10 +322,10 @@ export function InboxView({
       const key = e.key.toLowerCase();
       if (key === "j") {
         e.preventDefault();
-        setFocusedIndex((i) => Math.min(visibleItems.length - 1, i + 1));
+        focusRow(focusedIndex + 1);
       } else if (key === "k") {
         e.preventDefault();
-        setFocusedIndex((i) => Math.max(0, i - 1));
+        focusRow(focusedIndex - 1);
       } else if (key === "enter") {
         const curr = activeItem;
         if (curr) {
@@ -560,7 +567,7 @@ export function InboxView({
                 aria-selected={active}
                 onClick={() => {
                   setFilterTab(tab.id);
-                  setFocusedIndex(0);
+                  setFocus({ groupId: "", itemKey: "", index: 0 });
                 }}
                 className={`rounded-btn px-2 py-1 text-caption transition-colors ${
                   active
@@ -590,7 +597,7 @@ export function InboxView({
               checked={onlyUnread}
               onChange={(e) => {
                 setOnlyUnread(e.target.checked);
-                setFocusedIndex(0);
+                setFocus({ groupId: "", itemKey: "", index: 0 });
               }}
               className="accent-ink"
             />
@@ -635,9 +642,8 @@ export function InboxView({
                       : `inbox-row-${item.key}`
                   }
                   onClick={() => {
-                    setFocusedIndex(idx);
-                    setDetailKey("");
-                    onMarkItemRead(item.key, item.timestamp);
+                    focusRow(idx);
+                    if (!onlyUnread) onMarkItemRead(item.key, item.timestamp);
                   }}
                   className={`relative block w-full border-b border-rule px-4 py-3 text-left transition-colors ${
                     active
@@ -839,7 +845,10 @@ export function InboxView({
                 <span className="rd-muted">{t("同一事项","Related")} · {current.items.length}</span>
                 {current.items.map(a => <button key={a.key} className="rd-button" type="button"
                   data-primary={a.key === activeItem.key} aria-pressed={a.key === activeItem.key}
-                  onClick={() => { setDetailKey(a.key); onMarkItemRead(a.key, a.timestamp); }}>
+                  onClick={() => {
+                    setFocus({ groupId, itemKey: a.key, index: focusedIndex });
+                    if (!onlyUnread) onMarkItemRead(a.key, a.timestamp);
+                  }}>
                   {stageKindLabel(a)} · {nodeTitle(a.nodeId)}
                 </button>)}
               </div>}

@@ -6,13 +6,13 @@ import {
   resolveInitialWorkflowViewMode,
   visitPoints,
 } from "../src/utils/overviewState.ts";
-import { actionGroups, relatedBranches } from "../src/utils/actionQueue.ts";
+import { actionGroups, relatedBranches, resolveInboxFocus } from "../src/utils/actionQueue.ts";
 import { classifyAgentConnection, firstCollaboration } from "../src/utils/firstCollaboration.ts";
 import { selectInboxSummary } from "../src/utils/inbox.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AgentDispatchItem, AgentInfo, ArtifactRef, EnrichedWorkNode, ProjectSnapshot } from "../src/types.ts";
-import { isMyConsent, overviewData } from "../src/utils/overview.ts";
+import type { AcceptanceBrief, AgentDispatchItem, AgentInfo, ArtifactRef, EnrichedWorkNode, ProjectSnapshot } from "../src/types.ts";
+import { isMyConsent, latestAcceptanceInScope, overviewData } from "../src/utils/overview.ts";
 import { overviewGeometry, overviewGraph } from "../src/utils/overviewGraph.ts";
 import { createNavHistory, pushNavEntry, stepNavBack, stepNavForward } from "../src/utils/navHistory.ts";
 
@@ -51,6 +51,29 @@ function sample() {
   const snapshot = { nodes, agentDispatches: [dispatch] } as ProjectSnapshot;
   return { snapshot, nodes, source, dispatch, current };
 }
+
+test("retest controls use the latest version of each independent business request", () => {
+  const a: AcceptanceBrief = {
+    id: "a1", sourceNodeId: "node", workspaceId: "ws", projectId: "project",
+    businessRequestId: "a", version: 1, status: "accepted", authorMemberId: "dev",
+    reviewerMemberIds: ["pm"], targetNodeIds: [], groupIds: [], groupVisibility: "project",
+    checklist: [], humanSummary: "", regressionRisks: [], caveats: [], prRefs: [], createdAt: "", updatedAt: "",
+  };
+  const b = { ...a, id: "b1", businessRequestId: "b", version: 2 };
+  const third: AcceptanceBrief = { ...a, id: "a2", version: 3, status: "draft_dev_review" };
+  const fourth = { ...third, id: "b2", version: 4, businessRequestId: "b" };
+  assert.equal(latestAcceptanceInScope(a, [b, a]), a);
+  assert.equal(latestAcceptanceInScope(b, [third, b, a]), b);
+  const history = [a, fourth, b, third, { ...third, sourceNodeId: "other", version: 5 }];
+  assert.equal(latestAcceptanceInScope(a, history), third);
+  assert.equal(latestAcceptanceInScope(b, history), fourth);
+  const legacy: AcceptanceBrief = { ...third, businessRequestId: undefined, checklist: [{
+    id: "again", title: "check", expectedBehavior: "", status: "pending",
+    previous: { briefId: a.id, version: 1, itemId: "old", status: "passed", carried: false },
+  }] };
+  assert.equal(latestAcceptanceInScope(a, [b, legacy]), legacy);
+  assert.equal(latestAcceptanceInScope(b, [a, legacy]), b);
+});
 
 test("handoff keeps old agent version, human signature and latest agent receipt separate", () => {
   const { snapshot, nodes } = sample();
@@ -179,6 +202,25 @@ test("personal queue merges one publication, hides other people's reviews, and w
   snapshot.impactReviews = [];
   dispatch.status = "approved_for_agent";
   assert.equal(actionGroups(snapshot, "me", raw())[0].primary.queue, "waiting");
+});
+
+test("inbox focus survives another member resolving a preceding card while I reply", () => {
+  const { snapshot } = queueSnapshot();
+  snapshot.threadItems = ["replying", "other"].map((id, index) => ({
+    id, kind: "request", nodeId: "source", body: id, authorMemberId: "sender",
+    request: { requestId: id, targetMemberIds: ["me"], blocking: false, acceptanceCriteria: [], status: "open" },
+    createdAt: index ? "2026-12-01" : "2026-12-02", approvedByOwner: true, chainDepth: 0, visibility: "public",
+  }));
+  const [review, replying, other] = actionGroups(snapshot, "me", selectInboxSummary(snapshot, "me"));
+  const initial = resolveInboxFocus([review, replying, other], { groupId: "", itemKey: "", index: 1 });
+  assert.equal(initial.itemKey, "req:replying");
+  const shifted = resolveInboxFocus([replying, other], initial);
+  assert.deepEqual(shifted, { ...initial, index: 0 });
+  assert.deepEqual(resolveInboxFocus([other, review, replying], shifted), { ...initial, index: 2 });
+  assert.equal(resolveInboxFocus([other], initial).itemKey, "req:other");
+  assert.deepEqual(resolveInboxFocus([], shifted), { groupId: "", itemKey: "", index: 0 });
+  const detail = { groupId: review.id, itemKey: review.items[1].key, index: 0 };
+  assert.deepEqual(resolveInboxFocus([replying, review], detail), { ...detail, index: 1 });
 });
 
 test("one blocked request and its elicitation count once, additional dependencies stay visible", () => {

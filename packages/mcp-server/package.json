@@ -10,7 +10,8 @@
   },
   "files": [
     "dist/rossy-mcp.mjs",
-    "dist/rossy-hook.mjs"
+    "dist/rossy-hook.mjs",
+    "dist/install-rossy-plugin.mjs"
   ],
   "exports": {
     ".": "./src/tools.ts"
@@ -19,5 +20,8 @@
     "build": "node scripts/build-cli.mjs",
     "start": "node dist/rossy-mcp.mjs",
     "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "smol-toml": "1.9.1"
   }
 }

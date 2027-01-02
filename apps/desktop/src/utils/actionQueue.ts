@@ -220,6 +220,22 @@ export interface ActionGroup {
   blocking: boolean;
 }
 
+export interface InboxFocus {
+  groupId: string;
+  itemKey: string;
+  index: number;
+}
+
+// A live queue can reorder while someone is typing. Follow the selected item
+// within its group and use the previous row only if that group disappeared.
+export function resolveInboxFocus(shown: ActionGroup[], previous: InboxFocus): InboxFocus {
+  const found = shown.findIndex(group => group.id === previous.groupId);
+  const index = found >= 0 ? found : Math.max(0, Math.min(previous.index, shown.length - 1));
+  const group = shown[index];
+  const item = group?.items.find(i => i.key === previous.itemKey) ?? group?.primary;
+  return { groupId: group?.id ?? "", itemKey: item?.key ?? "", index };
+}
+
 function identity(a: FlatInboxItem): string {
   if (a.kind === "request" && a.req.request) return "request:" + a.req.request.requestId;
   if (a.kind === "elicitation" && a.elicitation.requestId) return "request:" + a.elicitation.requestId;

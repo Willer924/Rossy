@@ -1090,6 +1090,7 @@ export const rossyApi = {
     targetMemberIds: string[];
     intent?: "ask" | "handoff" | "accept" | "deliver";
     handoffMode?: "replace_primary" | "add_co_owner";
+    handoffBatchId?: string;
     retainPreviousOwner?: boolean;
     priority?: PriorityLevel;
     blocking: boolean;
