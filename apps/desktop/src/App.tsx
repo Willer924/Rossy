@@ -331,6 +331,7 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
+  const pendingWebTarget = useRef(initialQuery.projectId);
   const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialQuery.nodeId);
   const [activeTab, setActiveTab] = useState<"workflow" | "inbox" | "worktrees">(
@@ -590,7 +591,13 @@ export function App() {
     if (typeof window === "undefined") return;
     try {
       const url = new URL(window.location.href);
-      if (activeProjectId && url.searchParams.has("project")) url.searchParams.set("project", activeProjectId);
+      // Keep the current project selection across reloads, including when
+      // the user entered via the root URL. Leave pending deep links intact.
+      if (activeProjectId && (projects.length > 1 || url.searchParams.has("project"))) {
+        url.searchParams.set("project", activeProjectId);
+      } else if (!activeProjectId && !pendingWebTarget.current) {
+        url.searchParams.delete("project");
+      }
       if (activeTab === "workflow") url.searchParams.delete("view");
       else url.searchParams.set("view", activeTab);
       if (selectedNodeId) url.searchParams.set("node", selectedNodeId);
@@ -601,7 +608,7 @@ export function App() {
     } catch {
       // ignore unavailable history
     }
-  }, [activeTab, selectedNodeId, settingsSection, activeProjectId]);
+  }, [activeTab, selectedNodeId, settingsSection, activeProjectId, projects.length]);
 
   // Per-member read/unread tracking for Inbox items
   const [readItemsMap, setReadItemsMap] = useState<Record<string, string>>({});
@@ -661,7 +668,6 @@ export function App() {
   const deviceSettingsRef = useRef(deviceSettings);
   deviceSettingsRef.current = deviceSettings;
   const activeProjectIdRef = useRef<string>("");
-  const pendingWebTarget = useRef(initialQuery.projectId);
   const reqSeqRef = useRef(0);
   const notifiedConflictsRef = useRef<Map<string, number>>(new Map());
   const gChordRef = useRef<number>(0);
@@ -2772,15 +2778,18 @@ export function App() {
               aria-label={t("切换项目", "Switch project")}
               className="min-w-0 flex-1 rounded-btn border border-rule bg-surface px-2.5 py-1.5 text-body font-medium text-ink outline-none focus:border-ink"
             >
-              {projects.length === 0 ? (
-                <option value="">{t("暂无项目", "No projects")}</option>
-              ) : (
-                projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))
+              {!activeProjectId && (
+                <option value="" disabled>
+                  {projectsLoaded && projects.length === 0
+                    ? t("暂无项目", "No projects")
+                    : t("正在加载项目…", "Loading project…")}
+                </option>
               )}
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
             </select>
             <button
               type="button"
@@ -4647,7 +4656,8 @@ export function App() {
         <Suspense fallback={null}>
           <SettingsCenter
             open={settingsSection !== null}
-            initialSection={settingsSection ?? "my_agents"}
+            section={settingsSection}
+            onSectionChange={setSettingsSection}
             snapshot={snapshot}
             projects={projects}
             onSelectProject={(pid) => {

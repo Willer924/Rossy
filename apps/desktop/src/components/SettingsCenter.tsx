@@ -146,7 +146,8 @@ const FALLBACK_AGENTS: DetectedLocalAgent[] = [
 
 export function SettingsCenter({
   open,
-  initialSection,
+  section,
+  onSectionChange,
   snapshot,
   projects = [],
   onSelectProject,
@@ -164,7 +165,8 @@ export function SettingsCenter({
   simBusy = false,
 }: {
   open: boolean;
-  initialSection: AnySettingsSectionId;
+  section: SettingsSectionId;
+  onSectionChange: (id: SettingsSectionId) => void;
   snapshot: ProjectSnapshot | null;
   projects?: Project[];
   onSelectProject?: (projectId: string) => void;
@@ -182,9 +184,6 @@ export function SettingsCenter({
   simBusy?: boolean;
 }) {
   const { isEn, t } = useI18n();
-  const [section, setSection] = useState<SettingsSectionId>(
-    normalizeSettingsSectionId(initialSection) ?? "my_agents",
-  );
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmAction, setConfirmAction] = useState<ConfirmActionSpec | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -195,13 +194,6 @@ export function SettingsCenter({
   const [ghStatus, setGhStatus] = useState<GitHubCliStatus | null>(null);
   const [wsOverview, setWsOverview] = useState<WorkspaceOverviewState | null>(null);
   const [allWorkspaceProjects, setAllWorkspaceProjects] = useState<Project[]>([]);
-
-  useEffect(() => {
-    if (open) {
-      setSection(normalizeSettingsSectionId(initialSection) ?? "my_agents");
-      setSearchQuery("");
-    }
-  }, [open, initialSection]);
 
   // Esc closes Settings Center cleanly (unless ConfirmDialog or CommandPalette is open above it)
   useEffect(() => {
@@ -329,7 +321,7 @@ export function SettingsCenter({
       <button
         key={item.id}
         type="button"
-        onClick={() => setSection(item.id)}
+        onClick={() => onSectionChange(item.id)}
         className={`flex w-full items-center justify-between gap-2 rounded-btn px-2.5 py-1.5 text-left text-body transition-colors ${
           active
             ? "bg-sunken font-medium text-ink"
@@ -406,7 +398,7 @@ export function SettingsCenter({
         <select
           aria-label={t("选择设置分区", "Select settings section")}
           value={section}
-          onChange={(e) => setSection(e.target.value as SettingsSectionId)}
+          onChange={(e) => onSectionChange(e.target.value as SettingsSectionId)}
           className="h-10 min-w-0 flex-1 rounded-btn border border-rule bg-paper px-3 text-body font-medium text-ink outline-none focus:border-ink"
         >
           {SETTINGS_GROUPS.map((grp) => {

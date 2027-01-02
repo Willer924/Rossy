@@ -2678,6 +2678,17 @@ export class RossyStore {
   private mapThreadItem(r: Record<string, unknown>): ThreadItem {
     const payload = JSON.parse(String(r.payload_json)) as Record<string, unknown>;
     const requestPayload = payload.request as NonNullable<ThreadItem["request"]> | undefined;
+    // Older clients wrote intent and lifecycle fields independently. Reconcile
+    // only facts that are unambiguous. Reading a snapshot never changes owners
+    // or manufactures a human decision; the next real action persists it.
+    if (requestPayload?.intent === "accept") requestPayload.requiresBusinessAcceptance = true;
+    if (requestPayload?.intent === "handoff" && requestPayload.handoffDecision) {
+      if (requestPayload.handoffDecision !== "pending") {
+        requestPayload.status = "resolved";
+      } else if (requestPayload.status === "resolved") {
+        requestPayload.status = requestPayload.targetMemberIds.length ? "assigned" : "triaging";
+      }
+    }
     const replyPayload = payload.reply as NonNullable<ThreadItem["reply"]> | undefined;
     const progressPayload = payload.progress as NonNullable<ThreadItem["progress"]> | undefined;
     const claimPayload = payload.claim as NonNullable<ThreadItem["claim"]> | undefined;
@@ -2824,6 +2835,33 @@ export class RossyStore {
       .run(JSON.stringify({ request: nextRequest }), existing.id);
   }
 
+  // Only advance sibling invitations for the same fan-out, inside the
+  // transaction that accepted an additive handoff. Manual edits, transfers,
+  // different senders and already stale invitations keep their original guard.
+  advanceCoOwnerInvitations(item: ThreadItem, before: string, after: string): void {
+    // Clients predating batch IDs fanned out identical bodies.
+    const batch = item.request?.handoffBatchId ?? null;
+    this.db.prepare(
+      `UPDATE thread_items
+       SET payload_json = json_set(payload_json, '$.request.baseOwnerFingerprint', ?)
+       WHERE node_id = ? AND kind = 'request' AND id <> ?
+         AND author_member_id = ? AND author_agent_id IS ?
+         AND json_extract(payload_json, '$.request.handoffBatchId') IS ?
+         AND (? IS NOT NULL OR body = ?)
+         AND json_extract(payload_json, '$.request.intent') = 'handoff'
+         AND json_extract(payload_json, '$.request.handoffMode') = 'add_co_owner'
+         AND json_extract(payload_json, '$.request.handoffDecision') = 'pending'
+         AND json_array_length(payload_json, '$.request.targetMemberIds') = 1
+         AND json_extract(payload_json, '$.request.baseOwnerFingerprint') = ?`,
+    ).run(after, item.nodeId, item.id, item.authorMemberId, item.authorAgentId ?? null, batch, batch, item.body, before);
+  }
+
+  closeElicitationForRequest(requestId: string, actorId: string): void {
+    this.db.prepare(
+      "UPDATE unified_elicitations SET status = 'resolved', resolved_by_member_id = ? WHERE request_id = ? AND status = 'open'",
+    ).run(actorId, requestId);
+  }
+
   // ---- Ownership Votes ----
 
   upsertOwnershipVote(vote: OwnershipVote): void {
@@ -2869,6 +2907,13 @@ export class RossyStore {
 
   // ---- Unified Elicitations ----
 
+  // Old clients could leave an open assignment prompt after a final handoff.
+  // A stale prompt must not return to the inbox when the database is reopened.
+  private readonly elicitationSelect = `SELECT ue.*,
+      json_extract(t.payload_json, '$.request.handoffDecision') AS handoff_decision
+    FROM unified_elicitations ue
+    LEFT JOIN thread_items t ON t.request_id = ue.request_id AND t.node_id = ue.node_id`;
+
   private mapElicitation(r: Record<string, unknown>): UnifiedElicitation {
     return {
       id: String(r.id),
@@ -2878,7 +2923,8 @@ export class RossyStore {
       question: String(r.question),
       candidates: JSON.parse(String(r.candidates_json)),
       offlineHints: JSON.parse(String(r.offline_hints_json)),
-      status: r.status as UnifiedElicitation["status"],
+      status: r.status === "open" && ["accepted", "declined", "cancelled"].includes(String(r.handoff_decision))
+        ? "resolved" : r.status as UnifiedElicitation["status"],
       ...(r.resolved_by_member_id
         ? { resolvedByMemberId: String(r.resolved_by_member_id) }
         : {}),
@@ -2917,7 +2963,7 @@ export class RossyStore {
 
   getElicitation(id: string): UnifiedElicitation | undefined {
     const r = this.db
-      .prepare("SELECT * FROM unified_elicitations WHERE id = ?")
+      .prepare(this.elicitationSelect + " WHERE ue.id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return r ? this.mapElicitation(r) : undefined;
   }
@@ -2925,7 +2971,7 @@ export class RossyStore {
   listElicitationsForProject(projectId: string): UnifiedElicitation[] {
     const rows = this.db
       .prepare(
-        `SELECT ue.* FROM unified_elicitations ue
+        `${this.elicitationSelect}
          JOIN work_nodes wn ON wn.id = ue.node_id
          WHERE wn.project_id = ? AND wn.deleted_at IS NULL
          ORDER BY ue.created_at DESC`,
@@ -5349,6 +5395,7 @@ export class RossyStore {
       actionPayload?: CoordinatorProposalActionPayload;
       targetMemberIds?: string[];
       relatedNodeIds?: string[];
+      visibilityScope?: CoordinatorVisibilityScope;
       updatedAt?: string;
     },
   ): CoordinatorProposal | undefined {
@@ -5372,6 +5419,7 @@ export class RossyStore {
       ...(patch.actionPayload ? { actionPayload: patch.actionPayload } : {}),
       ...(patch.targetMemberIds ? { targetMemberIds: patch.targetMemberIds } : {}),
       ...(patch.relatedNodeIds ? { relatedNodeIds: patch.relatedNodeIds } : {}),
+      ...patch.visibilityScope,
       updatedAt: nowIso,
     };
     this.db
@@ -5388,6 +5436,8 @@ export class RossyStore {
              enriched_by_agents_json = ?,
              target_member_ids_json = ?,
              related_node_ids_json = ?,
+             group_visibility = ?,
+             group_ids_json = ?,
              evidence_json = ?,
              action_payload_json = ?,
              updated_at = ?
@@ -5405,6 +5455,8 @@ export class RossyStore {
         JSON.stringify(next.enrichedByAgents ?? []),
         JSON.stringify(next.targetMemberIds),
         JSON.stringify(next.relatedNodeIds),
+        next.groupVisibility,
+        JSON.stringify(next.groupIds),
         JSON.stringify(next.evidence),
         JSON.stringify(next.actionPayload),
         nowIso,
@@ -5613,11 +5665,9 @@ export class RossyStore {
           continue;
         }
 
-        const remainingTargets = targets.filter((t) => {
-          if (t.targetNodeId !== options.resolvedNodeId) return true;
-          if (options.resolvedMemberId && t.targetMemberId !== options.resolvedMemberId) return true;
-          return false;
-        });
+        // A review covers an output, not an individual owner. Once the last
+        // output on this branch is settled, all its co-owners are done here.
+        const remainingTargets = targets.filter(t => t.targetNodeId !== options.resolvedNodeId);
         if (remainingTargets.length === targets.length) continue;
         if (remainingTargets.length === 0) {
           this.updateCoordinatorProposalResolution(p.id, {
@@ -5633,13 +5683,16 @@ export class RossyStore {
             steeringTargets: remainingTargets,
             ...(nextLinked ? { linkedImpactReviewIds: nextLinked } : {}),
           };
-          this.db
-            .prepare(
-              `UPDATE coordinator_proposals
-               SET target_member_ids_json = ?, action_payload_json = ?, updated_at = ?
-               WHERE id = ?`,
-            )
-            .run(JSON.stringify(nextTargets), JSON.stringify(nextPayload), nowIso, p.id);
+          if (nextPayload.suggestedCommentNodeId === options.resolvedNodeId) {
+            delete nextPayload.suggestedCommentNodeId;
+            delete nextPayload.suggestedCommentBody;
+          }
+          this.updateCoordinatorProposalEnrichment(p.id, {
+            targetMemberIds: nextTargets,
+            relatedNodeIds: p.relatedNodeIds.filter(id => id !== options.resolvedNodeId),
+            actionPayload: nextPayload,
+            updatedAt: nowIso,
+          });
         }
         changed += 1;
       }
@@ -6236,15 +6289,34 @@ export class RossyStore {
 
   // ---- Phase 1: Engineering -> Non-Dev Acceptance Briefs ----
 
+  // Older retests of a signed-off request lost business_request_id. Recover
+  // their scope from the checklist lineage on read. Every item carries the
+  // same predecessor, and descending versions on this node rule out cycles.
+  private readonly scopedBriefs = `(
+    SELECT b.*, COALESCE(b.business_request_id,
+      CASE WHEN json_extract(b.checklist_json, '$[0].previous.briefId') IS NOT NULL THEN (
+        WITH RECURSIVE chain(version, parent_id, request_id) AS (
+          SELECT b.version, json_extract(b.checklist_json, '$[0].previous.briefId'), b.business_request_id
+          UNION ALL
+          SELECT p.version, json_extract(p.checklist_json, '$[0].previous.briefId'), p.business_request_id
+          FROM node_acceptance_briefs p JOIN chain c ON p.id = c.parent_id
+          WHERE c.request_id IS NULL AND p.source_node_id = b.source_node_id AND p.version < c.version
+        )
+        SELECT request_id FROM chain WHERE request_id IS NOT NULL LIMIT 1
+      ) END
+    ) AS request_scope
+    FROM node_acceptance_briefs b
+  )`;
+
   // An unsent draft never invalidates a review already in progress. Separate business
   // requests on the same node must stay independently actionable.
   private readonly acceptanceSelect = `SELECT brief.*,
     brief.status IN ('draft_dev_review','awaiting_acceptance') AND EXISTS (
-      SELECT 1 FROM node_acceptance_briefs newer
+      SELECT 1 FROM ${this.scopedBriefs} newer
       WHERE newer.source_node_id=brief.source_node_id AND newer.version>brief.version
-        AND newer.business_request_id IS brief.business_request_id AND newer.status!='draft_dev_review'
+        AND newer.request_scope IS brief.request_scope AND newer.status!='draft_dev_review'
     ) AS superseded
-    FROM node_acceptance_briefs brief`;
+    FROM ${this.scopedBriefs} brief`;
 
   private mapAcceptanceBriefRow(r: Record<string, unknown>): AcceptanceBrief {
     return {
@@ -6260,7 +6332,7 @@ export class RossyStore {
       status: String(r.status || "draft_dev_review") as AcceptanceBriefStatus,
       ...(r.superseded ? { superseded: true } : {}),
       ...(r.decision_mode === "verified" || r.decision_mode === "overall" ? { decisionMode: r.decision_mode } : {}),
-      ...(r.business_request_id ? { businessRequestId: String(r.business_request_id) } : {}),
+      ...(r.request_scope ? { businessRequestId: String(r.request_scope) } : {}),
       humanSummary: String(r.human_summary || ""),
       ...(r.test_entry_url ? { testEntryUrl: String(r.test_entry_url) } : {}),
       ...(r.test_credentials_hint
@@ -6394,8 +6466,8 @@ export class RossyStore {
     const row = this.db
       .prepare(
         `SELECT MAX(version) AS max_v
-         FROM node_acceptance_briefs
-         WHERE source_node_id = ? AND business_request_id IS ?`,
+         FROM ${this.scopedBriefs}
+         WHERE source_node_id = ? AND request_scope IS ?`,
       )
       .get(sourceNodeId, businessRequestId ?? null) as { max_v?: number | null } | undefined;
     return Number(row?.max_v ?? 0) || 0;

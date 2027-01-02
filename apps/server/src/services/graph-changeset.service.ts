@@ -474,7 +474,9 @@ export class GraphChangeSetService {
         options?.originalNodeOwnerIds,
       );
     }
-    if (status === "resolved" && before?.request?.status !== "resolved") {
+    // A final handoff decision is written immediately before this call and
+    // already projects as resolved. Its one guarded transition still runs hooks.
+    if (status === "resolved" && (before?.request?.status !== "resolved" || options?.handoffDecided)) {
       this.onRequestResolved(requestId, actorMemberId);
     }
   }

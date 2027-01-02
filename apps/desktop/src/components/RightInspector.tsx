@@ -614,6 +614,8 @@ export function RightInspector({
           handoffMode === "add_co_owner" &&
           selectedTargets.length > 1
         ) {
+          // One user action, one batch. getRandomValues also works on LAN HTTP.
+          const handoffBatchId = crypto.getRandomValues(new Uint32Array(4)).join("-");
           for (const targetId of selectedTargets) {
             await rossyApi.createRequest({
               nodeId: targetNode.id,
@@ -622,6 +624,7 @@ export function RightInspector({
               targetMemberIds: [targetId],
               intent: "handoff",
               handoffMode: "add_co_owner",
+              handoffBatchId,
               priority,
               blocking,
               requiresBusinessAcceptance: false,

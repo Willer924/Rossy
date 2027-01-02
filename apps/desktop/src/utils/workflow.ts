@@ -804,7 +804,8 @@ const ENG_TEXT_RE =
   /(backend|frontend|api|sdk|sql|db|redis|pr|ci|git|rust|tauri|react|后端|前端|接口|数据库|脚本|开发|联调|代码|迁移|客户端|性能|埋点|压测|部署)/i;
 
 const EXPLICIT_SEQ_SEGMENT_RE =
-  /(首先|第一|然后|接着|紧接着|随后|最后|确认后|完成后|通过后|定稿后|上线后|评审后|之后|再|先.*再|\b(?:first|then|next|after|finally|once)\b)/i;
+  /(?:首先|第一|然后|接着|随后|最后|(?:确认|完成|通过|定稿|上线|评审|就绪|结束|落地|之)后(?!端|台|的)|再|\b(?:first|then|next|after|finally|once)\b)/i;
+const PARALLEL_PREFIX_RE = /^(?:同时|同步|并行|in parallel\b|meanwhile\b)/i;
 
 function inferPriorityLocal(text: string): PriorityLevel {
   const lower = text.toLowerCase();
@@ -815,11 +816,12 @@ function inferPriorityLocal(text: string): PriorityLevel {
 }
 
 const LEADING_TEMPORAL_CLAUSE_RE =
-  /^(?:在?[^，,：:]{2,18}(?:之后|以后|完成后|确认后|通过后|定稿后|上线后|评审后|结束后|落地后|就绪后))[，,\s]+/;
+  /^在?[^，,：:]{0,18}?(?:之后|以后|完成后|确认后|通过后|定稿后|上线后|评审后|结束后|落地后|就绪后)(?!端|台|的)[，,\s]*/;
 
 function extractCleanNodeTitle(seg: string): string {
-  const withoutLead = seg.replace(LEADING_TEMPORAL_CLAUSE_RE, "").trim();
-  const candidate = withoutLead.length >= 3 ? withoutLead : seg;
+  const withoutLead = seg.replace(/^(?:首先|第一(?=[，,：:\s])|然后|接着|随后|最后)[，,：:\s]*/, "")
+    .replace(LEADING_TEMPORAL_CLAUSE_RE, "").trim();
+  const candidate = withoutLead.length >= 2 ? withoutLead : seg;
   return candidate.split(/[，,：:\-—]/)[0]?.trim().slice(0, 36) || candidate.slice(0, 36);
 }
 
@@ -851,8 +853,8 @@ export function parseTextToGraphOpsOffline(
   } else {
     // Single paragraph: split on Chinese/English sentence or clause transition markers
     segments = cleaned
-      .split(/[。；;]+|(?=(?:然后|接着|随后|最后|确认后|完成后|上线后))/)
-      .map((s) => s.replace(/^(?:首先|第一|然后|接着|随后|最后)[，,：:\s]*/, "").trim())
+      .split(/[。；;]+|(?=(?:然后|接着|随后|最后))|[，,](?=\s*(?:确认后|完成后|上线后|就绪后)(?!端|台|的))/)
+      .map((s) => s.trim())
       .filter((s) => s.length >= 3);
   }
 
@@ -930,12 +932,14 @@ export function parseTextToGraphOpsOffline(
   }
 
   // Wire sequential edges between adjacent segments (blocks ONLY on explicit ordering cue, else related)
-  const hasGlobalSeqCue = EXPLICIT_SEQ_SEGMENT_RE.test(cleaned);
   for (let i = 1; i < segments.length; i++) {
     const seg = segments[i]!;
     const prevSeg = segments[i - 1]!;
-    const explicitOrder =
-      EXPLICIT_SEQ_SEGMENT_RE.test(seg) || (i === 1 && hasGlobalSeqCue && /^(?:\d+[.、)）]|首先|第一)/.test(rawLines[0] ?? ""));
+    // A later "after" must not accidentally block an earlier parallel pair.
+    const explicitOrder = LEADING_TEMPORAL_CLAUSE_RE.test(seg) || (!PARALLEL_PREFIX_RE.test(seg) && (
+      EXPLICIT_SEQ_SEGMENT_RE.test(seg) ||
+      (i === 1 && /^(?:首先|第一|first\b)/i.test(prevSeg))
+    ));
     ops.push({
       op: "add_edge",
       fromRef: tempIds[i - 1]!,

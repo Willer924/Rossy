@@ -98,8 +98,8 @@ function resolveHookCliFilePath(): string | null {
 
 function resolvePluginInstallerFilePath(): string | null {
   const candidates = [
-    resolve(SERVER_SRC_DIR, "../../../packages/plugins/install-rossy-plugin.mjs"),
-    resolve(process.cwd(), "packages/plugins/install-rossy-plugin.mjs"),
+    resolve(SERVER_SRC_DIR, "../../../packages/mcp-server/dist/install-rossy-plugin.mjs"),
+    resolve(process.cwd(), "packages/mcp-server/dist/install-rossy-plugin.mjs"),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
@@ -717,7 +717,7 @@ export function createRossyHttpServer(
       if (method === "GET" && path === "/api/v1/plugins/install-rossy-plugin.mjs") {
         const instPath = resolvePluginInstallerFilePath();
         if (!instPath) {
-          reply(404, { error: "install-rossy-plugin.mjs 未找到" });
+          reply(404, { error: "安装器未构建，请在服务端运行 npm run mcp:build" });
           return;
         }
         const script = readFileSync(instPath, "utf8");
@@ -2891,6 +2891,7 @@ export function createRossyHttpServer(
             : [],
           ...(intent ? { intent } : {}),
           ...(handoffMode ? { handoffMode } : {}),
+          ...(typeof body.handoffBatchId === "string" ? { handoffBatchId: body.handoffBatchId } : {}),
           ...(body.retainPreviousOwner === true ? { retainPreviousOwner: true } : {}),
           ...(typeof body.priority === "string"
             ? { priority: body.priority as PriorityLevel }

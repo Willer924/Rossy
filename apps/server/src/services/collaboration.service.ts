@@ -158,6 +158,7 @@ export class CollaborationService {
     targetMemberIds?: string[];
     intent?: RequestIntent;
     handoffMode?: HandoffTransferMode;
+    handoffBatchId?: string;
     retainPreviousOwner?: boolean;
     priority?: PriorityLevel;
     blocking?: boolean;
@@ -207,6 +208,10 @@ export class CollaborationService {
       effectiveIntent === "accept" || Boolean(input.requiresBusinessAcceptance);
     const handoffMode: HandoffTransferMode | undefined =
       effectiveIntent === "handoff" ? (input.handoffMode ?? "replace_primary") : undefined;
+    const batchId = handoffMode === "add_co_owner" ? input.handoffBatchId : undefined;
+    if (batchId !== undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(batchId)) {
+      throw this.host.access.httpError("共同交付邀请批次无效", 400);
+    }
 
     // Permission boundary: asking or handing off MUST NOT implicitly grant access to a group_only node.
     if (reqProject && targets.length > 0) {
@@ -256,6 +261,7 @@ export class CollaborationService {
         requestId,
         intent: effectiveIntent,
         ...(handoffMode ? { handoffMode } : {}),
+        ...(batchId ? { handoffBatchId: batchId } : {}),
         ...(effectiveIntent === "handoff" && input.retainPreviousOwner === true
           ? { retainPreviousOwner: true }
           : {}),
@@ -420,27 +426,35 @@ export class CollaborationService {
     const reasonClean = (input.reason ?? "").trim().slice(0, 320);
 
     const updatedNode = this.store.transaction(() => {
-      const fresh = this.store.getNode(node.id) ?? node;
+      const latest = this.store.findRequestThreadItem(input.requestId)?.request;
+      if (!latest || latest.status === "resolved" ||
+          (latest.handoffDecision && latest.handoffDecision !== "pending")) {
+        throw this.host.access.httpError("接手邀请已处理，请刷新待办", 409);
+      }
+      const fresh = this.store.getNode(node.id);
+      if (!fresh) throw this.host.access.httpError("节点已不存在", 404);
       let nextNode = fresh;
 
       if (input.decision === "accept") {
+        const before = computeOwnerFingerprint(fresh);
         if (
-          req.baseOwnerFingerprint &&
-          req.baseOwnerFingerprint !== computeOwnerFingerprint(fresh)
+          latest.baseOwnerFingerprint &&
+          latest.baseOwnerFingerprint !== before &&
+          !this.isLegacyTriageAddition(fresh, latest, actor.id)
         ) {
           throw this.host.access.httpError(
-            "当前节点负责人在此期间已发生变化，请刷新后重新核对再决定是否接手",
+            "当前节点负责人已变化，请发起人核对后撤回并重新邀请",
             409,
           );
         }
-        const mode: HandoffTransferMode = req.handoffMode ?? "replace_primary";
+        const mode: HandoffTransferMode = latest.handoffMode ?? "replace_primary";
         const accountability = resolveNodeAccountability(fresh);
         let nextOwnerIds = [...fresh.ownerMemberIds];
         let nextPrimary: string | null | undefined = fresh.primaryOwnerMemberId;
 
         if (mode === "replace_primary") {
           const prevPrimary = accountability.primaryOwnerId;
-          if (!req.retainPreviousOwner) {
+          if (!latest.retainPreviousOwner) {
             if (prevPrimary && prevPrimary !== actor.id) {
               nextOwnerIds = nextOwnerIds.filter((id) => id !== prevPrimary);
             } else if (!prevPrimary && reqItem.authorMemberId !== actor.id) {
@@ -451,7 +465,7 @@ export class CollaborationService {
           nextPrimary = actor.id;
         } else {
           if (!nextOwnerIds.includes(actor.id)) nextOwnerIds.push(actor.id);
-          nextPrimary = fresh.primaryOwnerMemberId ?? (nextOwnerIds.length === 1 ? actor.id : null);
+          nextPrimary = accountability.primaryOwnerId ?? (nextOwnerIds.length === 1 ? actor.id : null);
         }
 
         const normalized = normalizeNodeOwnership({
@@ -471,6 +485,12 @@ export class CollaborationService {
           delete nextNode.primaryOwnerMemberId;
         }
         this.store.upsertNode(nextNode);
+        // A legacy sole owner can confirm without changing the owner list.
+        // Persisting their implicit primary still changes the fingerprint.
+        const after = computeOwnerFingerprint(nextNode);
+        if (mode === "add_co_owner" && before !== after && latest.baseOwnerFingerprint === before) {
+          this.store.advanceCoOwnerInvitations(reqItem, before, after);
+        }
       }
 
       const decisionState =
@@ -489,6 +509,7 @@ export class CollaborationService {
       this.host.graph.setRequestStatus(input.requestId, "resolved", undefined, actor.id, {
         handoffDecided: true,
       });
+      this.store.closeElicitationForRequest(input.requestId, actor.id);
       this.clearTriageTimer(input.requestId);
 
       const modeLabel =
@@ -535,6 +556,28 @@ export class CollaborationService {
     };
   }
 
+
+  // Before beta.5, triage itself added the nominee. Require the matching
+  // historical event and an exact reconstruction of the original owner set.
+  // This only lets the invited human accept; never rewrite owners on read.
+  private isLegacyTriageAddition(
+    node: StoredWorkNode, req: NonNullable<ThreadItem["request"]>, memberId: string,
+  ): boolean {
+    if (req.targetMemberIds.length !== 1 || req.targetMemberIds[0] !== memberId ||
+        !node.ownerMemberIds.includes(memberId)) return false;
+    const previous = node.ownerMemberIds.filter(id => id !== memberId);
+    if (computeOwnerFingerprint({
+      ownerMemberIds: previous,
+      ...(previous.length && node.primaryOwnerMemberId ? { primaryOwnerMemberId: node.primaryOwnerMemberId } : {}),
+    }) !== req.baseOwnerFingerprint) return false;
+    const claim = this.store.getThreadItemByIdempotencyKey(`claim_${req.requestId}_${memberId}`);
+    if (claim?.kind === "claim" && claim.nodeId === node.id &&
+        claim.claim?.requestId === req.requestId && claim.claim.claimedByMemberId === memberId) return true;
+    const el = this.store.getElicitation(`el_${req.requestId}`);
+    return el?.status === "resolved" && this.store.listThreadItemsForNode(node.id).some(item =>
+      item.kind === "elicitation_answer" && item.idempotencyKey.startsWith(`el_ans_${el.id}_`) &&
+      item.body.startsWith("已统一确认负责人：") && item.createdAt === node.updatedAt);
+  }
 
   submitOwnershipVote(input: {
     requestId: string;
@@ -766,7 +809,11 @@ export class CollaborationService {
     const isMultiSplit = Boolean(input.splitPlan && input.splitPlan.length > 1);
     const sourceReq = this.store.findRequestThreadItem(el.requestId)?.request;
     const isHandoff = sourceReq?.intent === "handoff";
-    if (isHandoff && assignedIds.length > 1) {
+    if (!sourceReq || sourceReq.status === "resolved" ||
+        (isHandoff && sourceReq.handoffDecision && sourceReq.handoffDecision !== "pending")) {
+      throw this.host.access.httpError("原请求已结束，无法继续分配", 409);
+    }
+    if (isHandoff && (assignedIds.length !== 1 || isMultiSplit)) {
       throw this.host.access.httpError(
         "每张接手邀请只面向 1 位目标成员，请只选定 1 位接手人",
         400,
@@ -785,10 +832,7 @@ export class CollaborationService {
     this.store.upsertElicitation(resolved);
 
     // R2 invariant: handoff invitations NEVER mutate node.ownerMemberIds before explicit human acceptance.
-    const shouldMutateOwners =
-      !isHandoff &&
-      sourceReq?.intent === undefined &&
-      node.ownerMemberIds.length === 0;
+    const shouldMutateOwners = sourceReq.intent === undefined && node.ownerMemberIds.length === 0;
     if (assignedIds.length > 0) {
       if (shouldMutateOwners) {
         const merged = normalizeNodeOwnership({

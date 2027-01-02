@@ -11,7 +11,7 @@ import {
   Send,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { nativeBridge, rossyApi } from "../api";
 import { useI18n } from "../i18n";
 import type {
@@ -21,6 +21,7 @@ import type {
   ProjectSnapshot,
 } from "../types";
 import { formatRelativeTime } from "../utils/workflow";
+import { latestAcceptanceInScope } from "../utils/overview";
 import { DyadBadge } from "./DyadBadge";
 
 function statusMeta(status: AcceptanceBrief["status"], isZh: boolean) {
@@ -77,6 +78,17 @@ export function NodeAcceptanceSection({
         .sort((a, b) => b.version - a.version || b.updatedAt.localeCompare(a.updatedAt)),
     [snapshot.acceptanceBriefs, node.id, briefId],
   );
+  // The overview opens one brief at a time. The node inspector renders the
+  // whole history, so wait for the refreshed snapshot and focus the same card.
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const focusCard = useRef<HTMLDivElement>(null);
+  const openBrief = onOpenBrief ?? (briefId ? undefined : setFocusId);
+  useEffect(() => {
+    if (!focusId || !focusCard.current) return;
+    focusCard.current.focus({ preventScroll: true });
+    focusCard.current.scrollIntoView({ block: "start" });
+    setFocusId(null);
+  }, [briefs, focusId]);
 
   const [creating, setCreating] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -354,16 +366,25 @@ export function NodeAcceptanceSection({
             const strict = !!brief.businessRequestId || brief.checklist.some(i=>i.previous);
             const waiting = strict && pendingCount>0;
             const source = snapshot.nodes.find(n=>n.id===brief.sourceNodeId);
-            const scopeBriefs = (snapshot.acceptanceBriefs ?? []).filter(
-              (b) =>
-                b.sourceNodeId === brief.sourceNodeId &&
-                (b.businessRequestId ?? null) === (brief.businessRequestId ?? null),
-            );
-            const latestScopeBrief = scopeBriefs.reduce<AcceptanceBrief | undefined>(
-              (best, cur) => (!best || cur.version > best.version ? cur : best),
-              undefined,
-            );
-            const isLatestInScope = !latestScopeBrief || latestScopeBrief.id === brief.id;
+            let businessHint: string | undefined;
+            if (brief.businessRequestId && !brief.superseded) {
+              const closed = snapshot.threadItems.some(
+                item => item.request?.requestId === brief.businessRequestId && item.request?.status === "resolved",
+              );
+              if (brief.status === "accepted") {
+                businessHint = t("业务验收已通过，关联请求已关闭", "Business approval recorded. Request closed.");
+              } else if (closed) {
+                businessHint = brief.status === "changes_requested"
+                  ? t("本版已退回修复，关联请求已在其他版本通过", "Changes requested on this version. Another version was accepted.")
+                  : t("正在复验已关闭的请求，原验收结论保留", "Retesting a closed request. Original approval retained.");
+              } else {
+                businessHint = source?.derivedState.businessAcceptance === "merged"
+                  ? t("工程已合并，业务待验收", "Merged · business review pending")
+                  : t("业务验收 · 逐项确认后关闭关联请求", "Business acceptance · verify every item to close request");
+              }
+            }
+            const latestScopeBrief = latestAcceptanceInScope(brief, snapshot.acceptanceBriefs ?? []);
+            const isLatestInScope = latestScopeBrief.id === brief.id;
             const canRetestRole =
               source?.ownerMemberIds.includes(currentMemberId) ||
               brief.authorMemberId === currentMemberId ||
@@ -393,6 +414,8 @@ export function NodeAcceptanceSection({
             return (
               <div
                 key={brief.id}
+                ref={focusId === brief.id ? focusCard : null}
+                tabIndex={-1}
                 data-testid={`acceptance-brief-${brief.id}`}
                 className="space-y-4 py-4 first:pt-1"
               >
@@ -427,19 +450,14 @@ export function NodeAcceptanceSection({
                     </span>
                   </div>
 
-                  {brief.businessRequestId && !brief.superseded && <div className="rd-muted">{brief.status === "accepted"
-                    ? t("业务验收已通过，关联请求已关闭", "Business approval recorded. Request closed.")
-                    : source?.derivedState.businessAcceptance === "merged"
-                      ? t("工程已合并，业务待验收", "Merged · business review pending")
-                      : t("业务验收 · 逐项确认后关闭关联请求","Business acceptance · verify every item to close request")}</div>}
+                  {businessHint && <div className="rd-muted">{businessHint}</div>}
                   {legacy && <div className="rd-tip">{t("此版本仅记录了整体结论，无法确认每一项是否经过核验。","Only an overall decision was recorded. Individual checks are unconfirmed.")}</div>}
                   {!brief.superseded && !legacy && pendingCount>0 && brief.status!=="draft_dev_review" && <p className="rd-muted">
                     {pendingCount} {t("项未核验","unchecked")}{strict?"":t(" · 整体通过后仍保留原记录"," · Overall approval preserves unchecked items")}
                   </p>}
-                  {canRetest && <Retest onCreated={onOpenBrief} snapshot={snapshot} brief={brief} onRefresh={onRefresh} onToast={onToast}/>}
+                  {canRetest && <Retest onCreated={openBrief} brief={brief} onRefresh={onRefresh} onToast={onToast}/>}
                   {!canRetest &&
                     !isLatestInScope &&
-                    latestScopeBrief &&
                     Boolean(canRetestRole) &&
                     (brief.status === "accepted" || brief.status === "changes_requested") && (
                       <div className="flex flex-wrap items-center gap-2 text-caption text-ink-2">
@@ -454,10 +472,10 @@ export function NodeAcceptanceSection({
                                 `Newer checklist v${latestScopeBrief.version} already exists`,
                               )}
                         </span>
-                        {onOpenBrief && (
+                        {openBrief && (onOpenBrief || briefs.some(b => b.id === latestScopeBrief.id)) && (
                           <button
                             type="button"
-                            onClick={() => onOpenBrief(latestScopeBrief.id)}
+                            onClick={() => openBrief(latestScopeBrief.id)}
                             className="rounded-btn border border-rule bg-surface px-2 py-0.5 font-medium text-ink hover:bg-sunken"
                           >
                             {latestScopeBrief.status === "draft_dev_review"

@@ -70,6 +70,21 @@ export function myAcceptance(item: AcceptanceBrief, me: string) {
     (!item.reviewerMemberIds.length || item.reviewerMemberIds.includes(me));
 }
 
+// Versions are numbered across a node, but only a newer checklist for the
+// same request can replace its retest action. Old servers omitted the request
+// ID when retesting a closed request, so also recognize a direct successor.
+export function latestAcceptanceInScope(brief: AcceptanceBrief, briefs: readonly AcceptanceBrief[]) {
+  let latest = brief;
+  for (const entry of briefs) {
+    if (entry.sourceNodeId !== brief.sourceNodeId || entry.version <= latest.version) continue;
+    if ((entry.businessRequestId ?? null) === (brief.businessRequestId ?? null) ||
+        (!entry.businessRequestId && entry.checklist[0]?.previous?.briefId === brief.id)) {
+      latest = entry;
+    }
+  }
+  return latest;
+}
+
 export function overviewData(snapshot: ProjectSnapshot, nodes: EnrichedWorkNode[], me: string) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   const downstream = new Map(nodes.map(n => [n.id, [] as EnrichedWorkNode[]]));

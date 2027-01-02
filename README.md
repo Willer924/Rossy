@@ -122,8 +122,8 @@ docker compose up -d --build
 
 ```bash
 npm install
+npm run mcp:build           # 构建 MCP、Hook 及可独立下载的插件安装器
 npm test                    # 运行协议、MCP、插件 Hook、群机器人与多租户安全全量测试
-npm run mcp:build           # 构建 rossy-mcp.mjs 与 rossy-hook.mjs
 npm run server:start        # 启动 Sync Server + Web 伴侣端（http://127.0.0.1:4310）
 ```
 

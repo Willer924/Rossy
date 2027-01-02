@@ -412,6 +412,32 @@ test("Offline paragraph-to-graph parser distinguishes explicit ordering (blocks)
   assert.equal(parEdges[0]?.kind, "related");
 });
 
+test("Offline project creation keeps readiness dependencies local to the relevant step", () => {
+  const snapshot = makeSnapshot([]);
+  const plan = parseTextToGraphOpsOffline(
+    "1. 产品先确认活动邀请规则\n2. 规则确认后，后端提供生成链接接口\n3. 接口就绪后前端完成活动页面联调\n4. 同步准备活动上线文案",
+    snapshot,
+  );
+  const edges = plan.ops.filter(op => op.op === "add_edge");
+  assert.deepEqual(edges.map(edge => edge.kind), ["blocks", "blocks", "related"]);
+  assert.equal(plan.ops.filter(op => op.op === "add_node")[2]?.title, "前端完成活动页面联调");
+  assert.equal(edges[1]?.quote, "接口就绪后前端完成活动页面联调");
+
+  const parallel = parseTextToGraphOpsOffline(
+    "1. 设计海报\n2. 同步准备活动文案\n3. 文案定稿后，交付给运营",
+    snapshot,
+  );
+  assert.deepEqual(parallel.ops.filter(op => op.op === "add_edge").map(edge => edge.kind), ["related", "blocks"]);
+  const paragraph = parseTextToGraphOpsOffline("完成后端接口，然后准备联调；同步准备活动文案", snapshot);
+  assert.deepEqual(paragraph.ops.filter(op => op.op === "add_edge").map(edge => edge.kind), ["blocks", "related"]);
+  assert.deepEqual(paragraph.ops.filter(op => op.op === "add_node").map(op => op.title),
+    ["完成后端接口", "准备联调", "同步准备活动文案"]);
+  const sync = parseTextToGraphOpsOffline("同步数据，完成后联调；同步完成后，检查日报", snapshot);
+  assert.deepEqual(sync.ops.filter(op => op.op === "add_node").map(op => op.title),
+    ["同步数据", "联调", "检查日报"]);
+  assert.deepEqual(sync.ops.filter(op => op.op === "add_edge").map(edge => edge.kind), ["blocks", "blocks"]);
+});
+
 test("Ghost preview layout preserves negative x when inserting upstream of an existing node", () => {
   const existing = makeNode({ id: "n_target", title: "最终发布", posX: 100, posY: 200 });
   const cs: GraphChangeSet = {
