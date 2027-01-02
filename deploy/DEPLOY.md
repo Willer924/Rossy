@@ -53,24 +53,26 @@ Rossy Sync Server 采用 **Node 24+ 原生 `node:sqlite`（WAL 模式）**，同
 
 ## 模式 D：Ubuntu / Debian 云主机原生 Node 24 + `systemd` 部署（国内云主机推荐，免拉 Docker 镜像）
 
-Rossy Sync Server 与协议包均为 **Node 24+ 原生零第三方依赖**，内置前端编译产物仅约 500 KB。在国内云主机（如阿里云/腾讯云轻量机或 ECS）上直接以原生 `systemd` 服务运行，无需拉取 Docker Hub / GHCR 镜像，内存占用仅约 50 MB：
+Rossy Sync Server 与协议包均为 **Node 24+ 原生零第三方依赖**，内置前端与独立插件安装器产物总计约 3 MB。在国内云主机（如阿里云/腾讯云轻量机或 ECS）上直接以原生 `systemd` 服务运行，无需拉取 Docker Hub / GHCR 镜像，内存占用仅约 50–80 MB：
 
-1. 本机构建前端并打生产运行包：
+1. 本机构建 **MCP / Hook / 独立插件安装器** 与 **Web 前端** 并打生产运行包（**务必先跑 `npm run mcp:build`**，否则 `/api/v1/plugins/install-rossy-plugin.mjs` 会返回 404）：
    ```bash
+   npm run mcp:build
    npm --workspace @rossy/desktop run build
-   tar -czf rossy-release.tar.gz \
-     package.json \
+   COPYFILE_DISABLE=1 tar -czf rossy-release.tar.gz \
+     package.json package-lock.json README.md README_EN.md .env.example \
      packages/protocol/package.json packages/protocol/src \
-     packages/mcp-server/package.json packages/mcp-server/src \
+     packages/mcp-server/package.json packages/mcp-server/src packages/mcp-server/dist \
+     packages/plugins packages/skill \
      apps/server/package.json apps/server/src \
-     apps/desktop/dist
+     apps/desktop/dist scripts
    scp rossy-release.tar.gz root@<服务器IP>:/tmp/
    ```
 2. 登录服务器安装 **Node.js 24 LTS**（国内可使用 `https://npmmirror.com/mirrors/node/latest-v24.x/` 官方二进制包），解压至 `/opt/rossy`，将数据目录 `/var/lib/rossy` 授权给非 root 系统用户 `rossy`。
-3. 在 `/etc/rossy/rossy.env` 配置环境变量（纯公网 IP 直连时务必设 `ROSSY_TRUST_PROXY=0` 防止伪造 `X-Forwarded-For` 绕过限流；前面套了 Caddy/Nginx 后改为 `1`）：
+3. 在 `/etc/rossy/rossy.env` 配置环境变量（纯公网 IP 直连时务必设 `ROSSY_TRUST_PROXY=0` 防止伪造 `X-Forwarded-For` 绕过限流；前面套了 Caddy / Nginx / Cloudflare 后改为 `1`）：
    ```dotenv
    NODE_ENV=production
-   HOST=0.0.0.0
+   HOST=127.0.0.1
    PORT=4310
    ROSSY_AUTH_MODE=strict
    ROSSY_PUBLIC_SIGNUP=true
@@ -78,10 +80,31 @@ Rossy Sync Server 与协议包均为 **Node 24+ 原生零第三方依赖**，内
    ROSSY_SERVE_WEB=true
    ROSSY_DB_PATH=/var/lib/rossy/rossy.sqlite
    ROSSY_WEB_DIST_DIR=/opt/rossy/apps/desktop/dist
-   ROSSY_TRUST_PROXY=0
+   ROSSY_PUBLIC_URL=https://rossy.yourteam.com
+   ROSSY_TRUST_PROXY=1
    ROSSY_WEBHOOK_ALLOW_PRIVATE_HOSTS=0
    ```
-4. 配置 `/etc/systemd/system/rossy.service` 指向 `/usr/local/bin/node /opt/rossy/apps/server/src/index.ts` 并执行 `systemctl enable --now rossy`，同时在云安全组放行 `4310` 端口即可通过 `http://<服务器IP>:4310` 访问；后续更新版本只需重新上传 `rossy-release.tar.gz` 解压并 `systemctl restart rossy`（`/var/lib/rossy/rossy.sqlite` 数据完整保留）。
+4. 配置 `/etc/systemd/system/rossy.service` 指向 `/usr/local/bin/node /opt/rossy/apps/server/src/index.ts` 并执行 `systemctl enable --now rossy`。后续升级发布前建议先热备 SQLite、清理旧前端哈希产物再解压重启（`/var/lib/rossy/rossy.sqlite` 数据完整保留）：
+   ```bash
+   # 1. 热备 SQLite（WAL 安全）
+   mkdir -p /var/lib/rossy/backups
+   /usr/local/bin/node -e "
+     const { DatabaseSync } = require('node:sqlite');
+     const db = new DatabaseSync('/var/lib/rossy/rossy.sqlite');
+     db.exec(\"VACUUM INTO '/var/lib/rossy/backups/rossy.sqlite.bak-' + Date.now() + '.sqlite'\");
+     db.close();
+   "
+   # 2. 清理旧产物、解压新版并重启
+   rm -rf /opt/rossy/apps/desktop/dist /opt/rossy/apps/server/src \
+          /opt/rossy/packages/protocol/src /opt/rossy/packages/mcp-server/src /opt/rossy/packages/mcp-server/dist
+   tar -xzf /tmp/rossy-release.tar.gz -C /opt/rossy
+   chown -R rossy:rossy /opt/rossy
+   rm -f /tmp/rossy-release.tar.gz
+   systemctl restart rossy
+   # 3. 核验健康状态与独立安装器
+   curl -fsS http://127.0.0.1:4310/health
+   curl -fsS http://127.0.0.1:4310/api/v1/plugins/install-rossy-plugin.mjs | head -n 3
+   ```
 
 ---
 
@@ -137,10 +160,23 @@ ghcr.io/<你的GitHub小写用户名>/rossy:latest
 
 ## SQLite 单文件热备
 
+Docker 部署：
 ```bash
 docker compose exec rossy node -e "
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync('/data/rossy.sqlite');
   db.exec(\"VACUUM INTO '/data/rossy-backup-' + Date.now() + '.sqlite'\");
 "
+```
+
+原生 `systemd` 部署（可配 `cron` / `systemd timer` 每日自动热备并保留最近 14 天）：
+```bash
+mkdir -p /var/lib/rossy/backups
+/usr/local/bin/node -e "
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync('/var/lib/rossy/rossy.sqlite');
+  db.exec(\"VACUUM INTO '/var/lib/rossy/backups/rossy-backup-' + Date.now() + '.sqlite'\");
+  db.close();
+"
+find /var/lib/rossy/backups -name 'rossy-*.sqlite' -mtime +14 -delete
 ```
